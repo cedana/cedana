@@ -125,7 +125,7 @@ func (p *pool) add(c *controller, resume bool) (added bool) {
 	}
 	if p.tailLogs && config.Global.GPU.LogDir != "" && logging.Level != zerolog.Disabled {
 		dir := fmt.Sprintf(LOG_DIR_FORMATTER, config.Global.GPU.LogDir, c.ID)
-		var old map[string]int64
+		var old *oldLogs
 		if resume {
 			old = logFileSizes(dir)
 		}

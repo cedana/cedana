@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -158,7 +157,7 @@ func (b *syncBuffer) String() string {
 
 // Runs the tailer on dir while write is called, and returns the GPU log messages it logged.
 // write is given a way to get the messages logged so far.
-func tailMessages(t *testing.T, dir string, old map[string]int64, write func(logged func() []string)) []string {
+func tailMessages(t *testing.T, dir string, old *oldLogs, write func(logged func() []string)) []string {
 	var out syncBuffer
 	defer func(l zerolog.Logger) { log.Logger = l }(log.Logger)
 	log.Logger = zerolog.New(&out).Level(zerolog.InfoLevel)
@@ -261,38 +260,54 @@ func TestTailLogsResumeBeforeFirstLook(t *testing.T) {
 	}
 }
 
-// Files left out of a full old are read from their end once there is room, as they may be old
+// Files left out of a full old are read from their end, as they may be old, but files made
+// since are new
 func TestTailLogsResumePastLimit(t *testing.T) {
 	dir := t.TempDir()
+	written := time.Now().Add(-time.Hour) // By an earlier controller
 	for i := range MAX_LOG_FILES + 10 {
-		os.WriteFile(filepath.Join(dir, fmt.Sprintf("cedana-so-%d.log", i)), []byte("[2026-10-15 10:00:00.000001] [pid 1: tid 1] [a.cpp:f:1] [info] old\n"), 0o644)
+		path := filepath.Join(dir, fmt.Sprintf("cedana-so-%d.log", i))
+		os.WriteFile(path, []byte("[2026-10-15 10:00:00.000001] [pid 1: tid 1] [a.cpp:f:1] [info] old\n"), 0o644)
+		os.Chtimes(path, written, written)
 	}
 	old := logFileSizes(dir)
 	var left []string
 	for i := range MAX_LOG_FILES + 10 {
-		if name := fmt.Sprintf("cedana-so-%d.log", i); old[name] == 0 {
+		if name := fmt.Sprintf("cedana-so-%d.log", i); old.sizes[name] == 0 {
 			left = append(left, name)
 		}
 	}
-
-	messages := tailMessages(t, dir, maps.Clone(old), func(func() []string) {
-		removed := 0
-		for name := range old { // Make room for the ones left out
-			if removed == len(left) {
-				break
-			}
-			os.Remove(filepath.Join(dir, name))
-			removed++
+	removed := 0
+	for name := range old.sizes { // Make room for the ones left out and a new one
+		if removed == len(left)+1 {
+			break
 		}
-		time.Sleep(2 * LOG_TAIL_INTERVAL)
+		os.Remove(filepath.Join(dir, name))
+		removed++
+	}
+	newPath := filepath.Join(dir, "cedana-gpu-controller-1.log")
+	os.WriteFile(newPath, []byte("[2026-10-15 10:00:00.000003] [pid 2: tid 2] [a.cpp:f:3] [info] new\n"), 0o644)
+
+	messages := tailMessages(t, dir, old, func(logged func() []string) {
+		wait := func(message string) {
+			for deadline := time.Now().Add(10 * time.Second); !slices.Contains(logged(), message) && time.Now().Before(deadline); {
+				time.Sleep(LOG_TAIL_INTERVAL / 5)
+			}
+		}
+		wait("new")
+		file, _ := os.OpenFile(newPath, os.O_APPEND|os.O_WRONLY, 0)
+		file.WriteString("[2026-10-15 10:00:00.000004] [pid 2: tid 2] [a.cpp:f:4] [info] more\n")
+		file.Close()
+		wait("more") // So the pass that tailed all files first is over
 		for _, name := range left {
 			file, _ := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_WRONLY, 0)
 			file.WriteString("[2026-10-15 10:00:00.000002] [pid 1: tid 1] [a.cpp:f:2] [info] appended\n")
 			file.Close()
 		}
 	})
-	if len(left) != 10 || len(messages) != len(left) || slices.ContainsFunc(messages, func(m string) bool { return m != "appended" }) {
-		t.Errorf("left out %d files, got messages %v, want only one [appended] per file left out", len(left), messages)
+	slices.Sort(messages)
+	if len(left) != 10 || strings.Join(messages, ",") != strings.Repeat("appended,", len(left))+"more,new" {
+		t.Errorf("left out %d files, got messages %v, want one [appended] per file left out, [new] and [more]", len(left), messages)
 	}
 }
 
@@ -303,7 +318,7 @@ func TestLogFileSizesRegularOnly(t *testing.T) {
 	os.Mkdir(filepath.Join(dir, "cedana-so-2.log"), 0o755)
 	syscall.Mkfifo(filepath.Join(dir, "cedana-so-3.log"), 0o644)
 
-	if sizes := logFileSizes(dir); len(sizes) != 1 || sizes["cedana-so-1.log"] != 4 {
+	if sizes := logFileSizes(dir).sizes; len(sizes) != 1 || sizes["cedana-so-1.log"] != 4 {
 		t.Errorf("got sizes %v, want only cedana-so-1.log of 4 bytes", sizes)
 	}
 }
