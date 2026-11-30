@@ -98,8 +98,8 @@ jobs:
   # of their own set up the same way, rather than one after another on one cluster.
   #
   # Legs run once per checkpoint storage (cedana:// and csx://), each on a cluster
-  # installed with that checkpoint directory. csx:// is left out of some: see the
-  # matrix's `exclude`.
+  # installed with that checkpoint directory. csx:// runs everything but the namespace
+  # tests and root_squash: see the matrix's `exclude`.
   versions:
     name: Slurm Matrix
     runs-on: ubuntu-24.04
@@ -391,12 +391,10 @@ jobs:
         exclude:
           - compute: CUDA
             nfs: root_squash
-          # csx:// only runs what it is known to support so far: the SLURM and preemption
-          # tests, privileged, without root_squash.
+          # csx:// runs everything it supports: all but the namespace tests, and not on
+          # root_squash (csx writes checkpoints to the shared directory as root).
           - storage: csx
             suite: namespace
-          - storage: csx
-            unprivileged: "1"
           - storage: csx
             nfs: root_squash
         # One CPU leg for each remaining version, from the `versions` job.
