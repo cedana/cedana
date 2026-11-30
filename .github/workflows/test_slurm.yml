@@ -98,8 +98,8 @@ jobs:
   # of their own set up the same way, rather than one after another on one cluster.
   #
   # Legs run once per checkpoint storage (cedana:// and csx://), each on a cluster
-  # installed with that checkpoint directory. csx:// runs everything but the namespace
-  # tests and root_squash: see the matrix's `exclude`.
+  # installed with that checkpoint directory. csx:// runs everything but root_squash:
+  # see the matrix's `exclude`.
   versions:
     name: Slurm Matrix
     runs-on: ubuntu-24.04
@@ -121,8 +121,7 @@ jobs:
           storages='["cedana","csx"]' # keep in sync with the matrix below
           legs=$(jq -c --argjson suites "$suites" --argjson storages "$storages" '.[1:] | to_entries
             | map({compute: "CPU", slurm: .value, unprivileged: (if .key % 2 == 0 then "1" else "0" end), nfs: "no_root_squash"})
-            | [.[] as $leg | $suites[] as $suite | $storages[] | $leg + {suite: $suite, storage: .}]
-            | map(select(.storage != "csx" or .suite != "namespace"))' \
+            | [.[] as $leg | $suites[] as $suite | $storages[] | $leg + {suite: $suite, storage: .}]' \
             <<<"$SLURM_VERSIONS")
           echo "legs=$legs" >> "$GITHUB_OUTPUT"
 
@@ -391,10 +390,8 @@ jobs:
         exclude:
           - compute: CUDA
             nfs: root_squash
-          # csx:// runs everything it supports: all but the namespace tests, and not on
-          # root_squash (csx writes checkpoints to the shared directory as root).
-          - storage: csx
-            suite: namespace
+          # csx:// runs everything but root_squash (csx writes checkpoints to the shared
+          # directory as root).
           - storage: csx
             nfs: root_squash
         # One CPU leg for each remaining version, from the `versions` job.
