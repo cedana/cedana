@@ -112,7 +112,9 @@ elif [[ "$CEDANA_CHECKPOINT_DIR" == csx://* ]]; then
     # The csx plugin is the CSX daemon itself, set up as a service below
     PLUGINS="$PLUGINS storage/csx@$CEDANA_PLUGINS_NATIVE_VERSION csx@$CEDANA_PLUGINS_CSX_VERSION"
     PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/cedana storage/s3 storage/gcs"
-    if [ "${CEDANA_SLURM_NODE_ROLE:-}" != "login" ]; then
+    # Only the nodes that checkpoint and restore run CSX. The controller still
+    # gets the plugins, as it may be the one installing them for every node.
+    if [ "${CEDANA_SLURM_NODE_ROLE:-}" = "worker" ]; then
         INSTALL_CSX=1
     fi
 else
