@@ -7,6 +7,7 @@ CEDANA_PLUGINS_CRIU_VERSION=${CEDANA_PLUGINS_CRIU_VERSION:-"latest"}
 CEDANA_PLUGINS_SLURM_WLM_VERSION=${CEDANA_PLUGINS_SLURM_WLM_VERSION:-"latest"}
 CEDANA_PLUGINS_GPU_VERSION=${CEDANA_PLUGINS_GPU_VERSION:-"latest"}
 CEDANA_PLUGINS_STREAMER_VERSION=${CEDANA_PLUGINS_STREAMER_VERSION:-"latest"}
+CEDANA_PLUGINS_CSX_VERSION=${CEDANA_PLUGINS_CSX_VERSION:-"latest"}
 CEDANA_CHECKPOINT_DIR=${CEDANA_CHECKPOINT_DIR:-"/tmp"}
 CEDANA_CHECKPOINT_STREAMS=${CEDANA_CHECKPOINT_STREAMS:-0}
 
@@ -68,6 +69,8 @@ PLUGINS=" \
     slurm/tests@$CEDANA_PLUGINS_SLURM_TESTS_VERSION"
 
 PLUGINS_TO_REMOVE=""
+INSTALL_CSX=0
+CSX_PATH="${CEDANA_PLUGINS_BIN_DIR}/csx"
 
 if [ "$CEDANA_PLUGINS_GPU_VERSION" != "none" ]; then
     PLUGINS="$PLUGINS gpu@$CEDANA_PLUGINS_GPU_VERSION"
@@ -101,6 +104,17 @@ elif [[ "$CEDANA_CHECKPOINT_DIR" == s3://* ]]; then
 elif [[ "$CEDANA_CHECKPOINT_DIR" == gcs://* ]]; then
     PLUGINS="$PLUGINS storage/gcs@$CEDANA_PLUGINS_NATIVE_VERSION"
     PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/cedana storage/s3"
+elif [[ "$CEDANA_CHECKPOINT_DIR" == csx://* ]]; then
+    if [ "$CEDANA_CHECKPOINT_STREAMS" -gt 0 ]; then
+        echo "Error: csx:// does not support streaming; set CEDANA_CHECKPOINT_STREAMS=0" >&2
+        exit 1
+    fi
+    # The csx plugin is the CSX daemon itself, set up as a service below
+    PLUGINS="$PLUGINS storage/csx@$CEDANA_PLUGINS_NATIVE_VERSION csx@$CEDANA_PLUGINS_CSX_VERSION"
+    PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/cedana storage/s3 storage/gcs"
+    if [ "${CEDANA_SLURM_NODE_ROLE:-}" != "login" ]; then
+        INSTALL_CSX=1
+    fi
 else
     PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/cedana storage/s3 storage/gcs"
 fi
@@ -120,6 +134,15 @@ fi
 
 # Install all plugins
 if [[ "$CEDANA_PLUGINS_BUILDS" != "local" ]]; then
+    # A running CSX daemon keeps its binary busy, so it can't be replaced.
+    # It is started again below.
+    if [ "$INSTALL_CSX" = "1" ]; then
+        if [ -d /run/systemd/system ]; then
+            systemctl stop csx.service 2>/dev/null || true
+        else
+            pkill -x csx || true
+        fi
+    fi
     if [[ "$PLUGINS" != "" ]]; then
         # shellcheck disable=SC2086
         $APP_PATH plugin install $PLUGINS
@@ -151,6 +174,21 @@ if [ "${CEDANA_SLURM_NODE_ROLE:-}" != "login" ]; then
             echo "Warning: setcap not found, skipping capabilities setup for $CRIU_PATH, CRIU may not work as an unprivileged user" >&2
         fi
     fi
+fi
+
+#############
+# Setup CSX #
+#############
+
+# Before the cedana daemon is started, so CSX is already there for it.
+# Every CEDANA_CSX_* variable is passed on to the CSX daemon.
+if [ "$INSTALL_CSX" = "1" ]; then
+    if [ ! -x "$CSX_PATH" ]; then
+        echo "Error: checkpoint directory is csx:// but there is no csx binary at $CSX_PATH" >&2
+        exit 1
+    fi
+    # Needs a csx version that has --install-slurm
+    "$CSX_PATH" --install-slurm
 fi
 
 ##########################
