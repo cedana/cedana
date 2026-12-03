@@ -164,7 +164,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        plugin: # k8s is built by the cedana job
+        plugin: # k8s is built by the cedana job, for the image
           - runc
           - crun
           - containerd
@@ -265,7 +265,7 @@ jobs:
           - amd64
           - arm64
     if: inputs.image
-    needs: [cedana, plugin] # cedana builds the k8s plugin; the image carries every plugin
+    needs: [cedana] # which builds the k8s plugin too
     permissions:
       contents: read
       packages: write
@@ -282,11 +282,11 @@ jobs:
         with:
           name: cedana-${{ matrix.arch }}
 
-      - name: Download plugins
+      - name: Download k8s plugin
         uses: actions/download-artifact@v7
         with:
           path: .
-          pattern: plugin-${{ matrix.arch }}-*
+          pattern: plugin-${{ matrix.arch }}-k8s
           merge-multiple: true
 
       - name: Set up Docker Buildx
@@ -324,7 +324,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             PREBUILT_BINARIES=1
-            ALL_PLUGINS=1
+            ALL_PLUGINS=0
             VERSION=${{ github.head_ref || github.ref_name }}
           outputs: |
             type=image,name=${{ inputs.image_name }},push-by-digest=true,name-canonical=true,push=true
