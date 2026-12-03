@@ -454,6 +454,11 @@ wait_for_slurm_job_alive() {
         sleep 2
         elapsed=$((elapsed + 2))
     done
+
+    if [ "$state" = "UNKNOWN" ]; then
+        error_log "Could not read the state of job $job_id"
+        return 1
+    fi
 }
 
 cancel_slurm_job() {
