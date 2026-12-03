@@ -617,8 +617,12 @@ delete_namespace() {
         return 0
     fi
 
+    # Pods on a lost node never finish terminating and hold the namespace in Terminating
+    # forever (the cloud clusters are shared across runs): force delete them, and bound the wait
+    delete_pods_or_force "$namespace" 60 || true
+
     debug_log "Deleting namespace $namespace"
-    kubectl delete namespace "$namespace" --wait=true "${@:2}" || {
+    kubectl delete namespace "$namespace" --wait=true --timeout=5m "${@:2}" || {
         error_log "Failed to delete namespace $namespace"
         return 1
     }
