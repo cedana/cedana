@@ -1057,6 +1057,41 @@ func EnsureLogDir(id string, uid, gid uint32) (string, error) {
 	return dir, os.Chown(dir, int(uid), int(gid))
 }
 
+// ShareWithJob gives a controller's shared memory segment and run directory to the job it now
+// serves. The controller makes both private, as it exists before any job does.
+//
+// A host job (process, slurm) gets them for its user and group only. A container reaches them
+// through its own bind mounts, which other containers don't have, and its processes may run
+// as any user, so there they are open to all.
+func ShareWithJob(id, jobType string, uid, gid uint32) error {
+	paths := map[string]os.FileMode{
+		fmt.Sprintf(CONTROLLER_SHM_FILE_FORMATTER, id): 0o666,
+		fmt.Sprintf(CONTROLLER_MISC_DIR_FORMATTER, id): 0o777,
+	}
+	hostJob := jobType == "process" || jobType == "slurm"
+	for path, mode := range paths {
+		// The controller makes them while it starts, which may still be under way
+		for wait := 0; ; wait++ {
+			if _, err := os.Lstat(path); err == nil {
+				break
+			} else if wait == 500 {
+				return fmt.Errorf("GPU controller did not create %s: %w", path, err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if hostJob {
+			mode &^= 0o007
+			if err := os.Lchown(path, int(uid), int(gid)); err != nil {
+				return err
+			}
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func boolEnv(b bool) string {
 	if b {
 		return "1"
