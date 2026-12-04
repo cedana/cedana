@@ -41,7 +41,7 @@ func TestUseOwnTempDir(t *testing.T) {
 	parent := t.TempDir()
 	t.Setenv("TMPDIR", parent)
 
-	done, err := UseOwnTempDir()
+	done, err := UseOwnTempDir(0o711)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,11 +73,14 @@ func TestUseOwnTempDir(t *testing.T) {
 		t.Errorf("%s left behind: %v", dir, err)
 	}
 
-	// TMPDIR unset before: unset after
+	// TMPDIR unset before: unset after. Another mode: the one asked for.
 	os.Unsetenv("TMPDIR")
-	done, err = UseOwnTempDir()
+	done, err = UseOwnTempDir(0o750)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if info, err := os.Stat(os.TempDir()); err != nil || info.Mode().Perm() != 0o750 {
+		t.Errorf("mode of %s: %v (%v), want 750", os.TempDir(), info, err)
 	}
 	done()
 	if v, set := os.LookupEnv("TMPDIR"); set {
