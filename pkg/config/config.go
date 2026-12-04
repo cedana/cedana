@@ -80,6 +80,8 @@ const (
 	DEFAULT_SLURM_DB_PORT = 3306
 	DEFAULT_SLURM_DB_NAME = "slurm_acct_db"
 
+	DEFAULT_SLURM_SCRATCH_DIRS_MAX_SIZE = 10 << 30
+
 	DEFAULT_K8S_FALLBACK_COLD_START = true
 	DEFAULT_K8S_INSTALL_DEPS        = true
 
@@ -152,9 +154,10 @@ var Global Config = Config{
 		Builds: DEFAULT_PLUGINS_BUILDS,
 	},
 	Slurm: Slurm{
-		Unprivileged: false,
-		DBPort:       DEFAULT_SLURM_DB_PORT,
-		DBName:       DEFAULT_SLURM_DB_NAME,
+		Unprivileged:       false,
+		DBPort:             DEFAULT_SLURM_DB_PORT,
+		DBName:             DEFAULT_SLURM_DB_NAME,
+		ScratchDirsMaxSize: DEFAULT_SLURM_SCRATCH_DIRS_MAX_SIZE,
 	},
 	K8s: K8s{
 		FallbackColdStart: DEFAULT_K8S_FALLBACK_COLD_START,

@@ -59,6 +59,15 @@ type (
 		DBPort int `json:"db_port" key:"db_port" yaml:"db_port" mapstructure:"db_port"`
 		// DBName is the name of the slurmdbd database to connect to
 		DBName string `json:"db_name" key:"db_name" yaml:"db_name" mapstructure:"db_name"`
+		// ScratchDirs are per-job directories a site's prolog makes and its epilog removes, as
+		// patterns with %j (the job ID) in the last component, e.g. /scratch/slurm-%j. Each
+		// checkpoint carries their contents; a restored job finds them at the paths it knew. The
+		// parent must hold only per-job directories (see ValidateScratchDirs). In the
+		// environment: CEDANA_SLURM_SCRATCH_DIRS, separated by whitespace.
+		ScratchDirs []string `json:"scratch_dirs" key:"scratch_dirs" yaml:"scratch_dirs" mapstructure:"scratch_dirs"`
+		// ScratchDirsMaxSize is the most bytes of scratch directory contents a checkpoint carries.
+		// A checkpoint of a job whose scratch directories hold more is refused.
+		ScratchDirsMaxSize uint64 `json:"scratch_dirs_max_size" key:"scratch_dirs_max_size" yaml:"scratch_dirs_max_size" mapstructure:"scratch_dirs_max_size"`
 	}
 
 	K8s struct {

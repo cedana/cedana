@@ -171,12 +171,18 @@ func archiveDir(dir string, w io.Writer, max uint64, skip skipFunc) (written uin
 		if size := uint64(header.Size); size > max-written {
 			return fmt.Errorf("%s brings the contents to more than the %d bytes allowed", path, max)
 		}
-		if err := tw.WriteHeader(header); err != nil {
+
+		// Only the file the walk saw: not a symlink put in its place since, nor another file
+		file, err := openSame(path, st)
+		if err != nil {
 			return err
 		}
-
-		file, err := os.Open(path)
-		if err != nil {
+		if file == nil {
+			log.Warn().Str("path", path).Msg("not archiving, changed while the archive was made")
+			return nil
+		}
+		if err := tw.WriteHeader(header); err != nil {
+			file.Close()
 			return err
 		}
 
@@ -363,6 +369,28 @@ func extractDir(r io.Reader, dir string) error {
 	}
 
 	return nil
+}
+
+// openSame opens path for reading without following a symlink at it, if it's still the file st
+// describes. Returns nil, nil if it's not.
+func openSame(path string, st *syscall.Stat_t) (*os.File, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOENT) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var now unix.Stat_t
+	if err := unix.Fstat(fd, &now); err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+	if uint64(now.Dev) != uint64(st.Dev) || now.Ino != st.Ino || now.Uid != st.Uid || now.Mode&unix.S_IFMT != unix.S_IFREG {
+		unix.Close(fd)
+		return nil, nil
+	}
+	return os.NewFile(uintptr(fd), path), nil
 }
 
 // cleanName returns the path of an archive entry, if it's one that stays inside

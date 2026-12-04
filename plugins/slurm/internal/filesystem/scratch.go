@@ -1,0 +1,428 @@
+//go:build linux
+
+package filesystem
+
+// Scratch directories: per-job directories a site makes in its prolog and removes in its epilog
+// (slurm.scratch_dirs, e.g. /scratch/slurm-%j), carried in each checkpoint so that a restored job
+// finds them, with their contents, at the paths it knew.
+//
+// The contents are archived from the job's directory at dump, and put back in the directory of
+// the job restored into before CRIU runs. A job restored into another job ID looks for the old
+// path: for a job that may be restored from another (a restore option), the SLURM plugin gives
+// the job a view of each parent (a tmpfs, namespaces.ScratchViewSource) holding the job's own
+// directories, and the restore adds a symlink to the current one at each path it had before. The
+// job's environment is never changed, and nothing is left on the node.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
+	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	"github.com/cedana/cedana/pkg/config"
+	criu_client "github.com/cedana/cedana/pkg/criu"
+	"github.com/cedana/cedana/pkg/types"
+	"github.com/cedana/cedana/plugins/slurm/internal/namespaces"
+	"github.com/rs/zerolog/log"
+	"github.com/spf13/afero"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+const (
+	// Lists the scratch directories whose contents are in the dump
+	SCRATCH_DIRS_FILE    = "scratch_dirs.json"
+	SCRATCH_DIRS_VERSION = 1
+	SCRATCH_DIRS_PREFIX  = "scratch_dir"
+)
+
+type scratchDirs struct {
+	Version int          `json:"version"`
+	Dirs    []scratchDir `json:"dirs"`
+}
+
+type scratchDir struct {
+	Pattern string `json:"pattern"`
+	// Every path the directory has had, the current one first: the program may know any of them
+	Paths   []string `json:"paths"`
+	Archive string   `json:"archive"`
+}
+
+func expandPattern(pattern string, jobID uint32) string {
+	return strings.Replace(pattern, config.SCRATCH_DIR_JOB_ID, strconv.FormatUint(uint64(jobID), 10), 1)
+}
+
+// patternMatches tells whether path is pattern for some job ID
+func patternMatches(pattern, path string) bool {
+	if filepath.Dir(path) != filepath.Dir(pattern) {
+		return false
+	}
+	prefix, suffix, _ := strings.Cut(filepath.Base(pattern), config.SCRATCH_DIR_JOB_ID)
+	id, ok := strings.CutPrefix(filepath.Base(path), prefix)
+	if !ok {
+		return false
+	}
+	id, ok = strings.CutSuffix(id, suffix)
+	return ok && id != "" && strings.Trim(id, "0123456789") == ""
+}
+
+func configuredPatterns() ([]string, error) {
+	patterns := config.Global.Slurm.ScratchDirs
+	if err := config.ValidateScratchDirs(patterns); err != nil {
+		return nil, err
+	}
+	return patterns, nil
+}
+
+// scratchRules is what goes into the archive of a scratch directory: what the job's user owns,
+// and none of Cedana's own (notArchived). The directory may be writable by others (e.g. mode 777):
+// their files would make the restore, as the job's user, fail, and would end up in a checkpoint the
+// job's user owns. Counts what of others' it leaves out, if others isn't nil.
+func scratchRules(uid uint32, engineTmp fs.FileInfo, others *int) skipFunc {
+	cedanas := notArchived(engineTmp)
+	return func(rel string, info fs.FileInfo) bool {
+		if cedanas(rel, info) {
+			return true
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); !ok || st.Uid != uid {
+			if others != nil {
+				*others++
+			}
+			return true
+		}
+		return false
+	}
+}
+
+// DumpScratchDirs carries the contents of the job's scratch directories in the dump, with the
+// paths they have had. Does nothing for a job without any.
+func DumpScratchDirs(next types.Dump) types.Dump {
+	return func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (code func() <-chan int, err error) {
+		patterns, err := configuredPatterns()
+		if err != nil {
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
+		}
+		if len(patterns) == 0 {
+			return next(ctx, opts, resp, req)
+		}
+
+		details := req.GetDetails().GetSlurm()
+		pid, jobID := details.GetPID(), details.GetJobID()
+		uid, err := jobUID(pid)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "failed to get the user of the job's process %d: %v", pid, err)
+		}
+		engineTmp, _ := os.Stat(os.TempDir()) // nil if missing: then none of it is in a directory
+		rules := scratchRules(uid, engineTmp, nil)
+
+		var dirs []scratchDir
+		var total uint64
+		for _, pattern := range patterns {
+			current := expandPattern(pattern, jobID)
+			info, err := os.Lstat(pathInJob(pid, current))
+			if errors.Is(err, fs.ErrNotExist) {
+				continue // the site made none for this job
+			}
+			if err != nil {
+				return nil, status.Errorf(codes.Internal, "failed to stat scratch directory %s: %v", current, err)
+			}
+			if !info.IsDir() {
+				return nil, status.Errorf(codes.FailedPrecondition, "scratch directory %s is not a directory", current)
+			}
+
+			paths, err := pathsOf(pid, pattern, current)
+			if err != nil {
+				return nil, status.Errorf(codes.Internal, "failed to read the earlier paths of %s: %v", current, err)
+			}
+
+			// Best effort, as the job is still running; the archive itself keeps to the limit
+			size, err := contentSize(pathInJob(pid, current), rules)
+			if err != nil {
+				return nil, status.Errorf(codes.Internal, "failed to get size of scratch directory %s: %v", current, unreadable(err))
+			}
+			total += size
+
+			dirs = append(dirs, scratchDir{
+				Pattern: pattern,
+				Paths:   paths,
+				Archive: fmt.Sprintf("%s-%d.tar", SCRATCH_DIRS_PREFIX, len(dirs)),
+			})
+		}
+		if len(dirs) == 0 {
+			return next(ctx, opts, resp, req)
+		}
+
+		max := config.Global.Slurm.ScratchDirsMaxSize
+		if total > max {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"the job's scratch directories hold %d bytes, more than the %d a checkpoint carries (slurm.scratch_dirs_max_size)", total, max)
+		}
+
+		if opts.DumpFs == nil {
+			return nil, status.Error(codes.FailedPrecondition, "dump filesystem is nil, cannot save scratch directories")
+		}
+		if err := saveScratchDirs(opts.DumpFs, dirs); err != nil {
+			return nil, status.Errorf(codes.Internal, "failed to save scratch directories to dump: %v", err)
+		}
+
+		// As with the private mounts: post-dump, with the job still frozen
+		dumpFs := opts.DumpFs
+		opts.CRIUCallback.Include(&criu_client.NotifyCallback{
+			PostDumpFunc: func(ctx context.Context, _ *criu_proto.CriuOpts) error {
+				left := max
+				for _, d := range dirs {
+					others := 0
+					written, err := archiveToDump(dumpFs, d.Archive, pathInJob(pid, d.Paths[0]), left, scratchRules(uid, engineTmp, &others))
+					if err != nil {
+						return fmt.Errorf("failed to dump scratch directory %s: %w", d.Paths[0], unreadable(err))
+					}
+					if others > 0 {
+						log.Warn().Str("dir", d.Paths[0]).Int("count", others).
+							Msg("left out of the dump: entries the job's user doesn't own, which its restore couldn't put back")
+					}
+					left -= written
+				}
+				return nil
+			},
+		})
+
+		return next(ctx, opts, resp, req)
+	}
+}
+
+// unreadable says why reading a directory as root may be refused
+func unreadable(err error) error {
+	if errors.Is(err, fs.ErrPermission) && os.Geteuid() == 0 {
+		return fmt.Errorf("%w (root can't read it: is it on a root-squashed filesystem? Then dump as the job's user, with slurm.unprivileged)", err)
+	}
+	return err
+}
+
+// pathsOf is current, then the earlier paths of the directory: in a job restored from another, the
+// symlinks to it in the job's view of its parent. Only names that match the pattern and point
+// exactly at current count.
+func pathsOf(pid uint32, pattern, current string) ([]string, error) {
+	paths := []string{current}
+	parent := filepath.Dir(current)
+	view, err := namespaces.IsScratchView(pid, parent)
+	if err != nil || !view {
+		return paths, err
+	}
+	entries, err := os.ReadDir(pathInJob(pid, parent))
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		path := filepath.Join(parent, e.Name())
+		if e.Type()&fs.ModeSymlink == 0 || path == current || !patternMatches(pattern, path) {
+			continue
+		}
+		if target, err := os.Readlink(pathInJob(pid, path)); err == nil && target == current {
+			paths = append(paths, path)
+		}
+	}
+	return paths, nil
+}
+
+// RestoreScratchDirs puts back the contents of the scratch directories in the dump, into the
+// directories of the job restored into, and makes every earlier path lead there. Checks all before
+// touching any. Does nothing if the dump has none.
+func RestoreScratchDirs(next types.Restore) types.Restore {
+	return func(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req *daemon.RestoreReq) (code func() <-chan int, err error) {
+		if opts.DumpFs == nil {
+			return next(ctx, opts, resp, req)
+		}
+		dirs, err := loadScratchDirs(opts.DumpFs)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "failed to load scratch directories from dump: %v", err)
+		}
+		if len(dirs) == 0 {
+			return next(ctx, opts, resp, req)
+		}
+
+		details := req.GetDetails().GetSlurm()
+		pid, jobID := details.GetPID(), details.GetJobID()
+		if pid == 0 {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"dump has scratch directories, but no process of slurm job %d was found to restore them through", jobID)
+		}
+		uid, err := jobUID(pid)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "failed to get the user of the job's process %d: %v", pid, err)
+		}
+		patterns, err := configuredPatterns()
+		if err != nil {
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
+		}
+
+		for _, d := range dirs {
+			if err := checkRestorable(d, patterns, pid, jobID, uid); err != nil {
+				return nil, status.Error(codes.FailedPrecondition, err.Error())
+			}
+		}
+
+		for _, d := range dirs {
+			current := expandPattern(d.Pattern, jobID)
+			if err := emptyDir(pathInJob(pid, current)); err != nil {
+				return nil, status.Errorf(codes.FailedPrecondition, "scratch directory %s: %v", current, err)
+			}
+			archive, err := opts.DumpFs.Open(d.Archive)
+			if err != nil {
+				return nil, status.Errorf(codes.Internal, "failed to open %s from dump: %v", d.Archive, err)
+			}
+			err = extractDir(archive, pathInJob(pid, current))
+			archive.Close()
+			if err != nil {
+				return nil, status.Errorf(codes.Internal, "failed to restore scratch directory %s: %v", current, err)
+			}
+			for _, path := range d.Paths {
+				if path == current {
+					continue
+				}
+				if err := os.Symlink(current, pathInJob(pid, path)); err != nil {
+					return nil, status.Errorf(codes.Internal, "failed to make %s lead to %s: %v", path, current, err)
+				}
+				log.Debug().Str("path", path).Str("dir", current).Msg("earlier path of the scratch directory")
+			}
+		}
+
+		return next(ctx, opts, resp, req)
+	}
+}
+
+func checkRestorable(d scratchDir, patterns []string, pid, jobID, uid uint32) error {
+	configured := false
+	for _, p := range patterns {
+		configured = configured || p == d.Pattern
+	}
+	if !configured {
+		return fmt.Errorf("the checkpoint has scratch directory %s, which slurm.scratch_dirs doesn't list on this node", d.Pattern)
+	}
+	current := expandPattern(d.Pattern, jobID)
+
+	info, err := os.Lstat(pathInJob(pid, current))
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("the checkpoint has the contents of scratch directory %s, but job %d has no %s to restore them into (does the site's prolog make it on this node?)", d.Pattern, jobID, current)
+	}
+	if err != nil {
+		return err
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !info.IsDir() || !ok || st.Uid != uid {
+		return fmt.Errorf("%s is not a directory of the job's user", current)
+	}
+
+	earlier := false
+	for _, path := range d.Paths {
+		if !patternMatches(d.Pattern, path) {
+			return fmt.Errorf("the checkpoint lists %s as a path of scratch directory %s, which doesn't match it", path, d.Pattern)
+		}
+		if path == current {
+			continue
+		}
+		earlier = true
+		if _, err := os.Lstat(pathInJob(pid, path)); !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%s, an earlier path of %s, is already taken in the job's view", path, current)
+		}
+	}
+	if earlier {
+		parent := filepath.Dir(current)
+		view, err := namespaces.IsScratchView(pid, parent)
+		if err != nil {
+			return err
+		}
+		if !view {
+			return fmt.Errorf("the job restored from the checkpoint knows %s by an earlier path, but job %d has no view of %s (is the scratch= argument on the cedana plugin's line in plugstack.conf?)",
+				current, jobID, parent)
+		}
+	}
+	return nil
+}
+
+// emptyDir removes what is in dir, e.g. left by an earlier attempt of the job whose epilog didn't
+// run: only the checkpoint's contents go with the restored job. Through dir's descriptor, so no
+// symlink in it leads elsewhere. An entry that can't be removed (another user's, in a directory
+// writable by others) is named in the error.
+func emptyDir(dir string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := root.RemoveAll(e.Name()); err != nil {
+			return fmt.Errorf("can't remove %s, left from before, to restore the checkpoint's contents: %w", e.Name(), err)
+		}
+	}
+	if len(entries) > 0 {
+		log.Info().Str("dir", dir).Int("count", len(entries)).Msg("removed what was left in the scratch directory")
+	}
+	return nil
+}
+
+func saveScratchDirs(dumpFs afero.Fs, dirs []scratchDir) error {
+	file, err := dumpFs.Create(SCRATCH_DIRS_FILE)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	return json.NewEncoder(file).Encode(scratchDirs{Version: SCRATCH_DIRS_VERSION, Dirs: dirs})
+}
+
+func loadScratchDirs(dumpFs afero.Fs) ([]scratchDir, error) {
+	file, err := dumpFs.Open(SCRATCH_DIRS_FILE)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	var manifest scratchDirs
+	if err := json.NewDecoder(file).Decode(&manifest); err != nil {
+		return nil, err
+	}
+	if manifest.Version != SCRATCH_DIRS_VERSION {
+		return nil, fmt.Errorf("%s has version %d; this Cedana reads version %d", SCRATCH_DIRS_FILE, manifest.Version, SCRATCH_DIRS_VERSION)
+	}
+	for _, d := range manifest.Dirs {
+		if config.ValidateScratchDirs([]string{d.Pattern}) != nil || len(d.Paths) == 0 {
+			return nil, fmt.Errorf("%s lists an invalid scratch directory %+v", SCRATCH_DIRS_FILE, d)
+		}
+	}
+	return manifest.Dirs, nil
+}
+
+// jobUID is the real user the job's process runs as, from its status. (Not the owner of
+// /proc/<pid>, which the kernel shows as root for a process that isn't dumpable.)
+func jobUID(pid uint32) (uint32, error) {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		return 0, err
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if rest, ok := strings.CutPrefix(line, "Uid:"); ok {
+			fields := strings.Fields(rest)
+			if len(fields) == 0 {
+				break
+			}
+			uid, err := strconv.ParseUint(fields[0], 10, 32)
+			if err != nil {
+				return 0, fmt.Errorf("bad Uid line in the status of process %d: %q", pid, line)
+			}
+			return uint32(uid), nil
+		}
+	}
+	return 0, fmt.Errorf("no Uid line in the status of process %d", pid)
+}

@@ -3,6 +3,7 @@ package namespaces
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -87,5 +88,27 @@ func TestOwnMountNamespaceOf(t *testing.T) {
 	}
 	if _, err := ownMountNamespaceOf(nil, node); err == nil {
 		t.Error("expected an error for a process with no mounts")
+	}
+}
+
+// The private view the SLURM plugin mounts for scratch directories is Cedana's, never one of the
+// job's private mounts, though it is a tmpfs the node has no mount of.
+func TestSlurmMountsSkipScratchView(t *testing.T) {
+	job := loadMountinfo(t, "job_container_tmpfs-job.mountinfo")
+	node := loadMountinfo(t, "job_container_tmpfs-init.mountinfo")
+	mounts, err := parseMountinfo(strings.NewReader(
+		"2001 1344 0:999 / /scratch rw,nosuid,nodev - tmpfs cedana-scratch rw,size=1024k,mode=755,uid=2000\n" +
+			"2002 2001 259:1 /scratch/slurm-1 /scratch/slurm-1 rw,relatime - ext4 /dev/nvme1n1p1 rw\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mounts[0].Source != ScratchViewSource || mounts[1].Source != "/dev/nvme1n1p1" {
+		t.Fatalf("sources: %+v", mounts)
+	}
+
+	for _, m := range slurmMounts(append(job, mounts...), node, 1) {
+		if m.Mountpoint == "/scratch" || m.Mountpoint == "/scratch/slurm-1" {
+			t.Errorf("%s taken for a private mount of the job", m.Mountpoint)
+		}
 	}
 }

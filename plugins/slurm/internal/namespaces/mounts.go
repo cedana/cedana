@@ -29,6 +29,16 @@ type mount struct {
 	Root       string
 	Mountpoint string
 	FSType     string
+	Source     string
+}
+
+// ScratchViewSource is the source of the tmpfs the SLURM plugin mounts over the parent of a job's
+// scratch directories, for a job that may be restored from another (the job's view of that
+// parent). It's Cedana's, not the job's, so it is never one of the job's private mounts.
+const ScratchViewSource = "cedana-scratch"
+
+func (m mount) isScratchView() bool {
+	return m.FSType == disposableFSType && m.Source == ScratchViewSource
 }
 
 // PrivateMount is a directory of the job's own, mounted into its namespace by SLURM
@@ -67,6 +77,8 @@ func slurmMounts(job, node []mount, jobID uint32) []PrivateMount {
 	for _, m := range job {
 		var how string
 		switch {
+		case m.isScratchView():
+			continue
 		case ofJob(m.Root, id):
 			how = "the root of the mount is in the plugin's directory for the job"
 		case node != nil && m.FSType == disposableFSType && !onNode(m, node):
@@ -179,8 +191,32 @@ func parseMountinfo(mountinfo io.Reader) ([]mount, error) {
 			Root:       unescapeMountinfo(fields[3]),
 			Mountpoint: unescapeMountinfo(fields[4]),
 			FSType:     fields[sep+1],
+			Source:     sourceOf(fields, sep),
 		})
 	}
 
 	return mounts, scanner.Err()
+}
+
+func sourceOf(fields []string, sep int) string {
+	if sep+2 < len(fields) {
+		return unescapeMountinfo(fields[sep+2])
+	}
+	return ""
+}
+
+// IsScratchView tells whether dir, a path in pid's mount namespace, is the job's view of the
+// parent of its scratch directories
+func IsScratchView(pid uint32, dir string) (bool, error) {
+	mounts, err := readMountinfo(fmt.Sprintf("/proc/%d/mountinfo", pid))
+	if err != nil {
+		return false, err
+	}
+	view := false
+	for _, m := range mounts { // the last mount at a path is the one in effect
+		if m.Mountpoint == dir {
+			view = m.isScratchView()
+		}
+	}
+	return view, nil
 }

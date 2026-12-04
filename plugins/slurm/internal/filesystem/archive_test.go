@@ -523,3 +523,45 @@ func TestNotArchivedEngineTmp(t *testing.T) {
 		expect(name, names, append(jobs, deeper...), top)
 	}
 }
+
+func TestOpenSame(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := info.Sys().(*syscall.Stat_t)
+
+	f, err := openSame(path, st)
+	if err != nil || f == nil {
+		t.Fatalf("openSame of the same file: %v, %v", f, err)
+	}
+	f.Close()
+	if err := os.Link(path, path+".kept"); err != nil { // the inode stays in use
+		t.Fatal(err)
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc/passwd", path); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := openSame(path, st); err != nil || f != nil {
+		t.Errorf("openSame followed a symlink put in place: %v, %v", f, err)
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("other"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := openSame(path, st); err != nil || f != nil {
+		t.Errorf("openSame opened another file by the same name: %v, %v", f, err)
+	}
+}
