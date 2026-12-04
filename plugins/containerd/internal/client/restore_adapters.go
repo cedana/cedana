@@ -8,7 +8,6 @@ import (
 	"os"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
-	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
 	containerd_keys "github.com/cedana/cedana/plugins/containerd/pkg/keys"
@@ -64,7 +63,7 @@ func CreateContainerForRestore(next types.Restore) types.Restore {
 			return nil, status.Errorf(codes.Internal, "failed to marshal CRIU options: %v", err)
 		}
 
-		configJson, err := json.Marshal(config.Global)
+		configJson, err := shimConfig()
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to marshal config: %v", err)
 		}

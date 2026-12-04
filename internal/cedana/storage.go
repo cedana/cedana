@@ -44,9 +44,9 @@ func (s *Server) DeletePath(ctx context.Context, req *daemon.DeletePathReq) (*da
 }
 
 // checkLocalCheckpoint verifies that a local path is a checkpoint the daemon may
-// delete: an absolute path to a checkpoint tarball, or to a dump directory (one
+// list, read or delete: an absolute path to a checkpoint tarball, or to a dump directory (one
 // holding CRIU images, or image streamer shards). Anything else is refused, so a
-// request cannot remove arbitrary files as root.
+// request cannot read or remove arbitrary files as root.
 func checkLocalCheckpoint(path string) error {
 	cleaned := filepath.Clean(path)
 	if !filepath.IsAbs(cleaned) || cleaned == "/" {
@@ -85,6 +85,11 @@ func (s *Server) ListPath(ctx context.Context, req *daemon.ListPathReq) (*daemon
 	path := req.GetPath()
 	if path == "" {
 		return nil, status.Errorf(codes.InvalidArgument, "Path must be provided")
+	}
+	if !strings.Contains(path, "://") {
+		if err := checkLocalCheckpoint(path); err != nil {
+			return nil, err
+		}
 	}
 	storage, err := storageForPath(ctx, path)
 	if err != nil {
@@ -156,6 +161,12 @@ func (s *Server) ReadPath(req *daemon.ReadPathReq, stream daemongrpc.Daemon_Read
 	if strings.Contains(entry, "..") || filepath.IsAbs(entry) {
 		return status.Errorf(codes.InvalidArgument, "Entry must be relative to the path")
 	}
+	local := !strings.Contains(path, "://")
+	if local {
+		if err := checkLocalCheckpoint(path); err != nil {
+			return err
+		}
+	}
 	storage, err := storageForPath(ctx, path)
 	if err != nil {
 		return status.Error(codes.Unavailable, err.Error())
@@ -173,6 +184,20 @@ func (s *Server) ReadPath(req *daemon.ReadPathReq, stream daemongrpc.Daemon_Read
 		if err != nil {
 			return status.Errorf(codes.NotFound, "failed to open %s in %s: %v", entry, path, err)
 		}
+	} else if local && entry != "" {
+		// The dump directory belongs to the dumped process's user, so a symlink in it
+		// must not lead the daemon (root) to a file outside it.
+		root, err := os.OpenRoot(path)
+		if err != nil {
+			return status.Errorf(codes.NotFound, "failed to open %s: %v", path, err)
+		}
+		defer root.Close()
+		file, err := root.Open(entry)
+		if err != nil {
+			return status.Errorf(codes.NotFound, "failed to open %s in %s: %v", entry, path, err)
+		}
+		defer file.Close()
+		reader = file
 	} else {
 		if entry != "" {
 			path = path + "/" + entry // do not use filepath.Join as it removes a slash (for remote)

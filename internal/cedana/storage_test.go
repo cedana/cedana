@@ -1,10 +1,13 @@
 package cedana
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -52,5 +55,56 @@ func TestCheckLocalCheckpoint(t *testing.T) {
 				t.Fatalf("checkLocalCheckpoint(%q) = %v, want code %v", tc.path, err, tc.code)
 			}
 		})
+	}
+}
+
+type readPathStream struct {
+	grpc.ServerStream
+	data []byte
+}
+
+func (s *readPathStream) Context() context.Context { return context.Background() }
+func (s *readPathStream) Send(resp *daemon.ReadPathResp) error {
+	s.data = append(s.data, resp.Data...)
+	return nil
+}
+
+func TestReadAndListPathStayInsideCheckpoint(t *testing.T) {
+	root := t.TempDir()
+	secret := filepath.Join(root, "secret")
+	dump := filepath.Join(root, "dump")
+	if err := os.WriteFile(secret, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dump, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dump, "inventory.img"), []byte("image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(dump, "link")); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{}
+
+	read := func(path, entry string) (string, error) {
+		stream := &readPathStream{}
+		err := s.ReadPath(&daemon.ReadPathReq{Path: path, Entry: entry}, stream)
+		return string(stream.data), err
+	}
+	if got, err := read(dump, "inventory.img"); err != nil || got != "image" {
+		t.Fatalf("read of a dump file = %q, %v", got, err)
+	}
+	if got, err := read(dump, "link"); err == nil {
+		t.Fatalf("read through a symlink out of the dump returned %q", got)
+	}
+	if got, err := read(secret, ""); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("read of a non-checkpoint file = %q, %v", got, err)
+	}
+	if _, err := s.ListPath(context.Background(), &daemon.ListPathReq{Path: root}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("list of a non-checkpoint dir = %v", err)
+	}
+	if resp, err := s.ListPath(context.Background(), &daemon.ListPathReq{Path: dump}); err != nil || len(resp.Entries) != 2 {
+		t.Fatalf("list of a dump dir = %v, %v", resp, err)
 	}
 }
