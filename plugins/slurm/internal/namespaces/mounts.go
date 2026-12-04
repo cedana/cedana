@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -218,4 +219,25 @@ func IsScratchView(pid uint32, dir string) (bool, error) {
 		}
 	}
 	return view, nil
+}
+
+// MountsBelow lists what is mounted beneath dir, a path in pid's mount namespace: every mount
+// point strictly inside it. dir being a mount point itself doesn't count.
+func MountsBelow(pid uint32, dir string) ([]string, error) {
+	mounts, err := readMountinfo(fmt.Sprintf("/proc/%d/mountinfo", pid))
+	if err != nil {
+		return nil, err
+	}
+	return mountsBelow(mounts, dir), nil
+}
+
+func mountsBelow(mounts []mount, dir string) []string {
+	var below []string
+	prefix := strings.TrimSuffix(dir, "/") + "/"
+	for _, m := range mounts {
+		if strings.HasPrefix(m.Mountpoint, prefix) && !slices.Contains(below, m.Mountpoint) {
+			below = append(below, m.Mountpoint)
+		}
+	}
+	return below
 }

@@ -67,37 +67,56 @@ func TestCheckRestorable(t *testing.T) {
 	patterns := []string{pattern}
 	sameID := scratchDir{Pattern: pattern, Paths: []string{current}}
 
-	if err := checkRestorable(sameID, patterns, pid, 3, uid); err != nil {
+	if err := checkRestorable(sameID, patterns, pid, 3, uid, nil); err != nil {
 		t.Errorf("same job ID: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(current, "left"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkRestorable(sameID, patterns, pid, 3, uid); err != nil {
+	if err := checkRestorable(sameID, patterns, pid, 3, uid, nil); err != nil {
 		t.Errorf("same job ID, with something left in it (replaced on restore): %v", err)
 	}
-	if err := checkRestorable(sameID, nil, pid, 3, uid); err == nil {
+	if err := checkRestorable(sameID, nil, pid, 3, uid, nil); err == nil {
 		t.Error("pattern not configured: restorable, want an error")
 	}
-	if err := checkRestorable(sameID, patterns, pid, 4, uid); err == nil || !strings.Contains(err.Error(), "has no") {
+	if err := checkRestorable(sameID, patterns, pid, 4, uid, nil); err == nil || !strings.Contains(err.Error(), "has no") {
 		t.Errorf("job without the directory: %v, want an error", err)
 	}
-	if err := checkRestorable(sameID, patterns, pid, 3, uid+1); err == nil {
+	if err := checkRestorable(sameID, patterns, pid, 3, uid+1, nil); err == nil {
 		t.Error("directory of another user: restorable, want an error")
+	}
+
+	// What the restore reads the checkpoint from can't be in a directory it empties
+	staging := filepath.Join(current, "restore-1")
+	for _, keep := range []string{current, staging, filepath.Join(staging, "missing", "deeper")} {
+		if err := checkRestorable(sameID, patterns, pid, 3, uid, []string{keep}); err == nil || !strings.Contains(err.Error(), "empties") {
+			t.Errorf("checkpoint read from %s: %v, want an error", keep, err)
+		}
+	}
+	link := filepath.Join(parent, "link")
+	if err := os.Symlink(current, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkRestorable(sameID, patterns, pid, 3, uid, []string{filepath.Join(link, "restore-1")}); err == nil {
+		t.Error("checkpoint read from the directory through a symlink: restorable, want an error")
+	}
+	os.Remove(link)
+	if err := checkRestorable(sameID, patterns, pid, 3, uid, []string{parent, os.TempDir(), current + "-other"}); err != nil {
+		t.Errorf("checkpoint read from outside the directory: %v", err)
 	}
 
 	// From an earlier job ID: needs the plugin's view of the parent, which a test directory isn't
 	fromEarlier := scratchDir{Pattern: pattern, Paths: []string{scratch.Expand(pattern, 2), scratch.Expand(pattern, 1)}}
-	if err := checkRestorable(fromEarlier, patterns, pid, 3, uid); err == nil || !strings.Contains(err.Error(), "scratch=") {
+	if err := checkRestorable(fromEarlier, patterns, pid, 3, uid, nil); err == nil || !strings.Contains(err.Error(), "scratch=") {
 		t.Errorf("earlier paths without a view: %v, want an error naming scratch=", err)
 	}
-	if err := checkRestorable(scratchDir{Pattern: pattern, Paths: []string{"/elsewhere/slurm-1"}}, patterns, pid, 3, uid); err == nil {
+	if err := checkRestorable(scratchDir{Pattern: pattern, Paths: []string{"/elsewhere/slurm-1"}}, patterns, pid, 3, uid, nil); err == nil {
 		t.Error("path not matching the pattern: restorable, want an error")
 	}
 	if err := os.Mkdir(scratch.Expand(pattern, 1), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkRestorable(fromEarlier, patterns, pid, 3, uid); err == nil || !strings.Contains(err.Error(), "already taken") {
+	if err := checkRestorable(fromEarlier, patterns, pid, 3, uid, nil); err == nil || !strings.Contains(err.Error(), "already taken") {
 		t.Errorf("earlier path taken: %v, want an error", err)
 	}
 }

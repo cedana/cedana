@@ -3,6 +3,7 @@ package namespaces
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -112,5 +113,27 @@ func TestSlurmMountsSkipScratchView(t *testing.T) {
 		if m.Mountpoint == "/scratch" || m.Mountpoint == "/scratch/slurm-1" {
 			t.Errorf("%s taken for a private mount of the job", m.Mountpoint)
 		}
+	}
+}
+
+func TestMountsBelow(t *testing.T) {
+	mounts, err := parseMountinfo(strings.NewReader(
+		"2001 1344 0:999 / /scratch rw,nosuid,nodev - tmpfs cedana-scratch rw\n" +
+			"2002 2001 259:1 /scratch/slurm-1 /scratch/slurm-1 rw,relatime - ext4 /dev/nvme1n1p1 rw\n" +
+			"2003 2002 0:50 / /scratch/slurm-1/data rw - nfs server:/data rw\n" +
+			"2004 2003 259:1 /other /scratch/slurm-1/data/sub rw - ext4 /dev/nvme1n1p1 rw\n" +
+			"2005 2001 259:1 /scratch/slurm-12 /scratch/slurm-12 rw - ext4 /dev/nvme1n1p1 rw\n" +
+			"2006 2003 0:51 / /scratch/slurm-1/data rw - nfs server:/data2 rw\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The directory being a mount point itself (the view case) and a sibling whose name starts
+	// the same don't count; a bind mount of the same filesystem and a mount listed twice do, once
+	got := mountsBelow(mounts, "/scratch/slurm-1")
+	if want := []string{"/scratch/slurm-1/data", "/scratch/slurm-1/data/sub"}; !slices.Equal(got, want) {
+		t.Errorf("below /scratch/slurm-1: %q, want %q", got, want)
+	}
+	if got := mountsBelow(mounts, "/scratch/slurm-12"); len(got) != 0 {
+		t.Errorf("below /scratch/slurm-12: %q, want none", got)
 	}
 }

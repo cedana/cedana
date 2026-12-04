@@ -120,6 +120,10 @@ func DumpScratchDirs(next types.Dump) types.Dump {
 			if !info.IsDir() {
 				return nil, status.Errorf(codes.FailedPrecondition, "scratch directory %s is not a directory", current)
 			}
+			// Its restore would refuse the same: fail now, while the job can still run on
+			if err := noMountsBelow(pid, current); err != nil {
+				return nil, status.Error(codes.FailedPrecondition, err.Error())
+			}
 
 			paths, err := pathsOf(pid, pattern, current)
 			if err != nil {
@@ -246,8 +250,15 @@ func RestoreScratchDirs(next types.Restore) types.Restore {
 			return nil, status.Error(codes.FailedPrecondition, err.Error())
 		}
 
+		// What the restore reads the checkpoint from: where the engine stages it, and the checkpoint
+		// itself if it is on this node
+		keep := []string{os.TempDir()}
+		if path := req.GetPath(); filepath.IsAbs(path) {
+			keep = append(keep, path)
+		}
+
 		for _, d := range dirs {
-			if err := checkRestorable(d, patterns, pid, jobID, uid); err != nil {
+			if err := checkRestorable(d, patterns, pid, jobID, uid, keep); err != nil {
 				return nil, status.Error(codes.FailedPrecondition, err.Error())
 			}
 		}
@@ -281,7 +292,9 @@ func RestoreScratchDirs(next types.Restore) types.Restore {
 	}
 }
 
-func checkRestorable(d scratchDir, patterns []string, pid, jobID, uid uint32) error {
+// checkRestorable tells why the directory can't be restored into the job, if it can't. keep are
+// paths the restore needs, which must not be in the directory, as it is emptied first.
+func checkRestorable(d scratchDir, patterns []string, pid, jobID, uid uint32, keep []string) error {
 	configured := false
 	for _, p := range patterns {
 		configured = configured || p == d.Pattern
@@ -300,6 +313,14 @@ func checkRestorable(d scratchDir, patterns []string, pid, jobID, uid uint32) er
 	}
 	if st, ok := info.Sys().(*syscall.Stat_t); !info.IsDir() || !ok || st.Uid != uid {
 		return fmt.Errorf("%s is not a directory of the job's user", current)
+	}
+	if err := noMountsBelow(pid, current); err != nil {
+		return err
+	}
+	for _, path := range keep {
+		if within(path, info) {
+			return fmt.Errorf("%s, which the restore reads the checkpoint from, is in scratch directory %s, which the restore empties first: keep the checkpoint and TMPDIR outside the scratch directories", path, current)
+		}
 	}
 
 	earlier := false
@@ -327,6 +348,39 @@ func checkRestorable(d scratchDir, patterns []string, pid, jobID, uid uint32) er
 		}
 	}
 	return nil
+}
+
+// noMountsBelow refuses a scratch directory with anything mounted beneath it. A checkpoint
+// carries only what is on the directory's own filesystem, and a restore empties the directory,
+// which would remove files of whatever is mounted there that no checkpoint could put back.
+func noMountsBelow(pid uint32, current string) error {
+	below, err := namespaces.MountsBelow(pid, current)
+	if err != nil {
+		return fmt.Errorf("failed to read the mounts of the job's process %d: %w", pid, err)
+	}
+	if len(below) > 0 {
+		return fmt.Errorf("scratch directory %s has %s mounted beneath it, which a checkpoint can't carry", current, strings.Join(below, ", "))
+	}
+	return nil
+}
+
+// within tells whether path is dir or anywhere inside it, by identity, as the two may be reached
+// by different paths (dir through the job's root). A path that doesn't exist counts by the
+// nearest parent that does.
+func within(path string, dir fs.FileInfo) bool {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	for {
+		if info, err := os.Stat(path); err == nil && os.SameFile(info, dir) {
+			return true
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return false
+		}
+		path = parent
+	}
 }
 
 // emptyDir removes what is in dir, e.g. left by an earlier attempt of the job whose epilog didn't
