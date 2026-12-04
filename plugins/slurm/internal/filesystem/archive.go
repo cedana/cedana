@@ -148,7 +148,6 @@ func archiveDir(dir string, w io.Writer, max uint64, skip skipFunc) (written uin
 				header.Size = 0
 				return tw.WriteHeader(header)
 			}
-			links[st.Ino] = header.Name
 		}
 
 		if mode.IsRegular() || mode.IsDir() {
@@ -184,6 +183,9 @@ func archiveDir(dir string, w io.Writer, max uint64, skip skipFunc) (written uin
 		if err := tw.WriteHeader(header); err != nil {
 			file.Close()
 			return err
+		}
+		if st.Nlink > 1 {
+			links[st.Ino] = header.Name // once archived: a skipped name must not be linked to
 		}
 
 		// The job is frozen, but be exact about the size promised in the header regardless.

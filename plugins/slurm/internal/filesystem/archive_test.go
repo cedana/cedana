@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"errors"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -433,6 +434,69 @@ func TestArchiveDirSkipsGPUController(t *testing.T) {
 	for _, skipped := range []string{"cedana-gpu.1234", "cedana-gpu.1234.booking", "cedana-gpu.1234.misc", "cedana-gpu.1234.misc/hostmem-1"} {
 		if names[skipped] {
 			t.Errorf("%s was archived", skipped)
+		}
+	}
+}
+
+// A name skipped at open (replaced by someone else after the walk saw it) is not linked to: the
+// file's next name is archived with its contents
+func TestArchiveDirHardlinkToSkippedName(t *testing.T) {
+	src := t.TempDir()
+	a, b, c := filepath.Join(src, "a"), filepath.Join(src, "b"), filepath.Join(src, "c")
+	if err := os.WriteFile(a, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Three names, so the file still has more than one when the walk reaches b
+	if err := os.Link(a, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(a, c); err != nil {
+		t.Fatal(err)
+	}
+	// Runs between the walk's stat of a and its open
+	replaceA := func(rel string, _ fs.FileInfo) bool {
+		if rel == "a" {
+			other := filepath.Join(t.TempDir(), "other")
+			if err := os.WriteFile(other, []byte("other"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(other, a); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return false
+	}
+
+	var buf bytes.Buffer
+	if _, err := archiveDir(src, &buf, noLimit, replaceA); err != nil {
+		t.Fatal(err)
+	}
+	entries := map[string]*tar.Header{}
+	tr := tar.NewReader(bytes.NewReader(buf.Bytes()))
+	for {
+		header, err := tr.Next()
+		if err != nil {
+			break
+		}
+		entries[header.Name] = header
+	}
+	if entries["a"] != nil {
+		t.Error("a, replaced before it was opened, was archived")
+	}
+	if h := entries["b"]; h == nil || h.Typeflag != tar.TypeReg || h.Size != 4 {
+		t.Errorf("b: %+v, want a regular file with the contents", h)
+	}
+	if h := entries["c"]; h == nil || h.Typeflag != tar.TypeLink || h.Linkname != "b" {
+		t.Errorf("c: %+v, want a link to b", h)
+	}
+
+	dst := t.TempDir()
+	if err := extractDir(bytes.NewReader(buf.Bytes()), dst); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"b", "c"} {
+		if data, err := os.ReadFile(filepath.Join(dst, name)); err != nil || string(data) != "data" {
+			t.Errorf("restored %s: %q, %v", name, data, err)
 		}
 	}
 }
