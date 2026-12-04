@@ -167,16 +167,14 @@ const OWN_TEMP_DIR_PREFIX = ".cedana-"
 // UseOwnTempDir makes a directory in the temporary directory and points TMPDIR at it, so the
 // temporary files this process and its children make (os.TempDir, os.CreateTemp) are kept apart
 // from everything else there. For a process doing one thing, like a CLI command: TMPDIR is
-// process-wide. The returned func restores TMPDIR and removes the directory.
-//
-// Mode 0711: a dump hands the staging directory it makes inside to the dumped process's user,
-// whose GPU controller writes there, so that user must be able to reach it.
-func UseOwnTempDir() (func(), error) {
+// process-wide. The directory gets mode perm. The returned func restores TMPDIR and removes the
+// directory.
+func UseOwnTempDir(perm os.FileMode) (func(), error) {
 	dir, err := os.MkdirTemp("", OWN_TEMP_DIR_PREFIX)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(dir, 0o711); err != nil {
+	if err := os.Chmod(dir, perm); err != nil {
 		os.Remove(dir)
 		return nil, err
 	}

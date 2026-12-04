@@ -167,8 +167,10 @@ var dumpCmd = &cobra.Command{
 
 		if noServer {
 			// The dump runs in this process: its working files go in a directory of their own, so
-			// they can be told apart from the dumped process's (see the slurm plugin's private mounts)
-			removeTempDir, err := utils.UseOwnTempDir()
+			// they can be told apart from the dumped process's (see the slurm plugin's private mounts).
+			// Mode 0711: the staging directory made inside is handed to the dumped process's user,
+			// whose GPU controller writes there, so that user must be able to reach it.
+			removeTempDir, err := utils.UseOwnTempDir(0o711)
 			if err != nil {
 				return fmt.Errorf("Error creating working directory: %v", err)
 			}
