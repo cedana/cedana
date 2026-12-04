@@ -67,6 +67,10 @@ func Restore(gpus Manager) types.Adapter[types.Restore] {
 			// Import GPU CRIU callbacks
 			opts.CRIUCallback.Include(gpus.CRIUCallback(id))
 
+			// Before the job starts (or CRIU restores it) and opens them
+			if err = ShareWithJob(id, req.GetType(), req.UID, req.GID); err != nil {
+				return nil, status.Errorf(codes.Internal, "failed to give the GPU controller's shared memory to the job: %v", err)
+			}
 			ctx = context.WithValue(ctx, keys.GPU_ID_CONTEXT_KEY, id)
 
 			var checksum string
