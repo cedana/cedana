@@ -62,7 +62,7 @@ type (
 		// ScratchDirs are per-job directories a site's prolog makes and its epilog removes, as
 		// patterns with %j (the job ID) in the last component, e.g. /scratch/slurm-%j. Each
 		// checkpoint carries their contents; a restored job finds them at the paths it knew. The
-		// parent must hold only per-job directories (see ValidateScratchDirs). In the
+		// parent must hold only per-job directories (see plugins/slurm/pkg/scratch). In the
 		// environment: CEDANA_SLURM_SCRATCH_DIRS, separated by whitespace.
 		ScratchDirs []string `json:"scratch_dirs" key:"scratch_dirs" yaml:"scratch_dirs" mapstructure:"scratch_dirs"`
 		// ScratchDirsMaxSize is the most bytes of scratch directory contents a checkpoint carries.

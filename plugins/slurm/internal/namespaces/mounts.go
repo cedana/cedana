@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cedana/cedana/plugins/slurm/pkg/scratch"
 	"github.com/rs/zerolog/log"
 )
 
@@ -32,13 +33,11 @@ type mount struct {
 	Source     string
 }
 
-// ScratchViewSource is the source of the tmpfs the SLURM plugin mounts over the parent of a job's
-// scratch directories, for a job that may be restored from another (the job's view of that
-// parent). It's Cedana's, not the job's, so it is never one of the job's private mounts.
-const ScratchViewSource = "cedana-scratch"
-
+// isScratchView tells whether m is the job's view of the parent of its scratch directories
+// (scratch.VIEW_SOURCE). It's Cedana's, not the job's, so it is never one of the job's private
+// mounts.
 func (m mount) isScratchView() bool {
-	return m.FSType == disposableFSType && m.Source == ScratchViewSource
+	return m.FSType == disposableFSType && m.Source == scratch.VIEW_SOURCE
 }
 
 // PrivateMount is a directory of the job's own, mounted into its namespace by SLURM

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cedana/cedana/plugins/slurm/pkg/scratch"
 )
 
 // The mounts of a job under job_container/tmpfs and of init, captured on SLURM 26.05.4
@@ -102,7 +104,7 @@ func TestSlurmMountsSkipScratchView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mounts[0].Source != ScratchViewSource || mounts[1].Source != "/dev/nvme1n1p1" {
+	if mounts[0].Source != scratch.VIEW_SOURCE || mounts[1].Source != "/dev/nvme1n1p1" {
 		t.Fatalf("sources: %+v", mounts)
 	}
 

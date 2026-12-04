@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/spf13/viper"
@@ -121,5 +122,32 @@ func TestLoadIgnoresUnknownFields(t *testing.T) {
 	}
 	if Global.Address != "0.0.0.0:9999" {
 		t.Errorf("address is %q, want the config's %q", Global.Address, "0.0.0.0:9999")
+	}
+}
+
+// slurm.scratch_dirs can be set from the environment, separated by whitespace
+func TestScratchDirsFromEnv(t *testing.T) {
+	originalGlobal := Global
+	t.Cleanup(func() {
+		viper.Reset()
+		Global = originalGlobal
+		setDefaults()
+		bindEnvVars()
+	})
+	t.Setenv("CEDANA_SLURM_SCRATCH_DIRS", "/scratch/slurm-%j /local/%j")
+	t.Setenv("CEDANA_SLURM_SCRATCH_DIRS_MAX_SIZE", "1048576")
+
+	viper.Reset()
+	Global = originalGlobal
+	setDefaults()
+	bindEnvVars()
+	if err := Load(Args{ConfigDir: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"/scratch/slurm-%j", "/local/%j"}; !slices.Equal(Global.Slurm.ScratchDirs, want) {
+		t.Errorf("scratch_dirs = %q, want %q", Global.Slurm.ScratchDirs, want)
+	}
+	if Global.Slurm.ScratchDirsMaxSize != 1048576 {
+		t.Errorf("scratch_dirs_max_size = %d, want 1048576", Global.Slurm.ScratchDirsMaxSize)
 	}
 }

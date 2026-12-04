@@ -12,32 +12,9 @@ import (
 	"testing"
 
 	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/plugins/slurm/pkg/scratch"
 	"github.com/spf13/afero"
 )
-
-func TestPatternMatches(t *testing.T) {
-	for _, c := range []struct {
-		pattern, path string
-		want          bool
-	}{
-		{"/scratch/slurm-%j", "/scratch/slurm-12", true},
-		{"/scratch/slurm-%j", "/scratch/slurm-", false},
-		{"/scratch/slurm-%j", "/scratch/slurm-12x", false},
-		{"/scratch/slurm-%j", "/scratch/slurm-1/2", false},
-		{"/scratch/slurm-%j", "/other/slurm-12", false},
-		{"/scratch/slurm-%j", "/scratch/slurm-../x", false},
-		{"/scratch/job-%j.d", "/scratch/job-7.d", true},
-		{"/scratch/job-%j.d", "/scratch/job-7", false},
-		{"/scratch/%j", "/scratch/42", true},
-	} {
-		if got := patternMatches(c.pattern, c.path); got != c.want {
-			t.Errorf("patternMatches(%q, %q) = %v, want %v", c.pattern, c.path, got, c.want)
-		}
-	}
-	if got := expandPattern("/scratch/slurm-%j", 31); got != "/scratch/slurm-31" {
-		t.Errorf("expandPattern = %q", got)
-	}
-}
 
 func TestSaveLoadScratchDirs(t *testing.T) {
 	dumpFs := afero.NewMemMapFs()
@@ -83,7 +60,7 @@ func TestCheckRestorable(t *testing.T) {
 	pid, uid := uint32(os.Getpid()), uint32(os.Getuid())
 	parent := t.TempDir()
 	pattern := filepath.Join(parent, "slurm-%j")
-	current := expandPattern(pattern, 3)
+	current := scratch.Expand(pattern, 3)
 	if err := os.Mkdir(current, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -110,14 +87,14 @@ func TestCheckRestorable(t *testing.T) {
 	}
 
 	// From an earlier job ID: needs the plugin's view of the parent, which a test directory isn't
-	fromEarlier := scratchDir{Pattern: pattern, Paths: []string{expandPattern(pattern, 2), expandPattern(pattern, 1)}}
+	fromEarlier := scratchDir{Pattern: pattern, Paths: []string{scratch.Expand(pattern, 2), scratch.Expand(pattern, 1)}}
 	if err := checkRestorable(fromEarlier, patterns, pid, 3, uid); err == nil || !strings.Contains(err.Error(), "scratch=") {
 		t.Errorf("earlier paths without a view: %v, want an error naming scratch=", err)
 	}
 	if err := checkRestorable(scratchDir{Pattern: pattern, Paths: []string{"/elsewhere/slurm-1"}}, patterns, pid, 3, uid); err == nil {
 		t.Error("path not matching the pattern: restorable, want an error")
 	}
-	if err := os.Mkdir(expandPattern(pattern, 1), 0o700); err != nil {
+	if err := os.Mkdir(scratch.Expand(pattern, 1), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := checkRestorable(fromEarlier, patterns, pid, 3, uid); err == nil || !strings.Contains(err.Error(), "already taken") {
@@ -128,13 +105,13 @@ func TestCheckRestorable(t *testing.T) {
 func TestPathsOfWithoutView(t *testing.T) {
 	parent := t.TempDir()
 	pattern := filepath.Join(parent, "slurm-%j")
-	current := expandPattern(pattern, 2)
+	current := scratch.Expand(pattern, 2)
 	if err := os.Mkdir(current, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	// Without the plugin's view, a symlink in the parent is the site's or a user's, not an
 	// earlier path
-	if err := os.Symlink(current, expandPattern(pattern, 1)); err != nil {
+	if err := os.Symlink(current, scratch.Expand(pattern, 1)); err != nil {
 		t.Fatal(err)
 	}
 	paths, err := pathsOf(uint32(os.Getpid()), pattern, current)
