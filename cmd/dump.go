@@ -166,6 +166,16 @@ var dumpCmd = &cobra.Command{
 		var data *profiling.Data
 
 		if noServer {
+			// The dump runs in this process: its working files go in a directory of their own, so
+			// they can be told apart from the dumped process's (see the slurm plugin's private mounts).
+			// Mode 0711: the staging directory made inside is handed to the dumped process's user,
+			// whose GPU controller writes there, so that user must be able to reach it.
+			removeTempDir, err := utils.UseOwnTempDir(0o711)
+			if err != nil {
+				return fmt.Errorf("Error creating working directory: %v", err)
+			}
+			defer removeTempDir()
+
 			cedana, err := cedana.New(ctx, "dump")
 			if err != nil {
 				return fmt.Errorf("Error creating root: %v", err)
