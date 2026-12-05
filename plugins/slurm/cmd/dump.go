@@ -14,6 +14,8 @@ import (
 func init() {
 	DumpCmd.PersistentFlags().String(slurm_flags.JidFlag.Full, "", "Slurm job id")
 	DumpCmd.PersistentFlags().String(slurm_flags.PidFlag.Full, "", "PID of the job process to dump")
+	DumpCmd.PersistentFlags().StringArray(slurm_flags.ScratchDirFlag.Full, nil, "a scratch directory pattern of the job, e.g. /scratch/slurm-%j (repeatable)")
+	DumpCmd.PersistentFlags().Uint64(slurm_flags.ScratchMaxSizeFlag.Full, 0, "the most bytes of scratch directory contents to carry (default 10 GiB)")
 }
 
 var DumpCmd = &cobra.Command{
@@ -58,6 +60,6 @@ var DumpCmd = &cobra.Command{
 			PID:   uint32(pid),
 		}}
 
-		return nil
+		return withScratch(cmd)
 	},
 }

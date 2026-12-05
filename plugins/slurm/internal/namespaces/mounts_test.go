@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cedana/cedana/plugins/slurm/pkg/scratch"
+	"github.com/cedana/cedana/plugins/slurm/internal/scratch"
 )
 
 // The mounts of a job under job_container/tmpfs and of init, captured on SLURM 26.05.4

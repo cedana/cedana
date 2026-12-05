@@ -5,14 +5,16 @@ package filesystem
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/cedana/cedana/pkg/config"
-	"github.com/cedana/cedana/plugins/slurm/pkg/scratch"
+	"github.com/cedana/cedana/plugins/slurm/internal/scratch"
+	slurm_keys "github.com/cedana/cedana/plugins/slurm/pkg/keys"
 	"github.com/spf13/afero"
 )
 
@@ -42,7 +44,7 @@ func TestSaveLoadScratchDirs(t *testing.T) {
 
 	for name, manifest := range map[string]scratchDirs{
 		"newer version":   {Version: SCRATCH_DIRS_VERSION + 1, Dirs: want},
-		"invalid pattern": {Version: SCRATCH_DIRS_VERSION, Dirs: []scratchDir{{Pattern: "/tmp/%j", Paths: []string{"/tmp/1"}}}},
+		"invalid pattern": {Version: SCRATCH_DIRS_VERSION, Dirs: []scratchDir{{Pattern: "scratch/%j", Paths: []string{"scratch/1"}}}},
 		"no paths":        {Version: SCRATCH_DIRS_VERSION, Dirs: []scratchDir{{Pattern: "/scratch/%j"}}},
 	} {
 		data, _ := json.Marshal(manifest)
@@ -242,15 +244,32 @@ func TestExtractIntoPlantedSymlink(t *testing.T) {
 	}
 }
 
-func TestConfiguredPatterns(t *testing.T) {
-	defer func(dirs []string) { config.Global.Slurm.ScratchDirs = dirs }(config.Global.Slurm.ScratchDirs)
-
-	config.Global.Slurm.ScratchDirs = []string{"/scratch/slurm-%j"}
-	if patterns, err := configuredPatterns(); err != nil || len(patterns) != 1 {
-		t.Errorf("got %v, %v", patterns, err)
+func TestRestoreReads(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ckpt.tar"), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	config.Global.Slurm.ScratchDirs = []string{"/tmp/%j"}
-	if _, err := configuredPatterns(); err == nil {
-		t.Error("invalid setting: accepted, want an error")
+	t.Chdir(dir)
+	for path, want := range map[string][]string{
+		"":                             {os.TempDir()},
+		"cedana://ckpt.tar":            {os.TempDir()},                                 // not on this node
+		"missing.tar":                  {os.TempDir()},                                 // not here
+		"ckpt.tar":                     {os.TempDir(), filepath.Join(dir, "ckpt.tar")}, // from the working directory
+		filepath.Join(dir, "ckpt.tar"): {os.TempDir(), filepath.Join(dir, "ckpt.tar")},
+	} {
+		if got := restoreReads(path); !slices.Equal(got, want) {
+			t.Errorf("restoreReads(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestScratchSettings(t *testing.T) {
+	if s := scratchSettings(context.Background()); len(s.Patterns) != 0 || s.MaxSize != SCRATCH_DIRS_MAX_SIZE {
+		t.Errorf("none: got %+v, want no patterns and the default cap", s)
+	}
+	ctx := context.WithValue(context.Background(), slurm_keys.SCRATCH_CONTEXT_KEY,
+		scratch.Settings{Patterns: []string{"/scratch/slurm-%j"}, MaxSize: 16})
+	if s := scratchSettings(ctx); !slices.Equal(s.Patterns, []string{"/scratch/slurm-%j"}) || s.MaxSize != 16 {
+		t.Errorf("from the flags: got %+v", s)
 	}
 }

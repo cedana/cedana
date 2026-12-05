@@ -11,46 +11,49 @@ load ../helpers/slurm_propagator
 ##############################
 
 # A site that makes a directory for each job in its Prolog, points the job at it in its TaskProlog,
-# and removes it in its Epilog (slurm.scratch_dirs): a restored job finds it, with its contents,
-# at the path it knew, also under another job ID. As at a site with /scratch/slurm-%j (mode 777,
-# owned by the job's user), plus a second directory in the same parent.
+# and removes it in its Epilog (scratch= in plugstack.conf): a restored job finds it, with its
+# contents, at the path it knew, also under another job ID. As at a site with /scratch/slurm-%j
+# (mode 777, owned by the job's user), plus a second directory in the same parent.
 #
 # Changing these settings restarts SLURM for the whole cluster, so this file runs in the serial CI
 # step of the namespace tests (tagged namespace too), on a cluster of its own.
 
 SCRATCH=/scratch
-SCRATCH_DIRS="${SCRATCH}/slurm-%j ${SCRATCH}/%j.d"
+SCRATCH_ARGS="scratch=${SCRATCH}/slurm-%j scratch=${SCRATCH}/%j.d"
 
 # The job holds a file open in each directory, on these fds, for its whole life
 SCRATCH_FD=3
 SCRATCH_D_FD=4
 
-# Set slurm.scratch_dirs(_max_size) through the engine's CEDANA_* variables, on the nodes that
-# run jobs and the controller, whose cedana-slurm setup writes plugstack.conf
-_set_engine_setting() {
-    local var="$1" value="$2" c
-    for c in "$SLURM_CONTROLLER_CONTAINER" $(_slurm_compute_containers); do
-        docker exec -e "$var=$value" "$c" /usr/local/bin/cedana --merge-config version >/dev/null 2>&1 || {
-            error_log "Failed to set $var on $c"
+# Set the scratch arguments on spank_cedana.so's line in plugstack.conf, in place of any argument
+# other than unprivileged= (misspelled ones too), on the controller (copied to the compute nodes by
+# _apply_plugstack) and the host sbatch runs on: a site has the same line on every node
+_set_scratch_args() {
+    local c
+    for c in $(printf '%s\n' "$SLURM_CONTROLLER_CONTAINER" "$(slurm_submission_container)" | sort -u); do
+        docker exec -i "$c" sh -s -- "$1" <<'SH' || {
+f=/etc/slurm/plugstack.conf
+awk -v args="$1" '
+    /^[[:space:]]*required[[:space:]].*spank_cedana\.so/ {
+        line = ""
+        for (i = 1; i <= NF; i++) if (i <= 2 || $i ~ /^unprivileged=/) line = line (line == "" ? "" : " ") $i
+        print line (args == "" ? "" : " " args)
+        next
+    }
+    { print }' "$f" >"$f.new" && cat "$f.new" >"$f" && rm -f "$f.new"
+SH
+            error_log "Failed to set the scratch arguments in plugstack.conf on $c"
             return 1
         }
     done
 }
 
-# Remove the slurm.scratch_* settings, keeping config.json's owner and mode
-_reset_engine_settings() {
-    local c
-    for c in "$SLURM_CONTROLLER_CONTAINER" $(_slurm_compute_containers); do
-        docker exec "$c" sh -c '
-            f=/etc/cedana/config.json
-            jq "del(.slurm.scratch_dirs, .slurm.scratch_dirs_max_size)" "$f" >"$f.new" &&
-                cat "$f.new" >"$f" && rm -f "$f.new"
-        ' || error_log "Failed to reset the scratch settings on $c"
-    done
+# Copy the controller's plugstack.conf to the compute nodes and restart SLURM, which reads it
+_apply_plugstack() {
+    _slurm_cancel_all_jobs && _sync_slurm_conf && _restart_slurm_daemons && wait_for_slurm_ready 180
 }
 
-# Write plugstack.conf's spank_cedana.so line from the engine's settings, as a site would. The
-# overlay apply or reset after it copies plugstack.conf to the compute nodes.
+# Run cedana-slurm setup on the controller, which rewrites the plugin's line in plugstack.conf
 _run_setup() {
     docker exec "$SLURM_CONTROLLER_CONTAINER" cedana-slurm setup --node-role controller >&"${OUTPUT_FD}" 2>&1 || {
         error_log "cedana-slurm setup failed on $SLURM_CONTROLLER_CONTAINER"
@@ -100,7 +103,8 @@ EOF
         docker exec "$c" install -d -m 0755 -o root -g root "$SCRATCH" || return 1
     done
 
-    _set_engine_setting CEDANA_SLURM_SCRATCH_DIRS "$SCRATCH_DIRS" || return 1
+    # As a site would: the arguments on the plugin's line, which cedana-slurm setup keeps
+    _set_scratch_args "$SCRATCH_ARGS" || return 1
     _run_setup || return 1
     slurm_conf_overlay_apply "$BATS_FILE_TMPDIR/scratch-prolog.sh" "$BATS_FILE_TMPDIR/scratch-taskprolog.sh" \
         "$BATS_FILE_TMPDIR/scratch-epilog.sh" <<'EOF'
@@ -127,8 +131,7 @@ EOF
 }
 
 teardown_file() {
-    _reset_engine_settings
-    _run_setup
+    _set_scratch_args ""
     slurm_conf_overlay_reset
     local c
     for c in "$SLURM_CONTROLLER_CONTAINER" $(_slurm_compute_containers); do
@@ -256,15 +259,120 @@ _check_scratch_job() {
     docker exec "$host" test -f "/proc/${pid}/root${SCRATCH}/slurm-${job}/where"
 }
 
-# More than slurm.scratch_dirs_max_size: no checkpoint, and the job's output says why
+# Restored into a new job ID, then checkpointed and requeued: the requeue restores the restored job
+# from its own checkpoint, through the view again, and it still knows its directories by the
+# paths of its first run
+# bats test_tags=dump,restore,samples
+@test "Scratch: a job restored into a new job ID, then requeued, finds its directories at the paths it knew" {
+    local first
+    first=$(SLURM_CEDANA_SIGNAL='' slurm_submit_script "$BATS_FILE_TMPDIR/scratch.sbatch")
+    [ -n "$first" ]
+    job="$first"
+    wait_for_slurm_job_state "$first" RUNNING 90
+    _run_job_checks pre-dump "$first" _check_scratch
+    slurm_submit_exec scancel -b -s USR1 "$first"
+    _wait_monitor_logged "$first" 120 "attempt ended" attempt=0 held=true
+    cancel_slurm_job "$first"
+
+    local output
+    output=$(slurm_submit_exec -i bash -c 'cd "$1" && shift && exec sbatch "$@"' _ "$SLURM_SCRIPT_WORKDIR" \
+        --parsable --cedana --cedana-restore-job="$first" <"$BATS_FILE_TMPDIR/scratch.sbatch" 2>&1)
+    job="${output##*$'\n'}"
+    [[ "$job" =~ ^[0-9]+$ ]] || {
+        error_log "sbatch --cedana-restore-job=$first: $output"
+        return 1
+    }
+    _wait_monitor_logged "$job" 120 "workload running" attempt=0
+
+    slurm_submit_exec scancel -b -s USR1 "$job"
+    _wait_monitor_logged "$job" 120 "attempt ended" attempt=0 held=true
+    for _ in $(seq 60); do
+        slurm_exec squeue -h -j "$job" -o %r | grep -qi held && break
+        sleep 2
+    done
+    slurm_submit_exec scontrol release "$job"
+    _wait_monitor_logged "$job" 120 "attempt started" attempt=1 start=restore source=own
+    _wait_monitor_logged "$job" 120 "workload running" attempt=1
+    _run_job_checks post-restore "$job" _check_scratch
+}
+
+# More than scratch_max_size=: no checkpoint, and the job's output says why
 # bats test_tags=dump
 @test "Scratch: a checkpoint of directories over the size limit is refused, saying why in the job's output" {
-    _set_engine_setting CEDANA_SLURM_SCRATCH_DIRS_MAX_SIZE 16
+    _set_scratch_args "$SCRATCH_ARGS scratch_max_size=16"
+    _apply_plugstack
     job=$(SLURM_CEDANA_SIGNAL='' slurm_submit_script "$BATS_FILE_TMPDIR/scratch.sbatch")
     [ -n "$job" ]
     wait_for_slurm_job_state "$job" RUNNING 90
     slurm_submit_exec scancel -b -s USR1 "$job"
     _wait_monitor_logged "$job" 120 "checkpoint failed" attempt=0
-    _set_engine_setting CEDANA_SLURM_SCRATCH_DIRS_MAX_SIZE $((10 << 30))
-    _job_output_has "$job" "scratch_dirs_max_size"
+    _job_output_has "$job" "scratch_max_size"
+    _set_scratch_args "$SCRATCH_ARGS"
+    _apply_plugstack
+}
+
+# With the scratch arguments $1, sbatch refuses a --cedana job, saying $2, and a plain job still
+# runs: an argument the plugin can't use must not fail its load, which would fail every submission
+_refuses_cedana_jobs() {
+    _set_scratch_args "$1" && _apply_plugstack || return 1
+    local output
+    if output=$(slurm_submit_exec -i bash -c 'cd "$1" && shift && exec sbatch "$@"' _ "$SLURM_SCRIPT_WORKDIR" \
+        --parsable --cedana <"$BATS_FILE_TMPDIR/scratch.sbatch" 2>&1); then
+        job="${output##*$'\n'}"
+        error_log "a --cedana job was submitted: $output"
+        return 1
+    fi
+    [[ "$output" == *"$2"* ]] || {
+        error_log "sbatch refused the job without saying '$2': $output"
+        return 1
+    }
+    job=$(SLURM_CEDANA=0 slurm_submit_script "$BATS_FILE_TMPDIR/scratch.sbatch")
+    [ -n "$job" ] && wait_for_slurm_job_state "$job" RUNNING 90 || return 1
+    _set_scratch_args "$SCRATCH_ARGS" && _apply_plugstack
+}
+
+# Whether a compute node's slurmd log has a line containing $1
+_slurmd_logged() {
+    local c
+    for c in $(_slurm_compute_containers); do
+        docker exec "$c" sh -c 'grep -qF -- "$1" "$(scontrol show config | awk "/^SlurmdLogFile/ { print \$3 }")"' \
+            _ "$1" && return 0
+    done
+    return 1
+}
+
+# bats test_tags=submit
+@test "Scratch: an invalid scratch argument refuses --cedana jobs, and only those" {
+    _refuses_cedana_jobs "scratch=/tmp/%j" "invalid argument 'scratch=/tmp/%j'" # /tmp holds more than per-job directories
+}
+
+# bats test_tags=submit
+@test "Scratch: a misspelled plugin argument refuses --cedana jobs, and only those" {
+    _refuses_cedana_jobs "scratch_maxsize=10" "invalid argument 'scratch_maxsize=10'"
+}
+
+# A parent under a directory others may write to could be swapped for a symlink before the view is
+# mounted there: --cedana jobs are refused when they start
+# bats test_tags=submit
+@test "Scratch: a scratch parent that users could replace refuses --cedana jobs" {
+    _set_scratch_args "scratch=/tmp/scratch/%j"
+    _apply_plugstack
+    job=$(SLURM_CEDANA_SIGNAL='' slurm_submit_script "$BATS_FILE_TMPDIR/scratch.sbatch")
+    [ -n "$job" ]
+    local waited=0
+    until _slurmd_logged "job $job: /tmp, on the path of scratch directories in plugstack.conf"; do
+        [ "$waited" -lt 60 ] || {
+            error_log "job $job: no refusal naming /tmp in slurmd's log"
+            return 1
+        }
+        sleep 2
+        waited=$((waited + 2))
+    done
+    if _monitor_logged "$job" "workload running"; then
+        error_log "job $job: its workload started"
+        return 1
+    fi
+    cancel_slurm_job "$job"
+    _set_scratch_args "$SCRATCH_ARGS"
+    _apply_plugstack
 }

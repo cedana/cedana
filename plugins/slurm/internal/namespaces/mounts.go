@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cedana/cedana/plugins/slurm/pkg/scratch"
+	"github.com/cedana/cedana/plugins/slurm/internal/scratch"
 	"github.com/rs/zerolog/log"
 )
 

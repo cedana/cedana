@@ -8,4 +8,7 @@ type Flag struct {
 var (
 	JidFlag = Flag{Full: "jid"}
 	PidFlag = Flag{Full: "pid"}
+
+	ScratchDirFlag     = Flag{Full: "scratch-dir"}
+	ScratchMaxSizeFlag = Flag{Full: "scratch-max-size"}
 )
