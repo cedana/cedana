@@ -11,7 +11,7 @@ package filesystem
 // The contents are archived from the job's directory at dump, and put back in the directory of
 // the job restored into before CRIU runs. A job restored into another job ID looks for the old
 // path: for a job that may be restored from another (a restore option), the SLURM plugin gives
-// the job a view of each parent (a tmpfs, scratch.VIEW_SOURCE) holding the job's own
+// the job a view of each parent (a tmpfs, namespaces.IsScratchView) holding the job's own
 // directories, and the restore adds a symlink to the current one at each path it had before. The
 // job's environment is never changed, and nothing is left on the node.
 
@@ -32,7 +32,6 @@ import (
 	criu_client "github.com/cedana/cedana/pkg/criu"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/plugins/slurm/internal/namespaces"
-	"github.com/cedana/cedana/plugins/slurm/internal/scratch"
 	slurm_keys "github.com/cedana/cedana/plugins/slurm/pkg/keys"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/afero"
@@ -47,7 +46,47 @@ const (
 	SCRATCH_DIRS_PREFIX  = "scratch_dir"
 
 	SCRATCH_DIRS_MAX_SIZE = 10 << 30 // without --scratch-max-size
+
+	SCRATCH_DIR_JOB_ID = "%j" // stands for the job ID in a pattern
 )
+
+// ScratchSettings are the job's scratch directories: their patterns, and the most bytes of their
+// contents a checkpoint carries (0: the default)
+type ScratchSettings struct {
+	Patterns []string
+	MaxSize  uint64
+}
+
+// ValidateScratchDir checks a pattern is an absolute, clean path with %j once, in its last
+// component, and no other '%'. Where it may be is cedana-slurm's SPANK plugin's to check, as it
+// mounts the job's view of the parent.
+func ValidateScratchDir(pattern string) error {
+	if !filepath.IsAbs(pattern) || filepath.Clean(pattern) != pattern {
+		return fmt.Errorf("%q is not a clean absolute path", pattern)
+	}
+	if strings.Count(pattern, "%") != 1 || strings.Count(filepath.Base(pattern), SCRATCH_DIR_JOB_ID) != 1 {
+		return fmt.Errorf("%q must have %s once, in its last component, and no other '%%'", pattern, SCRATCH_DIR_JOB_ID)
+	}
+	return nil
+}
+
+func expandPattern(pattern string, jobID uint32) string {
+	return strings.Replace(pattern, SCRATCH_DIR_JOB_ID, strconv.FormatUint(uint64(jobID), 10), 1)
+}
+
+// patternMatches tells whether path is pattern for some job ID
+func patternMatches(pattern, path string) bool {
+	if filepath.Dir(path) != filepath.Dir(pattern) {
+		return false
+	}
+	prefix, suffix, _ := strings.Cut(filepath.Base(pattern), SCRATCH_DIR_JOB_ID)
+	id, ok := strings.CutPrefix(filepath.Base(path), prefix)
+	if !ok {
+		return false
+	}
+	id, ok = strings.CutSuffix(id, suffix)
+	return ok && id != "" && strings.Trim(id, "0123456789") == ""
+}
 
 type scratchDirs struct {
 	Version int          `json:"version"`
@@ -63,8 +102,8 @@ type scratchDir struct {
 
 // scratchSettings is the job's scratch directories, which the slurm subcommand puts in ctx from its
 // flags (none without --scratch-dir)
-func scratchSettings(ctx context.Context) scratch.Settings {
-	settings, _ := ctx.Value(slurm_keys.SCRATCH_CONTEXT_KEY).(scratch.Settings)
+func scratchSettings(ctx context.Context) ScratchSettings {
+	settings, _ := ctx.Value(slurm_keys.SCRATCH_CONTEXT_KEY).(ScratchSettings)
 	if settings.MaxSize == 0 {
 		settings.MaxSize = SCRATCH_DIRS_MAX_SIZE
 	}
@@ -113,7 +152,7 @@ func DumpScratchDirs(next types.Dump) types.Dump {
 		var dirs []scratchDir
 		var total uint64
 		for _, pattern := range patterns {
-			current := scratch.Expand(pattern, jobID)
+			current := expandPattern(pattern, jobID)
 			info, err := os.Lstat(pathInJob(pid, current))
 			if errors.Is(err, fs.ErrNotExist) {
 				continue // the site made none for this job
@@ -213,7 +252,7 @@ func pathsOf(pid uint32, pattern, current string) ([]string, error) {
 	}
 	for _, e := range entries {
 		path := filepath.Join(parent, e.Name())
-		if e.Type()&fs.ModeSymlink == 0 || path == current || !scratch.Matches(pattern, path) {
+		if e.Type()&fs.ModeSymlink == 0 || path == current || !patternMatches(pattern, path) {
 			continue
 		}
 		if target, err := os.Readlink(pathInJob(pid, path)); err == nil && target == current {
@@ -258,7 +297,7 @@ func RestoreScratchDirs(next types.Restore) types.Restore {
 		}
 
 		for _, d := range dirs {
-			current := scratch.Expand(d.Pattern, jobID)
+			current := expandPattern(d.Pattern, jobID)
 			if err := emptyDir(pathInJob(pid, current)); err != nil {
 				return nil, status.Errorf(codes.FailedPrecondition, "scratch directory %s: %v", current, err)
 			}
@@ -311,7 +350,7 @@ func checkRestorable(d scratchDir, patterns []string, pid, jobID, uid uint32, ke
 	if !configured {
 		return fmt.Errorf("the checkpoint has scratch directory %s, which plugstack.conf's scratch= arguments don't list on this node", d.Pattern)
 	}
-	current := scratch.Expand(d.Pattern, jobID)
+	current := expandPattern(d.Pattern, jobID)
 
 	info, err := os.Lstat(pathInJob(pid, current))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -334,7 +373,7 @@ func checkRestorable(d scratchDir, patterns []string, pid, jobID, uid uint32, ke
 
 	earlier := false
 	for _, path := range d.Paths {
-		if !scratch.Matches(d.Pattern, path) {
+		if !patternMatches(d.Pattern, path) {
 			return fmt.Errorf("the checkpoint lists %s as a path of scratch directory %s, which doesn't match it", path, d.Pattern)
 		}
 		if path == current {
@@ -443,7 +482,7 @@ func loadScratchDirs(dumpFs afero.Fs) ([]scratchDir, error) {
 		return nil, fmt.Errorf("%s has version %d; this Cedana reads version %d", SCRATCH_DIRS_FILE, manifest.Version, SCRATCH_DIRS_VERSION)
 	}
 	for _, d := range manifest.Dirs {
-		if scratch.Validate(d.Pattern) != nil || len(d.Paths) == 0 {
+		if ValidateScratchDir(d.Pattern) != nil || len(d.Paths) == 0 {
 			return nil, fmt.Errorf("%s lists an invalid scratch directory %+v", SCRATCH_DIRS_FILE, d)
 		}
 	}
