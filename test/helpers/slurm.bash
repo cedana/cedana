@@ -448,6 +448,97 @@ cancel_slurm_job() {
     slurm_exec scancel "$1" 2>/dev/null || true
 }
 
+# Print the PID cedana monitors (and so checkpoints, or has restored) for a
+# job: the per-job monitor logs "workload running ... job_id=<id> ... pid=<pid>" to
+# the node's journal once it has found the workload, a few seconds after the job
+# (or its restore) starts, so wait for it. The newest line is the current attempt's.
+_monitored_pid() {
+    local host="$1" job_id="$2" pid="" waited=0
+
+    while [ "$waited" -lt 30 ]; do
+        pid="$(docker exec "$host" journalctl -t cedana-slurm-task-monitor --no-pager -o cat 2>/dev/null |
+            awk -v job="job_id=$job_id" '
+                index(" " $0 " ", " workload running ") && index(" " $0 " ", " " job " ") {
+                    for (i = 1; i <= NF; i++) if ($i ~ /^pid=[0-9]+$/) p = substr($i, 5)
+                }
+                END { print p }')"
+        [ -n "$pid" ] && break
+        sleep 1
+        waited=$((waited + 1))
+    done
+
+    [ -n "$pid" ] && echo "$pid"
+}
+
+# Find the job's node and the PID cedana monitors there, then run each given
+# check as `<check> <phase> <job_id> <host> <pid>`, stopping at the first that
+# fails.
+_run_job_checks() {
+    local phase="$1" job_id="$2"
+    shift 2
+    local host pid check
+
+    host="$(_get_batch_host "$job_id")"
+    [ -n "$host" ] || {
+        error_log "[$phase] no batch host for job $job_id"
+        return 1
+    }
+
+    pid="$(_monitored_pid "$host" "$job_id")" || {
+        error_log "[$phase] no cedana-slurm-task monitor for job $job_id on $host"
+        return 1
+    }
+
+    for check in "$@"; do
+        "$check" "$phase" "$job_id" "$host" "$pid" || return 1
+    done
+}
+
+# Whether the job's monitor logged <message> with each given name=value field on one line, on any
+# compute node. A line is "<level> <message> <field>=<value> ...", fields in alphabetical order, so
+# each is matched as a whole word, in any position.
+_monitor_logged() {
+    local job_id="$1" message="$2" c
+    shift 2
+    for c in $(_slurm_compute_containers); do
+        docker exec "$c" journalctl -t cedana-slurm-task-monitor --no-pager -o cat 2>/dev/null |
+            awk -v msg="$message" -v want="job_id=$job_id $*" '
+                BEGIN { n = split(want, w, " ") }
+                index(" " $0 " ", " " msg " ") {
+                    ok = 1
+                    for (i = 1; i <= n; i++) if (!index(" " $0 " ", " " w[i] " ")) ok = 0
+                    if (ok) { found = 1; exit }
+                }
+                END { exit !found }' && return 0
+    done
+    return 1
+}
+
+# Waits up to <timeout> seconds for the monitor to log <message> with the given fields for the job.
+_wait_monitor_logged() {
+    local job_id="$1" timeout="$2" elapsed=0
+    shift 2
+    while [ "$elapsed" -lt "$timeout" ]; do
+        _monitor_logged "$job_id" "$@" && return 0
+        sleep 2
+        elapsed=$((elapsed + 2))
+    done
+    error_log "job $job_id: no monitor line '$*' after ${timeout}s"
+    _dump_job_failure_info "$job_id"
+    return 1
+}
+
+# Whether the job's output has a line matching <pattern>, on whichever node has the file.
+_job_output_has() {
+    local out_file c
+    out_file="$(slurm_exec scontrol show job "$1" 2>/dev/null | grep -oE 'StdOut=[^[:space:]]+' | head -1 | cut -d= -f2-)"
+    [ -n "$out_file" ] || return 1
+    for c in "$SLURM_CONTROLLER_CONTAINER" $(_slurm_compute_containers); do
+        docker exec "$c" grep -qF -- "$2" "$out_file" 2>/dev/null && return 0
+    done
+    return 1
+}
+
 ##############################
 # C/R Test Orchestrator
 ##############################

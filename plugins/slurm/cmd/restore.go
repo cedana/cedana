@@ -14,6 +14,7 @@ import (
 
 func init() {
 	RestoreCmd.PersistentFlags().StringP(flags.JidFlag.Full, flags.JidFlag.Short, "", "Slurm job id")
+	RestoreCmd.PersistentFlags().StringArray(slurm_flags.ScratchDirFlag.Full, nil, "a scratch directory pattern of the job, e.g. /scratch/slurm-%j (repeatable)")
 }
 
 var RestoreCmd = &cobra.Command{
@@ -38,6 +39,6 @@ var RestoreCmd = &cobra.Command{
 			JobID: uint32(jid),
 		}}
 
-		return nil
+		return withScratch(cmd)
 	},
 }
