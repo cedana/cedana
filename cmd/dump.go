@@ -166,16 +166,6 @@ var dumpCmd = &cobra.Command{
 		var data *profiling.Data
 
 		if noServer {
-			// The dump runs in this process: its working files go in a directory of their own, so
-			// they can be told apart from the dumped process's (see the slurm plugin's private mounts).
-			// Mode 0711: the staging directory made inside is handed to the dumped process's user,
-			// whose GPU controller writes there, so that user must be able to reach it.
-			removeTempDir, err := utils.UseOwnTempDir(0o711)
-			if err != nil {
-				return fmt.Errorf("Error creating working directory: %v", err)
-			}
-			defer removeTempDir()
-
 			cedana, err := cedana.New(ctx, "dump")
 			if err != nil {
 				return fmt.Errorf("Error creating root: %v", err)
@@ -212,10 +202,8 @@ var dumpCmd = &cobra.Command{
 			fmt.Println(message)
 		}
 
-		// Optionally emit the structured result so non-daemon callers (e.g.
-		// cedana-slurm's per-job monitor, cedana-slurm-task, which shells out here) get
-		// the same DumpResp the daemon client returns -- paths, state -- instead
-		// of scraping stdout.
+		// Optionally write the structured result, so a caller running without the daemon gets the
+		// same DumpResp a daemon client does (paths, state) instead of parsing stdout.
 		if resultFile, _ := cmd.Flags().GetString(flags.ResultFileFlag.Full); resultFile != "" {
 			data, err := protojson.Marshal(resp)
 			if err != nil {

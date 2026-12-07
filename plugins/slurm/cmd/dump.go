@@ -12,6 +12,7 @@ import (
 	"github.com/cedana/cedana/plugins/slurm/internal/filesystem"
 	slurm_flags "github.com/cedana/cedana/plugins/slurm/pkg/flags"
 	slurm_keys "github.com/cedana/cedana/plugins/slurm/pkg/keys"
+	slurm_utils "github.com/cedana/cedana/plugins/slurm/pkg/utils"
 	"github.com/spf13/cobra"
 )
 
@@ -64,7 +65,24 @@ var DumpCmd = &cobra.Command{
 			PID:   uint32(pid),
 		}}
 
-		return withScratch(cmd)
+		if err := withScratch(cmd); err != nil {
+			return err
+		}
+
+		// A dump in this process: its working files go in a directory of their own, so they can be
+		// told apart from the job's (see the private mounts, in filesystem). Mode 0711: the staging
+		// directory made inside is handed to the job's user, whose GPU controller writes there, so
+		// that user must be able to reach it. Removed when the command is done, as the dump itself
+		// runs after this, in the dump command's PersistentPostRunE.
+		if noServer, _ := cmd.Flags().GetBool(flags.NoServerFlag.Full); noServer {
+			removeTempDir, err := slurm_utils.UseOwnTempDir(0o711)
+			if err != nil {
+				return fmt.Errorf("Error creating working directory: %v", err)
+			}
+			cobra.OnFinalize(removeTempDir)
+		}
+
+		return nil
 	},
 }
 

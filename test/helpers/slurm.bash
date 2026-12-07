@@ -444,6 +444,52 @@ wait_for_slurm_job_state() {
     return 1
 }
 
+_slurm_job_output_size() {
+    local job_id="$1"
+    local out_file c
+
+    out_file=$(slurm_exec scontrol show job "$job_id" 2>/dev/null | grep -oP 'StdOut=\K\S+')
+    for c in $(_slurm_compute_containers); do
+        docker exec "$c" stat -c %s "$out_file" 2>/dev/null && return 0
+    done
+    echo 0
+}
+
+wait_for_slurm_job_progress() {
+    local job_id="$1"
+    local timeout="$2"
+    local sample_dir="$3"
+    local relevant_job_ids_csv="$4"
+    local size_fn="${SLURM_JOB_OUTPUT_SIZE:-_slurm_job_output_size}"
+    local elapsed=0
+    local start_size
+    start_size=$("$size_fn" "$job_id")
+
+    while [ "$elapsed" -lt "$timeout" ]; do
+        local state
+        state=$(slurm_exec scontrol show job "$job_id" 2>/dev/null |
+            grep -oP 'JobState=\K\S+' || echo "UNKNOWN")
+
+        case "$state" in
+        COMPLETED) return 0 ;;
+        FAILED | CANCELLED | TIMEOUT | NODE_FAIL)
+            error_log "Job $job_id reached terminal state $state"
+            _dump_job_failure_info "$job_id" "$sample_dir" "$relevant_job_ids_csv"
+            return 1
+            ;;
+        esac
+
+        [ "$("$size_fn" "$job_id")" -gt "$start_size" ] && return 0
+
+        sleep 2
+        elapsed=$((elapsed + 2))
+    done
+
+    error_log "Job $job_id wrote no output in ${timeout}s"
+    _dump_job_failure_info "$job_id" "$sample_dir" "$relevant_job_ids_csv"
+    return 1
+}
+
 cancel_slurm_job() {
     slurm_exec scancel "$1" 2>/dev/null || true
 }
@@ -549,6 +595,9 @@ _job_output_has() {
 # job: it is called as `<fn> pre-dump <job_id>` just before each dump and as
 # `<fn> post-restore <job_id>` once a restored job is running. A non-zero
 # return fails the sequence.
+#
+# A restored job passes once its output file grows. Set SLURM_JOB_OUTPUT_SIZE
+# to a function `<fn> <job_id>` printing the size to watch instead.
 #
 # Set SLURM_JOB_SUBMIT=slurm_submit_script to submit a script from the runner
 # instead of a cedana-samples file.
@@ -794,6 +843,13 @@ test_slurm_job() {
                         break
                     }
             fi
+
+            # The job is RUNNING before cedana restores into it, so wait for the restored process to write output
+            wait_for_slurm_job_progress "$job_id" 90 "$sample_dir" "$relevant_job_ids_csv" ||
+                {
+                    error="Restored job $job_id made no progress after starting"
+                    break
+                }
             submitted=true
             ;;
 
