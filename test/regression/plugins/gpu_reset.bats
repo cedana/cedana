@@ -22,14 +22,16 @@ setup_file() {
     if ! cmd_exists nvidia-smi; then
         skip "GPU not available"
     fi
-    for bin in "$RESET_STREAM" "$RESET_EXIT"; do
-        [ -x "$bin" ] || skip "reset samples not in image (rebuild cedana-samples image)"
-    done
     setup_file_daemon
 }
 
+# Skipped here, after the daemon is up: teardown checks on the daemon whether the test ran or
+# not, and fails a test skipped from setup_file (which never started one) in persistent mode
 setup() {
     setup_daemon
+    for bin in "$RESET_STREAM" "$RESET_EXIT"; do
+        [ -x "$bin" ] || skip "reset samples not in image (rebuild cedana-samples image)"
+    done
 }
 
 teardown() {
