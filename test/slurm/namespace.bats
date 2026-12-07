@@ -310,18 +310,35 @@ _check_gpu_job() {
     _run_job_checks "$1" "$2" _check_in_job_namespace
 }
 
+# SLURM_JOB_OUTPUT_SIZEs for test_slurm_job
+_held_file_size() {
+    local job_id="$1" fd_num="$2" host pid
+
+    host="$(_get_batch_host "$job_id")"
+    pid="$(_monitored_pid "$host" "$job_id")" &&
+        docker exec "$host" stat -L -c %s "/proc/${pid}/fd/${fd_num}" 2>/dev/null || echo 0
+}
+
+_tmp_file_size() {
+    _held_file_size "$1" "$NAMESPACE_TMP_FD"
+}
+
+_shm_file_size() {
+    _held_file_size "$1" "$NAMESPACE_SHM_FD"
+}
+
 # The job runs from the script setup_file writes rather than a cedana-samples
 # one, so it can open a file in its private /tmp.
 # bats test_tags=dump,restore,samples
 @test "Namespace: Dump/Restore a job in a private mount namespace (job_container/tmpfs)" {
-    SLURM_JOB_SUBMIT=slurm_submit_script SLURM_JOB_CHECK=_check_cpu_job \
+    SLURM_JOB_SUBMIT=slurm_submit_script SLURM_JOB_CHECK=_check_cpu_job SLURM_JOB_OUTPUT_SIZE=_tmp_file_size \
         test_slurm_job SUBMIT_DUMP_RESTORE "$BATS_FILE_TMPDIR/namespace-tmp.sbatch" 15
 }
 
 # A file held open in the job's private /dev/shm (CED-2532).
 # bats test_tags=dump,restore,samples
 @test "Namespace: Dump/Restore a job holding a file in its private /dev/shm (job_container/tmpfs)" {
-    SLURM_JOB_SUBMIT=slurm_submit_script SLURM_JOB_CHECK=_check_shm_job \
+    SLURM_JOB_SUBMIT=slurm_submit_script SLURM_JOB_CHECK=_check_shm_job SLURM_JOB_OUTPUT_SIZE=_shm_file_size \
         test_slurm_job SUBMIT_DUMP_RESTORE "$BATS_FILE_TMPDIR/namespace-shm.sbatch" 15
 }
 
