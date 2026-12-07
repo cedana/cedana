@@ -29,6 +29,10 @@ NAMESPACE_BASE_PATH=/var/tmp/slurm-ns
 NAMESPACE_TMP_FILE=/tmp/namespace-marker
 NAMESPACE_TMP_FD=3
 
+# The same for the job's private /dev/shm, a tmpfs of its own (CED-2532).
+NAMESPACE_SHM_FILE=/dev/shm/namespace-marker
+NAMESPACE_SHM_FD=4
+
 # cedana's GPU controller makes an 8 GiB shared memory segment by default
 # (gpu.shm_size), but the plugin gives each job a fresh /dev/shm of the
 # kernel's default size, half the node's RAM, which on the CI runners is less.
@@ -96,10 +100,22 @@ setup_file() {
 #SBATCH --error=namespace-tmp-%j.err
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=100M
-#SBATCH --export=CEDANA_ENABLE=1
 
 exec ${NAMESPACE_TMP_FD}>${NAMESPACE_TMP_FILE}
 bash cpu_smr/counting.sh >&${NAMESPACE_TMP_FD}
+EOF
+
+    # The same job, with the file in its private /dev/shm
+    cat >"$BATS_FILE_TMPDIR/namespace-shm.sbatch" <<EOF
+#!/bin/bash
+#SBATCH --job-name=namespace-shm
+#SBATCH --output=namespace-shm-%j.out
+#SBATCH --error=namespace-shm-%j.err
+#SBATCH --cpus-per-task=1
+#SBATCH --mem=100M
+
+exec ${NAMESPACE_SHM_FD}>${NAMESPACE_SHM_FILE}
+bash cpu_smr/counting.sh >&${NAMESPACE_SHM_FD}
 EOF
 
     # The plugin reads job_container.conf from /etc/slurm. Without a BasePath
@@ -107,6 +123,7 @@ EOF
     cat >"$BATS_FILE_TMPDIR/job_container.conf" <<EOF
 AutoBasePath=true
 BasePath=${NAMESPACE_BASE_PATH}
+Dirs=/tmp,/dev/shm
 EOF
 
     slurm_conf_overlay_apply "$BATS_FILE_TMPDIR/job_container.conf" <<'EOF'
@@ -144,14 +161,19 @@ teardown_file() {
 }
 
 # Print the PID cedana monitors (and so checkpoints, or has restored) for a
-# job, from the `cedana-slurm monitor <pid> <job_id>` process on its node. The
-# monitor starts a few seconds after the job does, so wait for it.
+# job: the per-job monitor logs "workload running ... job_id=<id> ... pid=<pid>" to
+# the node's journal once it has found the workload, a few seconds after the job
+# (or its restore) starts, so wait for it. The newest line is the current attempt's.
 _monitored_pid() {
     local host="$1" job_id="$2" pid="" waited=0
 
     while [ "$waited" -lt 30 ]; do
-        pid="$(docker exec "$host" ps -eo args= 2>/dev/null |
-            awk -v job="$job_id" '$2 == "monitor" && $4 == job { print $3; exit }')"
+        pid="$(docker exec "$host" journalctl -t cedana-slurm-task-monitor --no-pager -o cat 2>/dev/null |
+            awk -v job="job_id=$job_id" '
+                index(" " $0 " ", " workload running ") && index(" " $0 " ", " " job " ") {
+                    for (i = 1; i <= NF; i++) if ($i ~ /^pid=[0-9]+$/) p = substr($i, 5)
+                }
+                END { print p }')"
         [ -n "$pid" ] && break
         sleep 1
         waited=$((waited + 1))
@@ -175,7 +197,7 @@ _run_job_checks() {
     }
 
     pid="$(_monitored_pid "$host" "$job_id")" || {
-        error_log "[$phase] no cedana-slurm monitor for job $job_id on $host"
+        error_log "[$phase] no cedana-slurm-task monitor for job $job_id on $host"
         return 1
     }
 
@@ -214,33 +236,63 @@ _check_in_job_namespace() {
     fi
 }
 
-# The file the job opened in its private /tmp must still be open, still owned
-# by the job's user, and still hold everything written to it before the dump.
-# It is read through the job's fd, which reaches it whatever namespace it is in.
-_check_tmp_file_kept() {
-    local phase="$1" job_id="$2" host="$3" pid="$4"
-    local fd="/proc/${pid}/fd/${NAMESPACE_TMP_FD}"
-    local saved="$BATS_TEST_TMPDIR/namespace-tmp"
+# The job still holds the file on fd $5 (path $6), owned by its user, with all its content.
+_check_held_file_kept() {
+    local phase="$1" job_id="$2" host="$3" pid="$4" fd_num="$5" path="$6"
+    local fd="/proc/${pid}/fd/${fd_num}"
+    local saved="$BATS_TEST_TMPDIR/held-file-${fd_num}"
     local owner
 
     docker exec "$host" cat "$fd" >"$saved.$phase" 2>/dev/null || {
-        error_log "[$phase] job $job_id does not have $NAMESPACE_TMP_FILE open on fd $NAMESPACE_TMP_FD"
+        error_log "[$phase] job $job_id does not have $path open on fd $fd_num"
         return 1
     }
 
     owner="$(docker exec "$host" stat -L -c '%U' "$fd" 2>/dev/null)"
     if [ "$owner" != "${SLURM_SUBMIT_USER:-root}" ]; then
-        error_log "[$phase] $NAMESPACE_TMP_FILE is owned by '${owner}', not ${SLURM_SUBMIT_USER:-root}"
+        error_log "[$phase] $path is owned by '${owner}', not ${SLURM_SUBMIT_USER:-root}"
         return 1
     fi
 
-    info_log "[$phase] job $job_id: $NAMESPACE_TMP_FILE has $(wc -l <"$saved.$phase" | tr -d ' ') lines"
+    info_log "[$phase] job $job_id: $path has $(wc -l <"$saved.$phase" | tr -d ' ') lines"
 
     # The job kept writing after the pre-dump check, so what was there then
     # is the start of what is there now.
     if [ "$phase" = "post-restore" ] &&
         ! head -c "$(wc -c <"$saved.pre-dump")" "$saved.$phase" | cmp -s - "$saved.pre-dump"; then
-        error_log "[$phase] $NAMESPACE_TMP_FILE lost what the job wrote before the dump"
+        error_log "[$phase] $path lost what the job wrote before the dump"
+        return 1
+    fi
+}
+
+_check_tmp_file_kept() {
+    _check_held_file_kept "$@" "$NAMESPACE_TMP_FD" "$NAMESPACE_TMP_FILE"
+}
+
+_check_shm_file_kept() {
+    _check_held_file_kept "$@" "$NAMESPACE_SHM_FD" "$NAMESPACE_SHM_FILE"
+}
+
+# The job's /dev/shm is a tmpfs of its own, before and after the restore.
+_check_shm_private() {
+    local phase="$1" job_id="$2" host="$3" pid="$4"
+    local job_dev node_dev file_dev
+
+    job_dev="$(docker exec "$host" stat -c '%d' "/proc/${pid}/root/dev/shm" 2>/dev/null)" || {
+        error_log "[$phase] could not stat /dev/shm of job $job_id through PID $pid"
+        return 1
+    }
+    node_dev="$(docker exec "$host" stat -c '%d' /dev/shm 2>/dev/null)"
+    file_dev="$(docker exec "$host" stat -L -c '%d' "/proc/${pid}/fd/${NAMESPACE_SHM_FD}" 2>/dev/null)"
+
+    info_log "[$phase] job $job_id: /dev/shm device $job_dev in the job, $node_dev on the node, file on $file_dev"
+
+    if [ "$job_dev" = "$node_dev" ]; then
+        error_log "[$phase] /dev/shm of job $job_id is the node's own, not a private tmpfs"
+        return 1
+    fi
+    if [ "$file_dev" != "$job_dev" ]; then
+        error_log "[$phase] $NAMESPACE_SHM_FILE of job $job_id is not in the job's own /dev/shm"
         return 1
     fi
 }
@@ -250,16 +302,44 @@ _check_cpu_job() {
     _run_job_checks "$1" "$2" _check_in_job_namespace _check_tmp_file_kept
 }
 
+_check_shm_job() {
+    _run_job_checks "$1" "$2" _check_in_job_namespace _check_shm_private _check_shm_file_kept
+}
+
 _check_gpu_job() {
     _run_job_checks "$1" "$2" _check_in_job_namespace
+}
+
+# SLURM_JOB_OUTPUT_SIZEs for test_slurm_job
+_held_file_size() {
+    local job_id="$1" fd_num="$2" host pid
+
+    host="$(_get_batch_host "$job_id")"
+    pid="$(_monitored_pid "$host" "$job_id")" &&
+        docker exec "$host" stat -L -c %s "/proc/${pid}/fd/${fd_num}" 2>/dev/null || echo 0
+}
+
+_tmp_file_size() {
+    _held_file_size "$1" "$NAMESPACE_TMP_FD"
+}
+
+_shm_file_size() {
+    _held_file_size "$1" "$NAMESPACE_SHM_FD"
 }
 
 # The job runs from the script setup_file writes rather than a cedana-samples
 # one, so it can open a file in its private /tmp.
 # bats test_tags=dump,restore,samples
 @test "Namespace: Dump/Restore a job in a private mount namespace (job_container/tmpfs)" {
-    SLURM_JOB_SUBMIT=slurm_submit_script SLURM_JOB_CHECK=_check_cpu_job \
+    SLURM_JOB_SUBMIT=slurm_submit_script SLURM_JOB_CHECK=_check_cpu_job SLURM_JOB_OUTPUT_SIZE=_tmp_file_size \
         test_slurm_job SUBMIT_DUMP_RESTORE "$BATS_FILE_TMPDIR/namespace-tmp.sbatch" 15
+}
+
+# A file held open in the job's private /dev/shm (CED-2532).
+# bats test_tags=dump,restore,samples
+@test "Namespace: Dump/Restore a job holding a file in its private /dev/shm (job_container/tmpfs)" {
+    SLURM_JOB_SUBMIT=slurm_submit_script SLURM_JOB_CHECK=_check_shm_job SLURM_JOB_OUTPUT_SIZE=_shm_file_size \
+        test_slurm_job SUBMIT_DUMP_RESTORE "$BATS_FILE_TMPDIR/namespace-shm.sbatch" 15
 }
 
 # GPU checkpoint/restore leans on /tmp (the controller's socket) and /dev/shm

@@ -14,7 +14,7 @@ type (
 		Protocol string `json:"protocol" key:"protocol" yaml:"protocol" mapstructure:"protocol"`
 		// LogLevel is the default log level used by the server
 		LogLevel string `json:"log_level" key:"log_level" yaml:"log_level" mapstructure:"log_level"`
-		// LogLevelNoServer is the log level used when direct --no-server run/restore is used. This is separate from LogLevel so as to avoid cluttering the process output.
+		// LogLevelNoServer is the log level for --no-server run/restore, kept separate so logs don't clutter the process output
 		LogLevelNoServer string `json:"log_level_no_server" key:"log_level_no_server" yaml:"log_level_no_server" mapstructure:"log_level_no_server"`
 		// Metrics is whether to enable metrics collection and observability
 		Metrics bool `json:"metrics" key:"metrics" yaml:"metrics" mapstructure:"metrics" env_aliases:"CEDANA_METRICS_ENABLED"`
@@ -65,6 +65,12 @@ type (
 		// FallbackColdStart sets whether the containerd runtime shim should fall back to a normal (cold) start
 		// of the container if the cedana restore fails for some reason.
 		FallbackColdStart bool `json:"fallback_cold_start" key:"fallback_cold_start" yaml:"fallback_cold_start" mapstructure:"fallback_cold_start"`
+		// InstallDeps sets whether the helper's setup installs missing host packages. When false, it makes no package
+		// changes and only reports them, with the commands that install them (e.g. to run in the node image).
+		InstallDeps bool `json:"install_deps" key:"install_deps" yaml:"install_deps" mapstructure:"install_deps"`
+		// Transport is how the helper receives checkpoint requests: "rmq" (default) from the
+		// propagator's broker, or "poll" over HTTP from an in-cluster spoke
+		Transport string `json:"transport" key:"transport" yaml:"transport" mapstructure:"transport"`
 	}
 
 	Connection struct {
@@ -82,12 +88,12 @@ type (
 		// - "s3://<path>" for your S3 storage
 		// - "<path>" for node-local storage
 		Dir string `json:"dir" key:"dir" yaml:"dir" mapstructure:"dir"`
-		// Compression is the default compression algorithm to use for checkpoints
+		// Compression is the default compression for checkpoints (none, tar, gzip, lz4, zlib)
 		Compression string `json:"compression" key:"compression" yaml:"compression" mapstructure:"compression"`
 		// Streams specifies the number of parallel streams to use when checkpointing.
 		// Default is 0 for no streaming, a minimum of 2 is required otherwise.
 		Streams int32 `json:"streams" key:"streams" yaml:"streams" mapstructure:"streams"`
-		// The amount of memory streamer is allowed to use (in MB)
+		// StreamMemoryLimit is how much memory (in MB) the streamer may use
 		StreamMemoryLimit uint64 `json:"stream_memory_limit" key:"stream_memory_limit" yaml:"stream_memory_limit" mapstructure:"stream_memory_limit"`
 		// Async defers checkpoint compression and upload (in case of remote dir) to the background, and causes
 		// checkpoint request to return early.
@@ -95,7 +101,7 @@ type (
 	}
 
 	DB struct {
-		// Remote sets whether to use a remote database
+		// Remote sets whether to also store jobs and checkpoints in the Cedana remote database
 		Remote bool `json:"remote" key:"remote"  yaml:"remote" mapstructure:"remote" env_aliases:"CEDANA_REMOTE"`
 		// Path is the local path to the database file. E.g. /tmp/cedana.db
 		Path string `json:"path" key:"path" yaml:"path" mapstructure:"path"`
@@ -108,7 +114,7 @@ type (
 		Detailed bool `json:"detailed" key:"detailed" yaml:"detailed" mapstructure:"detailed"`
 		// Precision sets the time precision when printing profiling information (auto, ns, us, ms, s)
 		Precision string `json:"precision" key:"precision" yaml:"precision" mapstructure:"precision"`
-		// Path is the path to write profiling JSON data to (if enabled)
+		// Path is a file to also write profiling data to as JSON (if enabled)
 		Path string `json:"path" key:"path" yaml:"path" mapstructure:"path"`
 	}
 
@@ -124,25 +130,59 @@ type (
 		LeaveRunning bool `json:"leave_running" key:"leave_running" yaml:"leave_running" mapstructure:"leave_running"`
 		// ManageCgroups sets the default cgroup C/R mode for CRIU (default, cg_none, props, soft, full, strict, ignore)
 		ManageCgroups string `json:"manage_cgroups" key:"manage_cgroups" yaml:"manage_cgroups" mapstructure:"manage_cgroups"`
-		// LogLevel sets the default log level for CRIU (2 - errors, 3 - warnings, 4 - debug)
+		// LogLevel sets the default log level for CRIU (1 - errors, 2 - warnings, 3 - info, 4 - debug)
 		LogLevel int32 `json:"log_level" key:"log_level" yaml:"log_level" mapstructure:"log_level"`
+		// ZeroElide omits all-zero shared memory and ghost file pages from the dump
+		ZeroElide bool `json:"zero_elide" key:"zero_elide" yaml:"zero_elide" mapstructure:"zero_elide"`
+		// ShmemDumpThreads sets how many threads scan and write shared memory segments
+		ShmemDumpThreads int32 `json:"shmem_dump_threads" key:"shmem_dump_threads" yaml:"shmem_dump_threads" mapstructure:"shmem_dump_threads"`
 	}
 
 	GPU struct {
-		// Number of warm GPU controllers to keep in pool
+		// PoolSize is the number of warm GPU controllers to keep ready
 		PoolSize int `json:"pool_size" key:"pool_size" yaml:"pool_size" mapstructure:"pool_size"`
-		// LogDir is the directory to write GPU logs to
+		// LogDir is the directory for GPU controller and interception logs
 		LogDir string `json:"log_dir" key:"log_dir" yaml:"log_dir" mapstructure:"log_dir"`
-		// SockDir is the directory to use for the GPU sockets
+		// SockDir is the directory for GPU controller sockets
 		SockDir string `json:"sock_dir" key:"sock_dir" yaml:"sock_dir" mapstructure:"sock_dir"`
-		// ShmSize is the size in bytes of the shared memory segment to use for GPU processes
+		// ShmSize is the maximum size in bytes of each GPU controller's shared memory segment. Pages
+		// beyond ShmCommit only use memory once touched.
 		ShmSize int64 `json:"shm_size" key:"shm_size" yaml:"shm_size" mapstructure:"shm_size"`
-		// DedupEnabled sets whether to use deduplication for GPU checkpoints (reduces checkpoint size)
+		// ShmCommit is how much of the shared memory segment, in bytes, is backed up front
+		ShmCommit int64 `json:"shm_commit" key:"shm_commit" yaml:"shm_commit" mapstructure:"shm_commit"`
+		// ImageZeroCopy has the GPU worker map file-backed module/library images instead of copying them
+		ImageZeroCopy bool `json:"image_zero_copy" key:"image_zero_copy" yaml:"image_zero_copy" mapstructure:"image_zero_copy"`
+		// ImageForceFallback always copies images out of the app (for testing the fallback path)
+		ImageForceFallback bool `json:"image_force_fallback" key:"image_force_fallback" yaml:"image_force_fallback" mapstructure:"image_force_fallback"`
+		// DedupEnabled deduplicates GPU memory in checkpoints to make them smaller
 		DedupEnabled bool `json:"dedup_enabled" key:"dedup_enabled" yaml:"dedup_enabled" mapstructure:"dedup_enabled"`
-		// TemplatesEnabled sets whether to use templates for GPU checkpoint/restore
+		// TemplatesEnabled checkpoints and restores CUDA graphs from templates
 		TemplatesEnabled bool `json:"templates_enabled" key:"templates_enabled" yaml:"templates_enabled" mapstructure:"templates_enabled"`
-		// Debug enables debugging capabilities for the GPU plugin. Daemon will try to attach to existing running GPU controllers
+		// DirectIO sets whether to read and write GPU checkpoints with O_DIRECT (on supported filesystems)
+		DirectIO bool `json:"direct_io" key:"direct_io" yaml:"direct_io" mapstructure:"direct_io"`
+		// DirectIOBtrfsNocow sets whether GPU checkpoint files on btrfs are marked NOCOW so O_DIRECT works there (turns off their data checksums)
+		DirectIOBtrfsNocow bool `json:"direct_io_btrfs_nocow" key:"direct_io_btrfs_nocow" yaml:"direct_io_btrfs_nocow" mapstructure:"direct_io_btrfs_nocow"`
+		// MemRingBufSize is the number of staging buffers used to restore GPU memory with O_DIRECT
+		MemRingBufSize int `json:"mem_ring_buf_size" key:"mem_ring_buf_size" yaml:"mem_ring_buf_size" mapstructure:"mem_ring_buf_size"`
+		// Debug stops the daemon from managing the GPU controller pool, so controllers can be started by hand
 		Debug bool `json:"debug" key:"debug" yaml:"debug" mapstructure:"debug"`
+		// RestoreNic is how a restored process's UCX contexts pick their RDMA NIC on this node (auto: the
+		// rail closest to the GPU it now runs on; mapping: VLLM_GPU_NIC_PCIE_MAPPING's NIC; off: as
+		// checkpointed). A workload's own CEDANA_GPU_RESTORE_NIC takes precedence.
+		RestoreNic string `json:"restore_nic" key:"restore_nic" yaml:"restore_nic" mapstructure:"restore_nic"`
+		// DeltaEnabled sets whether GPU checkpoints only save memory changed since the previous checkpoint
+		DeltaEnabled bool `json:"delta_enabled" key:"delta_enabled" yaml:"delta_enabled" mapstructure:"delta_enabled"`
+		// Verify sets whether restored GPU state is checked against the checkpoint (off; warn: log
+		// mismatches; strict: fail the restore)
+		Verify string `json:"verify" key:"verify" yaml:"verify" mapstructure:"verify"`
+		// ProfilingEnabled has the GPU controller and the app write per-CUDA-call timings to LogDir on exit
+		ProfilingEnabled bool `json:"profiling_enabled" key:"profiling_enabled" yaml:"profiling_enabled" mapstructure:"profiling_enabled"`
+		// ComputeSanitizer runs restored GPU workers under compute-sanitizer
+		ComputeSanitizer bool `json:"compute_sanitizer" key:"compute_sanitizer" yaml:"compute_sanitizer" mapstructure:"compute_sanitizer"`
+		// ShmTmpfs has each GPU controller mount a huge-page-capable tmpfs on its shm directory, which
+		// lets applications that set CEDANA_GPU_HOSTREG_THP restore their registered host memory on
+		// huge pages
+		ShmTmpfs bool `json:"shm_tmpfs" key:"shm_tmpfs" yaml:"shm_tmpfs" mapstructure:"shm_tmpfs"`
 	}
 
 	Plugins struct {
@@ -170,7 +210,7 @@ type (
 	}
 
 	CSX struct {
-		// path to socket where the CSX daemon is running
+		// SockAddr is the path of the CSX daemon's socket
 		SockAddr string `json:"sock_addr" key:"sock_addr" yaml:"sock_addr" mapstructure:"sock_addr"`
 	}
 )

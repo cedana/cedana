@@ -4,7 +4,16 @@ INSTALL_BIN_DIR=/usr/local/bin
 INSTALL_LIB_DIR=/usr/local/lib
 SCRIPTS_DIR=$(PWD)/scripts
 GOCMD=go
-GOBUILD=CGO_ENABLED=1 $(GOCMD) build
+# Pin the toolchain: binaries + plugins built with Go 1.27 panic at runtime with
+# "*daemon.Job, not *daemon.Job (types from different scopes)" once several
+# plugins are loaded. A go.mod toolchain line can't do this (Go never downgrades).
+# The version lives in .go-version, which CI's setup-go reads too, so both build with it.
+
+# RACE=1 builds with the race detector. Plugins only load into a binary built the same way,
+# so build cedana and its plugins with it together.
+# (-race through GOFLAGS, as go build takes -C only as its first flag)
+export GOTOOLCHAIN?=go$(shell cat $(PWD)/.go-version)
+GOBUILD=CGO_ENABLED=1 $(if $(filter 1,$(RACE)),GOFLAGS=-race )$(GOCMD) build
 BUILDVCS?=false
 GOMODULE=github.com/cedana/cedana
 SUDO=sudo -E env "PATH=$(PATH)"
@@ -28,7 +37,7 @@ LDFLAGS=-X main.Version=$(VERSION)
 DEBUG?=0
 DEBUG_FLAGS=-gcflags="all=-N -l" -ldflags "-compressdwarf=false"
 
-cedana: $(OUT_DIR)/$(BINARY) ## Build the binary (DEBUG=[0|1])
+cedana: $(OUT_DIR)/$(BINARY) ## Build the binary (DEBUG=[0|1], RACE=[0|1])
 $(OUT_DIR)/$(BINARY): $(BINARY_SOURCES) $(GO_MOD_FILES)
 	if [ "$(DEBUG)" = "1" ]; then \
 		echo "Building $(BINARY) with debug symbols..." ;\
@@ -88,7 +97,7 @@ PLUGIN_NAMES=$(shell ls plugins)
 PLUGIN_BINARIES=$(patsubst %,$(OUT_DIR)/libcedana-%.so,$(PLUGIN_NAMES))
 PLUGIN_INSTALL_PATHS=$(patsubst %,$(INSTALL_LIB_DIR)/libcedana-%.so,$(PLUGIN_NAMES))
 
-plugins: $(PLUGIN_BINARIES) ## Build all plugins (DEBUG=[0|1])
+plugins: $(PLUGIN_BINARIES) ## Build all plugins (DEBUG=[0|1], RACE=[0|1])
 $(OUT_DIR)/libcedana-%.so: plugins/%/**/* plugins/%/* $(PKG_SOURCES) $(GO_MOD_FILES)
 	if [ "$(DEBUG)" = "1" ]; then \
 		echo "Building plugin $* with debug symbols..." ;\
@@ -117,9 +126,12 @@ PARALLELISM?=8
 TAGS?=
 ARGS?=
 RETRIES?=0
+# isolated (a daemon per test), persistent (one across tests), or both
+DAEMON_MODE?=both
 GPU?=0
 REPORT?=
 PROVIDER?=K3s
+K3S_CONTAINERD?=external
 SKIP_HELM?=0
 HELPER_REPO?=
 HELPER_TAG?=""
@@ -147,28 +159,33 @@ test-unit: ## Run unit tests (with benchmarks)
 	@echo "Running unit tests..."
 	$(GOCMD) test -v $(GOMODULE)/... -bench=. -benchmem
 
-test-regression: ## Run regression tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1], REPORT=<name>)
+test-regression: ## Run regression tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1], REPORT=<name>, DAEMON_MODE=[both|isolated|persistent])
 	if [ -f /.dockerenv ]; then \
 		echo "Running regression tests..." ;\
 		echo "Retries: $(RETRIES)" ;\
 		echo "Parallelism: $(PARALLELISM)" ;\
-		echo "\nUsing unique instance of daemon per test...\n" ;\
-		if [ "$(TAGS)" = "" ]; then \
-			$(BATS_CMD) -r test/regression ; status_isolated=$$? ;\
-		else \
-			$(BATS_CMD_TAGS) -r test/regression ; status_isolated=$$? ;\
+		status_isolated=0 ; status_persistent=0 ;\
+		if [ "$(DAEMON_MODE)" != "persistent" ]; then \
+			echo "\nUsing unique instance of daemon per test...\n" ;\
+			if [ "$(TAGS)" = "" ]; then \
+				$(BATS_CMD) -r test/regression ; status_isolated=$$? ;\
+			else \
+				$(BATS_CMD_TAGS) -r test/regression ; status_isolated=$$? ;\
+			fi ;\
+			if [ -f /tmp/report.xml ]; then \
+				mv /tmp/report.xml /tmp/$(or $(REPORT),report)-isolated.xml ;\
+			fi ;\
 		fi ;\
-		if [ -f /tmp/report.xml ]; then \
-			mv /tmp/report.xml /tmp/$(or $(REPORT),report)-isolated.xml ;\
-		fi ;\
-		echo "\nUsing a persistent instance of daemon across tests...\n" ;\
-		if [ "$(TAGS)" = "" ]; then \
-			PERSIST_DAEMON=1 $(BATS_CMD) -r test/regression ; status_persistent=$$? ;\
-		else \
-			PERSIST_DAEMON=1 $(BATS_CMD_TAGS) -r test/regression ; status_persistent=$$? ;\
-		fi ;\
-		if [ -f /tmp/report.xml ]; then \
-			mv /tmp/report.xml /tmp/$(or $(REPORT),report)-persistent.xml ;\
+		if [ "$(DAEMON_MODE)" != "isolated" ]; then \
+			echo "\nUsing a persistent instance of daemon across tests...\n" ;\
+			if [ "$(TAGS)" = "" ]; then \
+				PERSIST_DAEMON=1 $(BATS_CMD) -r test/regression ; status_persistent=$$? ;\
+			else \
+				PERSIST_DAEMON=1 $(BATS_CMD_TAGS) -r test/regression ; status_persistent=$$? ;\
+			fi ;\
+			if [ -f /tmp/report.xml ]; then \
+				mv /tmp/report.xml /tmp/$(or $(REPORT),report)-persistent.xml ;\
+			fi ;\
 		fi ;\
 		if [ $$status_isolated -ne 0 ]; then \
 			echo "Isolated tests failed" ;\
@@ -190,7 +207,8 @@ test-regression: ## Run regression tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags
 				TAGS=$(TAGS) \
 				RETRIES=$(RETRIES) \
 				DEBUG=$(DEBUG) \
-				REPORT=$(REPORT) ;\
+				REPORT=$(REPORT) \
+				DAEMON_MODE=$(DAEMON_MODE) ;\
 			$(DOCKER_TEST_REMOVE) ;\
 		else \
 			echo "Running in container $(DOCKER_TEST_IMAGE)..." ;\
@@ -203,12 +221,13 @@ test-regression: ## Run regression tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags
 				TAGS=$(TAGS) \
 				RETRIES=$(RETRIES) \
 				DEBUG=$(DEBUG) \
-				REPORT=$(REPORT) ;\
+				REPORT=$(REPORT) \
+				DAEMON_MODE=$(DAEMON_MODE) ;\
 			$(DOCKER_TEST_REMOVE) ;\
 		fi ;\
 	fi
 
-test-k8s: ## Run kubernetes e2e tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1])
+test-k8s: ## Run kubernetes e2e tests (PARALLELISM=<n>, GPU=[0|1], K3S_CONTAINERD=[external|embedded], K3S_VERSION=<v1.x.y+k3sN>, CONTAINERD_VERSION=<x.y.z>, TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1])
 	if [ -f /.dockerenv ] || [ "$$(echo $$PROVIDER | tr '[:upper:]' '[:lower:]')" != "k3s" ]; then \
 		echo "Running kubernetes e2e tests..." ;\
 		echo "Retries: $(RETRIES)" ;\
@@ -249,6 +268,9 @@ test-k8s: ## Run kubernetes e2e tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, 
 				REPORT=$(REPORT) \
 				DEBUG=$(DEBUG) \
 				PROVIDER=$(PROVIDER) \
+				K3S_CONTAINERD=$(K3S_CONTAINERD) \
+				K3S_VERSION=$(K3S_VERSION) \
+				CONTAINERD_VERSION=$(CONTAINERD_VERSION) \
 				CLUSTER_ID=$(CLUSTER_ID) \
 				SKIP_HELM=$(SKIP_HELM) \
 				CONTROLLER_REPO=$(CONTROLLER_REPO) \
@@ -272,6 +294,9 @@ test-k8s: ## Run kubernetes e2e tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, 
 				REPORT=$(REPORT) \
 				DEBUG=$(DEBUG) \
 				PROVIDER=$(PROVIDER) \
+				K3S_CONTAINERD=$(K3S_CONTAINERD) \
+				K3S_VERSION=$(K3S_VERSION) \
+				CONTAINERD_VERSION=$(CONTAINERD_VERSION) \
 				CLUSTER_ID=$(CLUSTER_ID) \
 				SKIP_HELM=$(SKIP_HELM) \
 				CONTROLLER_REPO=$(CONTROLLER_REPO) \

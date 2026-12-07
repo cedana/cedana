@@ -40,7 +40,7 @@ on:
         default: "cedana/cedana-helper"
       test_image:
         type: boolean
-        description: "Build test Docker image"
+        description: "Build the test Docker images where missing (see test_image.yml)"
         required: false
         default: false
       test_image_name:
@@ -50,9 +50,12 @@ on:
         default: "cedana/cedana-test"
 
 jobs:
+  # Also builds the k8s plugin (the only one the image needs), so the image waits for this job
+  # alone rather than for every plugin build
   cedana:
     name: Cedana
-    runs-on: runs-on=${{github.run_id}}/runner=1cpu-${{ matrix.arch }}/extras=s3-cache
+    runs-on: runs-on=${{github.run_id}}/pool=2cpu-${{ matrix.arch }}
+    timeout-minutes: 30
     strategy:
       fail-fast: true
       matrix:
@@ -66,18 +69,24 @@ jobs:
         username: ${{ vars.DOCKER_USERNAME }}
         password: ${{ secrets.DOCKER_TOKEN }}
     steps:
+      # First, so the go build cache entries download while the rest sets up (RunsOn v3.6+)
       - uses: runs-on/action@v2
+        with:
+          remote_cache: go
 
       - name: Install dependencies
         run: |
-          dnf install -y git make gcc findutils
+          # Some Rocky mirrors crawl at ~150 kB/s; move on to another mirror if slower than 1 MB/s for 15s
+          # git-core: git without its perl/openssh dependencies, which nothing here uses
+          # --nobest: a mirror mid-sync can have a new gcc in appstream before its libgcc reaches
+          # baseos; take the newest gcc that installs instead of failing
+          dnf install -y --nobest --setopt=minrate=1M --setopt=timeout=15 --setopt=retries=10 --setopt=install_weak_deps=False \
+            git-core make gcc findutils
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: cedana/cedana # required for workflows reusing this workflow
           ref: ${{ inputs.ref }}
-          fetch-depth: 0
-          fetch-tags: true
           submodules: recursive
           token: ${{ secrets.GIT_CI_PAT }}
 
@@ -87,8 +96,16 @@ jobs:
       - name: Install Go
         uses: actions/setup-go@v6
         with:
-          go-version-file: "go.mod"
-          cache: true
+          go-version-file: ".go-version" # the toolchain the Makefile pins, not go.mod's minimum
+          cache: false # the build cache is runs-on/action's remote cache, the modules are cached below
+
+      # Per target: each needs different modules, and a shared key only keeps its first saver's
+      - name: Cache Go modules
+        uses: actions/cache@v5
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ matrix.arch }}-cedana-${{ hashFiles('**/go.sum') }}
+          restore-keys: go-mod-${{ matrix.arch }}-cedana-
 
       - name: Setup debugging session
         uses: mxschmitt/action-tmate@v3
@@ -102,6 +119,23 @@ jobs:
           make cedana VERSION=$VERSION -j $(nproc)
           echo $VERSION > ./cedana-version.txt
 
+      - name: Build k8s plugin
+        if: inputs.plugins || inputs.image
+        env:
+          VERSION: ${{ github.head_ref || github.ref_name }}
+        run: |
+          make "${PWD}/libcedana-k8s.so" VERSION="$VERSION" -j "$(nproc)"
+          echo "$VERSION" > ./plugin-version.txt
+
+      - name: Upload k8s plugin
+        if: inputs.plugins || inputs.image
+        uses: actions/upload-artifact@v6
+        with:
+          name: plugin-${{ matrix.arch }}-k8s
+          path: |
+            ./libcedana-k8s.so
+            ./plugin-version.txt
+
       - id: "inject-version"
         name: Inject VERSION into install-release.sh
         run: |
@@ -109,7 +143,7 @@ jobs:
           sed -i "s|^VERSION=\${VERSION:-\".*\"}|VERSION=\${VERSION:-\"$VERSION\"}|" scripts/install-release.sh
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: cedana-${{ matrix.arch }}
           path: |
@@ -117,7 +151,7 @@ jobs:
             ./cedana-version.txt
 
       - name: Upload scripts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: cedana-scripts-${{ matrix.arch }}
           path: |
@@ -125,18 +159,19 @@ jobs:
 
   plugin:
     name: Plugin
-    runs-on: runs-on=${{github.run_id}}/runner=1cpu-${{ matrix.arch }}/extras=s3-cache
+    runs-on: runs-on=${{github.run_id}}/pool=2cpu-${{ matrix.arch }} # 1cpu's 2 GiB is too little for storage/s3 (the AWS SDK) on arm64
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        plugin:
+        plugin: # k8s is built by the cedana job, for the image
           - runc
           - crun
           - containerd
+          - podman
           - crio
           - kata
           - cloud-hypervisor
-          - k8s
           - slurm
           - storage/cedana
           - storage/s3
@@ -152,18 +187,24 @@ jobs:
         username: ${{ vars.DOCKER_USERNAME }}
         password: ${{ secrets.DOCKER_TOKEN }}
     steps:
+      # First, so the go build cache entries download while the rest sets up (RunsOn v3.6+)
       - uses: runs-on/action@v2
+        with:
+          remote_cache: go
 
       - name: Install dependencies
         run: |
-          dnf install -y git make gcc findutils
+          # Some Rocky mirrors crawl at ~150 kB/s; move on to another mirror if slower than 1 MB/s for 15s
+          # git-core: git without its perl/openssh dependencies, which nothing here uses
+          # --nobest: a mirror mid-sync can have a new gcc in appstream before its libgcc reaches
+          # baseos; take the newest gcc that installs instead of failing
+          dnf install -y --nobest --setopt=minrate=1M --setopt=timeout=15 --setopt=retries=10 --setopt=install_weak_deps=False \
+            git-core make gcc findutils
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: cedana/cedana # required for workflows reusing this workflow
           ref: ${{ inputs.ref }}
-          fetch-depth: 0
-          fetch-tags: true
           submodules: recursive
           token: ${{ secrets.GIT_CI_PAT }}
 
@@ -173,8 +214,8 @@ jobs:
       - name: Install Go
         uses: actions/setup-go@v6
         with:
-          go-version-file: "go.mod"
-          cache: true
+          go-version-file: ".go-version" # the toolchain the Makefile pins, not go.mod's minimum
+          cache: false # the build cache is runs-on/action's remote cache, the modules are cached below
 
       - name: Setup debugging session
         uses: mxschmitt/action-tmate@v3
@@ -189,6 +230,14 @@ jobs:
           PLUGIN=$(echo $PLUGIN | sed 's/\//-/g')
           echo "PLUGIN=$PLUGIN" >> $GITHUB_ENV
 
+      # Per target: each needs different modules, and a shared key only keeps its first saver's
+      - name: Cache Go modules
+        uses: actions/cache@v5
+        with:
+          path: ~/go/pkg/mod
+          key: go-mod-${{ matrix.arch }}-${{ env.PLUGIN }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: go-mod-${{ matrix.arch }}-${{ env.PLUGIN }}-
+
       - name: Build
         env:
           PLUGIN: ${{ env.PLUGIN }}
@@ -198,7 +247,7 @@ jobs:
           echo $VERSION > ./plugin-version.txt
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: plugin-${{ matrix.arch }}-${{ env.PLUGIN }}
           path: |
@@ -207,7 +256,8 @@ jobs:
 
   image:
     name: Image
-    runs-on: runs-on=${{github.run_id}}/runner=4cpu-${{ matrix.arch }}/extras=s3-cache
+    runs-on: runs-on=${{github.run_id}}/pool=4cpu-${{ matrix.arch }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -215,45 +265,42 @@ jobs:
           - amd64
           - arm64
     if: inputs.image
-    needs: [cedana, plugin]
+    needs: [cedana] # which builds the k8s plugin too
     permissions:
       contents: read
       packages: write
     steps:
       - uses: runs-on/action@v2
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Checkout # the build context: the Dockerfile copies in the prebuilt binaries, so no history or submodules
+        uses: actions/checkout@v5
         with:
-          fetch-depth: 0
           ref: ${{ inputs.ref }}
-          fetch-tags: true
-          submodules: recursive
           token: ${{ secrets.GIT_CI_PAT }}
 
       - name: Download binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: cedana-${{ matrix.arch }}
 
       - name: Download k8s plugin
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           path: .
           pattern: plugin-${{ matrix.arch }}-k8s
           merge-multiple: true
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Extract metadata (tags, labels) for Docker
         id: meta
-        uses: docker/metadata-action@9ec57ed1fcdbf14dcef7dfbe97b2010124a938b7
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: |
             ${{ inputs.image_name }}
 
       - name: Login to Docker hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           username: ${{ vars.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_TOKEN }}
@@ -269,7 +316,7 @@ jobs:
 
       - name: Build and generate manifest
         id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
@@ -293,7 +340,7 @@ jobs:
           echo "${{ inputs.image_name }}" > /tmp/image-name/name.txt
 
       - name: Upload digest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: digests-${{ matrix.arch }}
           path: /tmp/digests/*
@@ -301,7 +348,7 @@ jobs:
 
       - name: Upload image name
         if: ${{ matrix.arch == 'amd64' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: image-name
           path: /tmp/image-name/*
@@ -309,86 +356,9 @@ jobs:
 
   test_image:
     name: Test Image
-    runs-on: runs-on=${{github.run_id}}/runner=4cpu-${{ matrix.arch }}/tag=${{ matrix.tag }}/extras=s3-cache
-    strategy:
-      fail-fast: false
-      matrix:
-        tag:
-          - latest
-          - cuda
-        arch:
-          - amd64
-          - arm64
     if: inputs.test_image
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: runs-on/action@v2
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: ${{ inputs.ref }}
-          fetch-tags: true
-          submodules: recursive
-          token: ${{ secrets.GIT_CI_PAT }}
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Extract metadata (tags, labels) for Docker
-        id: meta
-        uses: docker/metadata-action@9ec57ed1fcdbf14dcef7dfbe97b2010124a938b7
-        with:
-          images: |
-            ${{ inputs.test_image_name }}
-
-      - name: Login to Docker hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ vars.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_TOKEN }}
-
-      - name: Setup debugging session
-        uses: mxschmitt/action-tmate@v3
-        if: inputs.debug
-        with:
-          limit-access-to-actor: true
-
-      - name: Build and generate manifest
-        id: build
-        uses: docker/build-push-action@v6
-        with:
-          context: ./test
-          file: ./test/${{ matrix.tag == 'cuda' && 'cuda.' || '' }}Dockerfile
-          push: true
-          platforms: linux/${{ matrix.arch }}
-          labels: ${{ steps.meta.outputs.labels }}
-          outputs: |
-            type=image,name=${{ inputs.test_image_name }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=s3,blobs_prefix=cache/${{ github.repository }}/,manifests_prefix=cache/${{ github.repository }}/test-${{ matrix.tag }}-${{ matrix.arch }},region=${{ env.RUNS_ON_AWS_REGION }},bucket=${{ env.RUNS_ON_S3_BUCKET_CACHE }}
-          cache-to: type=s3,blobs_prefix=cache/${{ github.repository }}/,manifests_prefix=cache/${{ github.repository }}/test-${{ matrix.tag }}-${{ matrix.arch }},region=${{ env.RUNS_ON_AWS_REGION }},bucket=${{ env.RUNS_ON_S3_BUCKET_CACHE }},mode=max
-
-      - name: Export digest
-        run: |
-          mkdir -p /tmp/digests
-          mkdir -p /tmp/image-name
-          digest="${{ steps.build.outputs.digest }}"
-          touch "/tmp/digests/${digest#sha256:}"
-          echo "${{ inputs.test_image_name }}" > /tmp/image-name/name.txt
-
-      - name: Upload digest
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-digests-${{ matrix.tag }}-${{ matrix.arch }}
-          path: /tmp/digests/*
-          if-no-files-found: error
-
-      - name: Upload image name
-        if: ${{ matrix.arch == 'amd64' && matrix.tag == 'latest' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-image-name
-          path: /tmp/image-name/*
-          if-no-files-found: error
+    uses: ./.github/workflows/test_image.yml
+    secrets: inherit
+    with:
+      ref: ${{ inputs.ref }}
+      image_name: ${{ inputs.test_image_name }}

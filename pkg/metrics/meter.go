@@ -11,19 +11,16 @@ import (
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
-	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc"
 )
 
 const METER_INTERVAL = 30 * time.Second
 
 // initMeter creates and configures an OpenTelemetry meter provider for SigNoz
-func initMeter(ctx context.Context, wg *sync.WaitGroup, resource *resource.Resource) error {
-	secureOption := otlpmetricgrpc.WithTLSCredentials(credentials.NewClientTLSFromCert(nil, ""))
-
+func initMeter(ctx context.Context, wg *sync.WaitGroup, resource *resource.Resource, conn *grpc.ClientConn) error {
 	metricExporter, err := otlpmetricgrpc.New(
 		ctx,
-		secureOption,
-		otlpmetricgrpc.WithEndpoint(Credentials.Endpoint),
+		otlpmetricgrpc.WithGRPCConn(conn),
 		otlpmetricgrpc.WithHeaders(map[string]string{
 			"signoz-ingestion-key": Credentials.Headers,
 		}),
@@ -43,7 +40,9 @@ func initMeter(ctx context.Context, wg *sync.WaitGroup, resource *resource.Resou
 	go func() {
 		defer wg.Done()
 		<-ctx.Done()
-		if err := meterProvider.Shutdown(context.WithoutCancel(ctx)); err != nil {
+		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), EXPORT_TIMEOUT)
+		defer cancel()
+		if err := meterProvider.Shutdown(shutdownCtx); err != nil {
 			log.Warn().Str("endpoint", Credentials.Endpoint).Err(err).Msg("metrics shutdown failed")
 		} else {
 			log.Debug().Str("endpoint", Credentials.Endpoint).Msg("metrics shutdown")

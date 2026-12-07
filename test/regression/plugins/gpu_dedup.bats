@@ -16,6 +16,7 @@ export CEDANA_CHECKPOINT_COMPRESSION=gzip # To avoid blowing up storage budget
 export CEDANA_GPU_DEDUP_ENABLED=true
 
 setup_file() {
+    trap_gpu_signals
     if ! cmd_exists nvidia-smi; then
         skip "GPU not available"
     fi
@@ -23,15 +24,18 @@ setup_file() {
 }
 
 setup() {
+    trap_gpu_signals
     setup_daemon
 }
 
 teardown() {
     teardown_daemon
+    check_gpu_signals
 }
 
 teardown_file() {
     teardown_file_daemon
+    check_gpu_signals
 }
 
 ############
@@ -41,16 +45,23 @@ teardown_file() {
 # bats test_tags=dump
 @test "[$GPU_INFO] dump GPU process with dedup enabled (vector add)" {
     jid=$(unix_nano)
+    name=$(unix_nano)
 
     cedana run process -g --jid "$jid" -- /cedana-samples/gpu_smr/vector_add
     watch_logs "$jid"
 
     sleep 1
 
-    cedana dump job "$jid"
+    cedana dump job "$jid" --dir /tmp --name "$name" --compression none
+
+    # The controller only writes dedup manifests when dedup is on
+    assert [ -n "$(find "/tmp/$name" -name 'gpu-*dedup-manifest*')" ]
+    # Hashed with the shipped PTX: the image has no libnvrtc for a runtime compile
+    run grep -rl "loaded prebuilt PTX" "$CEDANA_GPU_LOG_DIR"
+    assert_success
 
     run cedana job kill "$jid"
-    rm -rf "$dump_file"
+    rm -rf "/tmp/$name"
 }
 
 ###############

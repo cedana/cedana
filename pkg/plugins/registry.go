@@ -51,6 +51,11 @@ var Registry = []Plugin{
 		Libraries: []Binary{{Name: "libcedana-containerd.so"}},
 	},
 	{
+		Name:      "podman",
+		Type:      SUPPORTED,
+		Libraries: []Binary{{Name: "libcedana-podman.so"}},
+	},
+	{
 		Name:      "crio",
 		Type:      SUPPORTED,
 		Libraries: []Binary{{Name: "libcedana-crio.so"}},
@@ -113,20 +118,20 @@ var Registry = []Plugin{
 		Binaries:  []Binary{{Name: "cedana-shim-runc-v2"}},
 	},
 	{
+		Name:     "oci-runtime",
+		Type:     EXTERNAL,
+		Binaries: []Binary{{Name: "cedana-oci-runtime"}},
+	},
+	{
 		Name:      "slurm",
 		Type:      SUPPORTED,
 		Libraries: []Binary{{Name: "libcedana-slurm.so"}},
 	},
 	{
-		Name: "slurm/wlm",
-		Type: EXTERNAL,
-		Libraries: []Binary{
-			{Name: "spank_cedana.so"},
-			{Name: "task_cedana.so"},
-			{Name: "cli_filter_cedana.so"},
-			{Name: "job_submit_cedana.so"},
-		},
-		Binaries: []Binary{{Name: "cedana-slurm"}},
+		Name:      "slurm/wlm",
+		Type:      EXTERNAL,
+		Libraries: []Binary{{Name: "spank_cedana.so"}},
+		Binaries:  []Binary{{Name: "cedana-slurm"}, {Name: "cedana-slurm-task"}},
 	},
 	{
 		Name:     "slurm/tests",

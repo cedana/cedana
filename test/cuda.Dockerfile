@@ -82,8 +82,10 @@ EOT
 RUN <<EOT
 set -eux
 apt-get update
-apt-get install -y --no-install-recommends cuda-nvrtc-12-8
+# No libnvrtc: the GPU plugin ships its dedup hash kernel as PTX (CED-2688)
+apt-get install -y --no-install-recommends libcufft-12-8
 apt-get install -y --no-install-recommends libnccl2=${NCCL_VERSION}
+ldconfig # apt does not update the loader cache
 EOT
 
 # install bats
@@ -231,6 +233,33 @@ snapshotter = "native"
             BinaryName = "crun"
 CONFIG
 nvidia-ctk runtime configure --runtime=containerd
+EOT
+
+# Install and configure podman
+RUN <<'EOT'
+set -eux
+apt-get update -qq
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends podman
+mkdir -p /etc/containers
+# NOTE: overlay can't be nested in the test container's overlay root, so use
+# vfs (same reason containerd uses the native snapshotter above)
+cat > /etc/containers/storage.conf <<'CONFIG'
+[storage]
+driver = "vfs"
+runroot = "/run/containers/storage"
+graphroot = "/var/lib/containers/storage"
+CONFIG
+cat > /etc/containers/containers.conf <<'CONFIG'
+[containers]
+log_driver = "k8s-file"
+
+[engine]
+cgroup_manager = "cgroupfs"
+events_logger = "file"
+
+[engine.runtimes]
+crun = ["/usr/local/bin/crun"]
+CONFIG
 EOT
 
 # copy cedana-samples

@@ -11,11 +11,26 @@ permissions:
 on:
   workflow_call:
     inputs:
+      soak:
+        type: boolean
+        description: "Also run the soak tests (each checkpoint/restore many times, to catch 1-in-N failures)"
+        required: false
+        default: false
       ref:
         type: string
         description: "The branch, tag, or SHA to run on"
         required: false
         default: ""
+      test_image:
+        type: string
+        description: "Test image to run the tests in (test_image.yml's output)"
+        required: false
+        default: "cedana/cedana-test:latest"
+      test_image_cuda:
+        type: string
+        description: "CUDA test image to run the GPU tests in (test_image.yml's output)"
+        required: false
+        default: "cedana/cedana-test:cuda"
       debug:
         type: boolean
         description: "Run with debugging enabled"
@@ -57,8 +72,8 @@ env:
 jobs:
   cuda:
     name: CUDA
-    runs-on: runs-on=${{github.run_id}}/runner=${{  inputs.runner }}-${{ matrix.arch }}-cuda-${{ matrix.cuda_version }}/tag=${{ matrix.cr }}/extras=s3-cache
-    timeout-minutes: 30
+    runs-on: runs-on=${{github.run_id}}/runner=${{  inputs.runner }}-${{ matrix.arch }}-cuda-${{ matrix.cuda_version }}/tag=${{ matrix.cr }}
+    timeout-minutes: ${{ inputs.soak && 90 || 30 }} # the soak tests take ~30m more
     strategy:
       fail-fast: false
       matrix:
@@ -73,7 +88,19 @@ jobs:
         arch:
           - amd64
           - arm64
+        # The suite runs with a daemon per test, and with one across tests. These are
+        # independent, so run in parallel rather than one after the other.
+        daemon:
+          - isolated
+          - persistent
+        # The default suite (~12m of tests, ~8m at PARALLELISM 2) runs in two jobs, split by file
+        # tags (see Run regression tests). The streamer suite (~2m) runs whole, as shard 1.
+        shard:
+          - 1
+          - 2
         exclude: # to reduce CI minutes
+          - cr: streamer
+            shard: 2
           - cuda_version: 12-2
             cr: streamer
           - cuda_version: 12-2
@@ -96,27 +123,37 @@ jobs:
             cr: streamer
             arch: amd64
     container:
-      image: cedana/cedana-test:cuda
+      image: ${{ inputs.test_image_cuda }}
       credentials:
         username: ${{ vars.DOCKER_USERNAME }}
         password: ${{ secrets.DOCKER_TOKEN }}
       options: --privileged --init --ipc=host --device nvidia.com/gpu=all --cgroupns=host
     steps:
-      - uses: runs-on/action@v1
-      - uses: actions/checkout@v4
+      - uses: runs-on/action@v2
+      - uses: actions/checkout@v5
         with:
           repository: cedana/cedana # required for workflows reusing this workflow
           ref: ${{ inputs.ref }}
-          fetch-depth: 0
-          fetch-tags: true
+
+      - name: Download samples
+        id: samples
+        continue-on-error: true # without download.yml's samples (a caller that doesn't ask for them), the image's own
+        uses: actions/download-artifact@v7
+        with:
+          name: samples-${{ matrix.arch }}
+          path: /tmp/samples
+
+      - name: Install samples
+        if: steps.samples.outcome == 'success'
+        run: rm -rf /cedana-samples && tar -xzf /tmp/samples/samples-*.tar.gz -C /
 
       - name: Download binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: cedana-${{ matrix.arch }}
 
       - name: Download plugins
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           path: .
           pattern: plugin-${{ matrix.arch }}*
@@ -124,29 +161,36 @@ jobs:
 
       - name: Download streamer plugin # if provided from a caller workflow, will be later installed
         if: ${{ matrix.cr == 'streamer' }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: streamer-${{ matrix.arch }}
 
       - name: Download GPU plugin # if provided from a caller workflow, will be later installed
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: gpu-${{ matrix.arch }}
 
       - name: Download containerd runtime
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           path: .
           pattern: containerd-runtime-${{ matrix.arch }}-*
           merge-multiple: true
 
       - name: Download CRIU
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: criu-${{ matrix.arch }}
 
+      - name: Download OCI runtime
+        uses: actions/download-artifact@v7
+        with:
+          path: .
+          pattern: oci-runtime-${{ matrix.arch }}
+          merge-multiple: true
+
       - name: Download CSX
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: csx-${{ matrix.arch }}
 
@@ -163,7 +207,7 @@ jobs:
         run: |
           make install
           # Plugins below are used across multiple tests, so install them always
-          sudo -E cedana plugin install criu runc crun containerd containerd/runtime-runc
+          sudo -E cedana plugin install criu runc crun containerd containerd/runtime-runc podman oci-runtime
           sudo -E cedana plugin install storage/cedana storage/s3 storage/gcs storage/csx csx
           sudo -E cedana plugin install gpu # automatically installs the downloaded binary if available instead
           if [ "$STREAMER" = "true" ]; then
@@ -183,30 +227,47 @@ jobs:
         env:
           STREAMER: ${{ matrix.cr == 'streamer' && 'true' || 'false' }}
           LARGE: ${{ inputs.large }}
+          SOAK_TAG: ${{ !inputs.soak && ',!soak' || '' }}
           PARALLELISM: ${{ env.DEBUG == '1' && 1 || inputs.parallelism }}
+          SHARD: ${{ matrix.shard }}
         run: |
+          # The processes every minute, the last snapshot kept: on a hang that hits the job timeout
+          # (which kills this step), it shows what was stuck and in what state (uploaded with the logs)
+          ( while sleep 60; do ps -eo pid,ppid,pgid,stat,etime,wchan:24,args --forest >/tmp/processes.txt.new 2>&1 && mv /tmp/processes.txt.new /tmp/processes.txt; done ) &
+          trap 'kill $! 2>/dev/null' EXIT
+
           if [ "$STREAMER" = "true" ]; then
-            if [ "$LARGE" = "true" ]; then
-              make test-regression TAGS=gpu,streamer,!cuda-samples,!nccl PARALLELISM=$PARALLELISM RETRIES=$RETRIES DEBUG=$DEBUG FORMATTER=$FORMATTER
-            else
-              make test-regression TAGS=gpu,streamer,!large,!cuda-samples,!nccl PARALLELISM=$PARALLELISM RETRIES=$RETRIES DEBUG=$DEBUG FORMATTER=$FORMATTER
-            fi
+            TAGS="gpu,streamer,!nccl"
           else
-            if [ "$LARGE" = "true" ]; then
-              make test-regression TAGS=gpu,!streamer,!cuda-samples,!nccl PARALLELISM=$PARALLELISM RETRIES=$RETRIES DEBUG=$DEBUG FORMATTER=$FORMATTER
-            else
-              make test-regression TAGS=gpu,!streamer,!large,!cuda-samples,!nccl PARALLELISM=$PARALLELISM RETRIES=$RETRIES DEBUG=$DEBUG FORMATTER=$FORMATTER
-            fi
+            TAGS="gpu,!streamer,!nccl"
           fi
+          if [ "$LARGE" != "true" ]; then
+            TAGS="$TAGS,!large"
+          fi
+          TAGS="$TAGS,!cuda-samples$SOAK_TAG"
+
+          # The default suite's shards, which together are all of it: 1 is the GPU process tests
+          # (gpu, gpuapi, graph, dedup, freeze, csx), 2 the container ones (crun, runc, podman),
+          # each --filter-tags an alternative (bats ORs them). The streamer suite runs whole.
+          ARGS=""
+          if [ "$STREAMER" != "true" ]; then
+            case "$SHARD" in
+              1) TAGS="$TAGS,!crun,!runc,!podman" ;;
+              2) ARGS="--filter-tags $TAGS,runc --filter-tags $TAGS,podman"; TAGS="$TAGS,crun" ;;
+            esac
+          fi
+
+          make test-regression DAEMON_MODE=${{ matrix.daemon }} TAGS="$TAGS" ARGS="$ARGS" PARALLELISM=$PARALLELISM RETRIES=$RETRIES DEBUG=$DEBUG FORMATTER=$FORMATTER
 
       - name: Run cuda-samples interception check
         # Samples are CUDA 12.8-built. Run on the 12.8 runner, and on the 13.2
         # runner for backward-compat (12.8 binaries under a newer driver).
         # Missing samples auto-skip, so the same curated list is safe on both.
-        if: ${{ !cancelled() && (matrix.cuda_version == '12-8' || matrix.cuda_version == '13-2') && matrix.cr == 'default' && matrix.arch == 'amd64' }}
+        # On shard 2, the shorter one.
+        if: ${{ !cancelled() && (matrix.cuda_version == '12-8' || matrix.cuda_version == '13-2') && matrix.cr == 'default' && matrix.arch == 'amd64' && matrix.shard == 2 }}
         env:
           PARALLELISM: ${{ env.DEBUG == '1' && 1 || inputs.parallelism }}
-        run: make test-regression TAGS=cuda-samples PARALLELISM=$PARALLELISM RETRIES=$RETRIES DEBUG=$DEBUG FORMATTER=$FORMATTER REPORT=report-cuda-samples
+        run: make test-regression DAEMON_MODE=${{ matrix.daemon }} TAGS=cuda-samples PARALLELISM=$PARALLELISM RETRIES=$RETRIES DEBUG=$DEBUG FORMATTER=$FORMATTER REPORT=report-cuda-samples
 
       - name: Run NCCL tests
         if: ${{ !cancelled() && matrix.cr == 'default' && matrix.arch == 'amd64' }}
@@ -214,23 +275,41 @@ jobs:
 
       - name: Label reports # with the job name, so the summary can link to it
         if: always()
-        run: find /tmp -maxdepth 1 -name 'report*.xml' -exec sed -i 's|<testsuites |<testsuites name="CUDA (${{ matrix.cuda_version }}, ${{ matrix.cr }}, ${{ matrix.arch }})" |' {} +
+        run: find /tmp -maxdepth 1 -name 'report*.xml' -exec sed -i 's|<testsuites |<testsuites name="CUDA (${{ matrix.cuda_version }}, ${{ matrix.cr }}, ${{ matrix.arch }}, ${{ matrix.daemon }}, ${{ matrix.shard }})" |' {} +
 
       - name: Upload report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
-          name: test-report-${{ matrix.arch }}-cuda-${{ matrix.cuda_version }}-${{ matrix.cr }}
-          path: /tmp/report*.xml
+          name: test-report-${{ matrix.arch }}-cuda-${{ matrix.cuda_version }}-${{ matrix.cr }}-${{ matrix.daemon }}-${{ matrix.shard }}
+          path: | # with the suite's warnings (see report_warning), shown in the summary
+            /tmp/report*.xml
+            /tmp/warnings.jsonl
+
+      # Daemon, GPU controller/worker and job logs, as bats only shows those of failed tests, and
+      # bats' own per-test output (bats-run-*), which shows a test that never finished
+      - name: Upload logs
+        if: failure() || cancelled() # a hang that hits the job timeout too
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-logs-${{ matrix.arch }}-cuda-${{ matrix.cuda_version }}-${{ matrix.cr }}-${{ matrix.daemon }}-${{ matrix.shard }}
+          path: |
+            /tmp/cedana-daemon-*.log
+            /tmp/cedana-*/**/*.log
+            /var/log/cedana*.log
+            /tmp/processes.txt
+            /tmp/bats-run-*/
+          retention-days: 7
+          if-no-files-found: ignore
 
   post-summary:
     name: Post Summary
     if: inputs.post_summary && always()
     needs: cuda
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Download reports
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: test-report-*-cuda-*
           path: report
@@ -239,6 +318,7 @@ jobs:
         uses: cedana/cedana-test-summary@v1
         with:
           reports: report/**/*.xml
+          pr-comment: false # marshal posts the summary on the PRs it tested (from the run's test-summary artifact)
           title: CUDA
           jobs-filter: '(^|/ )CUDA \('
           image-branch: test-summary-assets

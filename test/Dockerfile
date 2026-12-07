@@ -160,6 +160,17 @@ set -eux
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ansible python3-docker
 ansible-galaxy collection install community.docker
+# Ubuntu's ansible ships ~45 collection namespaces (460 MB in 35k files, ~7s of every test job's
+# image pull); cedana-slurm's playbooks use only these, besides ansible.builtin (in ansible-core).
+# The package stays installed, so an `apt-get install ansible` on top is a no-op.
+cd /usr/lib/python3/dist-packages/ansible_collections
+for d in */*/; do
+    case "$d" in
+        community/docker/ | community/general/ | ansible/posix/) ;;
+        *) rm -rf "$d" ;;
+    esac
+done
+find . -mindepth 1 -maxdepth 1 -type d -empty -delete
 EOT
 
 # Configure containerd
@@ -187,6 +198,33 @@ version = 2
           runtime_type = "io.containerd.runc.v2"
           [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.crun.options]
             BinaryName = "crun"
+CONFIG
+EOT
+
+# Install and configure podman
+RUN <<'EOT'
+set -eux
+apt-get update -qq
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends podman
+mkdir -p /etc/containers
+# NOTE: overlay can't be nested in the test container's overlay root, so use
+# vfs (same reason containerd uses the native snapshotter above)
+cat > /etc/containers/storage.conf <<'CONFIG'
+[storage]
+driver = "vfs"
+runroot = "/run/containers/storage"
+graphroot = "/var/lib/containers/storage"
+CONFIG
+cat > /etc/containers/containers.conf <<'CONFIG'
+[containers]
+log_driver = "k8s-file"
+
+[engine]
+cgroup_manager = "cgroupfs"
+events_logger = "file"
+
+[engine.runtimes]
+crun = ["/usr/local/bin/crun"]
 CONFIG
 EOT
 
