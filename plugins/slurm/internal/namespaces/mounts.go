@@ -69,7 +69,7 @@ func slurmMounts(job, node []mount, jobID uint32) []PrivateMount {
 		switch {
 		case ofJob(m.Root, id):
 			how = "the root of the mount is in the plugin's directory for the job"
-		case node != nil && m.FSType == disposableFSType && !onNode(m, node):
+		case node != nil && m.FSType == disposableFSType && isAllowedDisposableMount(m.Mountpoint) && !onNode(m, node):
 			how = "a tmpfs the node has no mount of"
 		default:
 			continue
@@ -78,6 +78,18 @@ func slurmMounts(job, node []mount, jobID uint32) []PrivateMount {
 		mounts = append(mounts, PrivateMount{Mountpoint: m.Mountpoint, FSType: m.FSType, Root: m.Root, Device: m.Device})
 	}
 	return mounts
+}
+
+// isAllowedDisposableMount restricts disposable tmpfs archiving to /tmp, /var/tmp,
+// and /dev/shm (and submounts under them) so container-internal tmpfs mounts like
+// Apptainer's /dev or synthesized /etc bind files are never archived or overwritten.
+func isAllowedDisposableMount(mp string) bool {
+	for _, prefix := range []string{"/tmp", "/var/tmp", "/dev/shm"} {
+		if mp == prefix || strings.HasPrefix(mp, prefix+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // onNode tells whether the node mounts m's filesystem at or above m's root

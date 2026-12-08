@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/cedana/cedana/plugins/slurm/cmd"
+	"github.com/cedana/cedana/plugins/slurm/internal/apptainer"
 	"github.com/cedana/cedana/plugins/slurm/internal/cgroup"
 	"github.com/cedana/cedana/plugins/slurm/internal/defaults"
 	"github.com/cedana/cedana/plugins/slurm/internal/filesystem"
@@ -42,6 +43,7 @@ var (
 		job.SetPIDForDump,
 		job.GetSlurmJobForDump,
 		job.DumpSlurmScript,
+		apptainer.PrepareApptainerForDump,
 
 		// TODO: this needs to be smarter (and not always modify CRIU opts)
 		// Otherwise it causes `operation failed (msg:Error (compel/src/lib/infect.c:262): Unseizable non-zombie 2443832 found`
@@ -62,6 +64,7 @@ var (
 		job.GetSlurmJobForRestore,
 		job.RestoreSlurmScript,
 		cgroup.ApplyCgroupsOnRestore,
+		apptainer.StartHolderForRestore,
 
 		// Mirrors how external namespaces were handled on dump
 		namespaces.InheritRecognizedNamespacesForRestore,

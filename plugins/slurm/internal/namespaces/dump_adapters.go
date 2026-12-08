@@ -7,6 +7,7 @@ import (
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/pkg/types"
+	"github.com/cedana/cedana/plugins/slurm/pkg/keys"
 	"github.com/opencontainers/runc/libcontainer/configs"
 	"github.com/rs/zerolog/log"
 	"golang.org/x/sys/unix"
@@ -113,10 +114,17 @@ func AddRecognizedExternalNamespacesForDump(next types.Dump) types.Dump {
 			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to get CRIU version: %v", err))
 		}
 
+		mntHandled, _ := ctx.Value(keys.MNTNS_HANDLED_CONTEXT_KEY).(bool)
+		appNsHandled, _ := ctx.Value(keys.APPTAINER_NS_HANDLED_CONTEXT_KEY).(map[configs.NamespaceType]bool)
+
 		var handled []ExternalNamespace
 
 		for _, ns := range recognized {
 			name := configs.NsName(ns.Type)
+			if appNsHandled[ns.Type] {
+				log.Debug().Str("ns", name).Msg("namespace handled by Apptainer cedana-nsenter; skipping external namespace registration")
+				continue
+			}
 
 			log := log.With().Str("holder", string(ns.Holder)).Str("path", ns.Path).Uint64("inode", ns.Inode).Logger()
 
@@ -128,6 +136,10 @@ func AddRecognizedExternalNamespacesForDump(next types.Dump) types.Dump {
 				addExternalNamespace(req, ns.Type, ns.Inode)
 
 			case HandlingInside:
+				if ns.Type == configs.NEWNS && mntHandled {
+					log.Debug().Msgf("mount namespace handled by cedana-nsenter; skipping inNamespaceOf check")
+					continue
+				}
 				// Nothing to tell CRIU, and nothing to enter: a mount namespace of the job's own
 				// is dumped from inside it, with CRIU in it too. From anywhere else CRIU would
 				// dump the mount namespace, which the restore, inside the new job's, can't put back.

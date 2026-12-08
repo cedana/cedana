@@ -1,0 +1,188 @@
+package apptainer
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"syscall"
+	"time"
+
+	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
+	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	criu_client "github.com/cedana/cedana/pkg/criu"
+	"github.com/cedana/cedana/pkg/overlay"
+	"github.com/cedana/cedana/pkg/types"
+	"github.com/cedana/cedana/plugins/slurm/pkg/keys"
+	"github.com/google/uuid"
+	"github.com/opencontainers/runc/libcontainer/configs"
+	"github.com/rs/zerolog/log"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+var (
+	nsenterPath     = DefaultNsenterPath
+	criuBundleDir   = DefaultCriuBundleDir
+	starterWaitMax  = 5 * time.Second
+	signalProcessFn = syscall.Kill
+)
+
+func apptainerHandledNamespaceMap(ns *NamespaceSpec) map[configs.NamespaceType]bool {
+	m := map[configs.NamespaceType]bool{
+		configs.NEWNS: true,
+	}
+	if ns == nil {
+		return m
+	}
+	if ns.PID {
+		m[configs.NEWPID] = true
+	}
+	if ns.NetLoopback {
+		m[configs.NEWNET] = true
+	}
+	if ns.IPC {
+		m[configs.NEWIPC] = true
+	}
+	if ns.UTS {
+		m[configs.NEWUTS] = true
+	}
+	if ns.Fakeroot || ns.UserNS {
+		m[configs.NEWUSER] = true
+	}
+	return m
+}
+
+func waitProcExit(pid uint32, timeout time.Duration) {
+	if pid == 0 {
+		return
+	}
+	p := filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10))
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(p); os.IsNotExist(err) {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+// PrepareApptainerForDump detects whether the target SLURM job PID runs inside an
+// Apptainer container. For non-Apptainer jobs it is a no-op. For Apptainer jobs it:
+//   - validates the launch record, overlay mode, and optional namespaces,
+//   - configures opts.CRIU to run criu swrk inside the container's namespaces via cedana-nsenter,
+//   - coordinates SIGSTOP/SIGCONT/SIGKILL of the outer batch shell on stop-dumps,
+//   - snapshots writable overlay upperdir in PostDumpFunc while tasks are frozen, and
+//   - writes apptainer_container.json to opts.DumpFs.
+func PrepareApptainerForDump(next types.Dump) types.Dump {
+	return func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (code func() <-chan int, err error) {
+		details := req.GetDetails().GetSlurm()
+		pid := details.GetPID()
+		jobID := details.GetJobID()
+
+		rec, starterPID, shellPID, err := LookupLaunchForPayload(pid, jobID)
+		if err != nil {
+			return nil, err
+		}
+		if rec == nil {
+			return next(ctx, opts, resp, req)
+		}
+
+		if err := ValidateLiveContainer(rec); err != nil {
+			return nil, err
+		}
+		ovSpec, err := InspectOverlay(pid, starterPID, rec)
+		if err != nil {
+			return nil, err
+		}
+		nsSpec, err := InspectNamespaces(pid, shellPID, rec)
+		if err != nil {
+			return nil, err
+		}
+
+		if _, err := os.Stat(nsenterPath); err != nil {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"Apptainer namespace helper %s is missing (run cedana-slurm setup on this worker node): %v",
+				nsenterPath, err)
+		}
+
+		spec := SpecFromLaunchRecord(rec)
+		spec.Overlay = ovSpec
+		spec.Namespaces = nsSpec
+
+		if err := SaveSpecToDump(opts.DumpFs, spec); err != nil {
+			return nil, status.Errorf(codes.Internal, "save %s: %v", ContainerSpecFile, err)
+		}
+
+		stageBase := fmt.Sprintf("/dev/shm/.cedana-%s", uuid.NewString()[:12])
+		hostCkptDir := req.GetCriu().GetImagesDir()
+		nsList := nsSpec.MaskList()
+
+		opts.CRIU.SetNamespaceWrapper(nsenterPath, int(pid), hostCkptDir, stageBase, nsList)
+		if nsSpec != nil && nsSpec.PID && nsSpec.ContainerRootPID > 0 {
+			opts.CRIU.SetTargetPIDOverride(nsSpec.ContainerRootPID)
+		}
+
+		log.Info().
+			Uint32("payload_pid", pid).
+			Uint32("starter_pid", starterPID).
+			Uint32("shell_pid", shellPID).
+			Str("image", spec.ImagePath).
+			Strs("namespaces", nsList).
+			Msg("Apptainer container detected; configuring cedana-nsenter dump")
+
+		stopDump := !req.GetCriu().GetLeaveRunning()
+		dumpFs := opts.DumpFs
+		stoppedShell := false
+
+		opts.CRIUCallback.Include(&criu_client.NotifyCallback{
+			InitializeDumpFunc: func(ctx context.Context, _ *criu_proto.CriuOpts) error {
+				if stopDump && shellPID > 1 {
+					if err := signalProcessFn(int(shellPID), syscall.SIGSTOP); err != nil {
+						log.Warn().Err(err).Uint32("shell_pid", shellPID).Msg("failed to SIGSTOP outer batch shell before stop-dump")
+					} else {
+						stoppedShell = true
+					}
+				}
+				return nil
+			},
+			PostDumpFunc: func(ctx context.Context, _ *criu_proto.CriuOpts) error {
+				if !ovSpec.IsWritable() {
+					return nil
+				}
+				written, err := overlay.DumpUpperDir(ctx, dumpFs, ovSpec.HostUpperPath, overlay.DumpOpts{
+					SkipMounts: []string{"/tmp", "/var/tmp", "/dev/shm"},
+					MaxBytes:   MaxOverlaySize(),
+				})
+				if err != nil {
+					return fmt.Errorf("dump apptainer writable overlay upperdir: %w", err)
+				}
+				spec.Overlay.UpperBytes = written
+				if err := SaveSpecToDump(dumpFs, spec); err != nil {
+					return fmt.Errorf("update %s with overlay size: %w", ContainerSpecFile, err)
+				}
+				return nil
+			},
+			FinalizeDumpFunc: func(ctx context.Context, _ *criu_proto.CriuOpts, dumpErr error) error {
+				if !stoppedShell {
+					return nil
+				}
+				if dumpErr != nil {
+					_ = signalProcessFn(int(shellPID), syscall.SIGCONT)
+					return nil
+				}
+				// Allow starter to unmount session FUSE/tmpfs cleanly after CRIU killed payload,
+				// then kill the stopped outer shell so it does not print "Killed" or run trailing lines.
+				waitProcExit(starterPID, starterWaitMax)
+				_ = signalProcessFn(int(shellPID), syscall.SIGKILL)
+				return nil
+			},
+		})
+
+		ctx = context.WithValue(ctx, keys.MNTNS_HANDLED_CONTEXT_KEY, true)
+		ctx = context.WithValue(ctx, keys.APPTAINER_NS_HANDLED_CONTEXT_KEY, apptainerHandledNamespaceMap(nsSpec))
+
+		return next(ctx, opts, resp, req)
+	}
+}
