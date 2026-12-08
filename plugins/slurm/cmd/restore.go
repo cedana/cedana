@@ -35,10 +35,13 @@ var RestoreCmd = &cobra.Command{
 		}
 
 		req.Type = "slurm"
+		scratchDirs, _ := cmd.Flags().GetStringArray(slurm_flags.ScratchDirFlag.Full)
+
 		req.Details = &daemon.Details{Slurm: &slurmpb.Slurm{
-			JobID: uint32(jid),
+			JobID:       uint32(jid),
+			ScratchDirs: scratchDirs,
 		}}
 
-		return withScratch(cmd)
+		return nil
 	},
 }

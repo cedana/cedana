@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"fmt"
 	"strconv"
 
@@ -9,9 +8,7 @@ import (
 	slurmpb "buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/slurm"
 	"github.com/cedana/cedana/pkg/flags"
 	"github.com/cedana/cedana/pkg/keys"
-	"github.com/cedana/cedana/plugins/slurm/internal/filesystem"
 	slurm_flags "github.com/cedana/cedana/plugins/slurm/pkg/flags"
-	slurm_keys "github.com/cedana/cedana/plugins/slurm/pkg/keys"
 	slurm_utils "github.com/cedana/cedana/plugins/slurm/pkg/utils"
 	"github.com/spf13/cobra"
 )
@@ -20,7 +17,7 @@ func init() {
 	DumpCmd.PersistentFlags().String(slurm_flags.JidFlag.Full, "", "Slurm job id")
 	DumpCmd.PersistentFlags().String(slurm_flags.PidFlag.Full, "", "PID of the job process to dump")
 	DumpCmd.PersistentFlags().StringArray(slurm_flags.ScratchDirFlag.Full, nil, "a scratch directory pattern of the job, e.g. /scratch/slurm-%j (repeatable)")
-	DumpCmd.PersistentFlags().Uint64(slurm_flags.ScratchMaxSizeFlag.Full, 0, "the most bytes of scratch directory contents to carry (default 10 GiB)")
+	DumpCmd.PersistentFlags().Uint64(slurm_flags.ScratchDirMaxSizeFlag.Full, 0, "the most bytes of scratch directory contents to carry (default 10 GiB)")
 }
 
 var DumpCmd = &cobra.Command{
@@ -59,15 +56,16 @@ var DumpCmd = &cobra.Command{
 			}
 		}
 
+		scratchDirs, _ := cmd.Flags().GetStringArray(slurm_flags.ScratchDirFlag.Full)
+		scratchDirMaxSize, _ := cmd.Flags().GetUint64(slurm_flags.ScratchDirMaxSizeFlag.Full)
+
 		req.Type = "slurm"
 		req.Details = &daemon.Details{Slurm: &slurmpb.Slurm{
-			JobID: uint32(jid),
-			PID:   uint32(pid),
+			JobID:             uint32(jid),
+			PID:               uint32(pid),
+			ScratchDirs:       scratchDirs,
+			ScratchDirMaxSize: scratchDirMaxSize,
 		}}
-
-		if err := withScratch(cmd); err != nil {
-			return err
-		}
 
 		// A dump in this process: its working files go in a directory of their own, so they can be
 		// told apart from the job's (see the private mounts, in filesystem). Mode 0711: the staging
@@ -84,27 +82,4 @@ var DumpCmd = &cobra.Command{
 
 		return nil
 	},
-}
-
-// withScratch puts the job's scratch directories, from --scratch-dir and --scratch-max-size
-// (cedana-slurm's SPANK plugin passes them), in the command's context, which the plugin's dump and
-// restore read. Only a dump or restore in this process (--no-server) has that context: a daemon
-// would get the request without them.
-func withScratch(cmd *cobra.Command) error {
-	patterns, _ := cmd.Flags().GetStringArray(slurm_flags.ScratchDirFlag.Full)
-	if len(patterns) == 0 {
-		return nil
-	}
-	if noServer, _ := cmd.Flags().GetBool(flags.NoServerFlag.Full); !noServer {
-		return fmt.Errorf("--%s needs --%s", slurm_flags.ScratchDirFlag.Full, flags.NoServerFlag.Full)
-	}
-	for _, pattern := range patterns {
-		if err := filesystem.ValidateScratchDir(pattern); err != nil {
-			return fmt.Errorf("--%s: %w", slurm_flags.ScratchDirFlag.Full, err)
-		}
-	}
-	maxSize, _ := cmd.Flags().GetUint64(slurm_flags.ScratchMaxSizeFlag.Full) // a dump's only
-	cmd.SetContext(context.WithValue(cmd.Context(), slurm_keys.SCRATCH_CONTEXT_KEY,
-		filesystem.ScratchSettings{Patterns: patterns, MaxSize: maxSize}))
-	return nil
 }

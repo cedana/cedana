@@ -585,6 +585,16 @@ _job_output_has() {
     return 1
 }
 
+# The size of the file the job's monitored process holds open on fd <fd>, 0 if there is none yet: a
+# SLURM_JOB_OUTPUT_SIZE for test_slurm_job, for a job that writes to that file and not to its output.
+_held_file_size() {
+    local job_id="$1" fd_num="$2" host pid
+
+    host="$(_get_batch_host "$job_id")"
+    pid="$(_monitored_pid "$host" "$job_id")" &&
+        docker exec "$host" stat -L -c %s "/proc/${pid}/fd/${fd_num}" 2>/dev/null || echo 0
+}
+
 ##############################
 # C/R Test Orchestrator
 ##############################

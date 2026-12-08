@@ -286,14 +286,6 @@ _check_gpu_job() {
 }
 
 # SLURM_JOB_OUTPUT_SIZEs for test_slurm_job
-_held_file_size() {
-    local job_id="$1" fd_num="$2" host pid
-
-    host="$(_get_batch_host "$job_id")"
-    pid="$(_monitored_pid "$host" "$job_id")" &&
-        docker exec "$host" stat -L -c %s "/proc/${pid}/fd/${fd_num}" 2>/dev/null || echo 0
-}
-
 _tmp_file_size() {
     _held_file_size "$1" "$NAMESPACE_TMP_FD"
 }

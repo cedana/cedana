@@ -5,8 +5,8 @@ package filesystem
 // Scratch directories: per-job directories a site makes in its prolog and removes in its epilog
 // (e.g. /scratch/slurm-%j), carried in each checkpoint so that a restored job finds them, with
 // their contents, at the paths it knew. cedana-slurm's SPANK plugin passes them down from its
-// scratch= and scratch_max_size= arguments, as the slurm subcommands' --scratch-dir and
-// --scratch-max-size (scratchSettings).
+// scratch_dir= and scratch_dir_max_size= arguments, which the slurm subcommands' --scratch-dir and
+// --scratch-dir-max-size put in the request's Slurm details.
 //
 // The contents are archived from the job's directory at dump, and put back in the directory of
 // the job restored into before CRIU runs. A job restored into another job ID looks for the old
@@ -32,8 +32,8 @@ import (
 	criu_client "github.com/cedana/cedana/pkg/criu"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/plugins/slurm/internal/namespaces"
-	slurm_keys "github.com/cedana/cedana/plugins/slurm/pkg/keys"
 	"github.com/rs/zerolog/log"
+	"github.com/shirou/gopsutil/v4/process"
 	"github.com/spf13/afero"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -45,27 +45,22 @@ const (
 	SCRATCH_DIRS_VERSION = 1
 	SCRATCH_DIRS_PREFIX  = "scratch_dir"
 
-	SCRATCH_DIRS_MAX_SIZE = 10 << 30 // without --scratch-max-size
+	SCRATCH_DIRS_MAX_SIZE = 10 << 30 // when the request sets none
 
 	SCRATCH_DIR_JOB_ID = "%j" // stands for the job ID in a pattern
 )
 
-// ScratchSettings are the job's scratch directories: their patterns, and the most bytes of their
-// contents a checkpoint carries (0: the default)
-type ScratchSettings struct {
-	Patterns []string
-	MaxSize  uint64
-}
-
-// ValidateScratchDir checks a pattern is an absolute, clean path with %j once, in its last
-// component, and no other '%'. Where it may be is cedana-slurm's SPANK plugin's to check, as it
-// mounts the job's view of the parent.
-func ValidateScratchDir(pattern string) error {
-	if !filepath.IsAbs(pattern) || filepath.Clean(pattern) != pattern {
-		return fmt.Errorf("%q is not a clean absolute path", pattern)
-	}
-	if strings.Count(pattern, "%") != 1 || strings.Count(filepath.Base(pattern), SCRATCH_DIR_JOB_ID) != 1 {
-		return fmt.Errorf("%q must have %s once, in its last component, and no other '%%'", pattern, SCRATCH_DIR_JOB_ID)
+// validateScratchDirs checks each pattern is an absolute, clean path with %j once, in its last
+// component, and no other '%': what expandPattern and patternMatches need. Where they may be is the
+// site's to choose, as cedana-slurm's SPANK plugin mounts the job's view of their parent.
+func validateScratchDirs(patterns []string) error {
+	for _, pattern := range patterns {
+		if !filepath.IsAbs(pattern) || filepath.Clean(pattern) != pattern {
+			return fmt.Errorf("scratch directory %q is not a clean absolute path", pattern)
+		}
+		if strings.Count(pattern, "%") != 1 || strings.Count(filepath.Base(pattern), SCRATCH_DIR_JOB_ID) != 1 {
+			return fmt.Errorf("scratch directory %q must have %s once, in its last component, and no other '%%'", pattern, SCRATCH_DIR_JOB_ID)
+		}
 	}
 	return nil
 }
@@ -100,16 +95,6 @@ type scratchDir struct {
 	Archive string   `json:"archive"`
 }
 
-// scratchSettings is the job's scratch directories, which the slurm subcommand puts in ctx from its
-// flags (none without --scratch-dir)
-func scratchSettings(ctx context.Context) ScratchSettings {
-	settings, _ := ctx.Value(slurm_keys.SCRATCH_CONTEXT_KEY).(ScratchSettings)
-	if settings.MaxSize == 0 {
-		settings.MaxSize = SCRATCH_DIRS_MAX_SIZE
-	}
-	return settings
-}
-
 // scratchRules is what goes into the archive of a scratch directory: what the job's user owns,
 // and none of Cedana's own (notArchived). The directory may be writable by others (e.g. mode 777):
 // their files would make the restore, as the job's user, fail, and would end up in a checkpoint the
@@ -134,13 +119,15 @@ func scratchRules(uid uint32, engineTmp fs.FileInfo, others *int) skipFunc {
 // paths they have had. Does nothing for a job without any.
 func DumpScratchDirs(next types.Dump) types.Dump {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (code func() <-chan int, err error) {
-		settings := scratchSettings(ctx)
-		patterns := settings.Patterns
+		details := req.GetDetails().GetSlurm()
+		patterns := details.GetScratchDirs()
 		if len(patterns) == 0 {
 			return next(ctx, opts, resp, req)
 		}
+		if err := validateScratchDirs(patterns); err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
 
-		details := req.GetDetails().GetSlurm()
 		pid, jobID := details.GetPID(), details.GetJobID()
 		uid, err := jobUID(pid)
 		if err != nil {
@@ -176,7 +163,7 @@ func DumpScratchDirs(next types.Dump) types.Dump {
 			// Best effort, as the job is still running; the archive itself keeps to the limit
 			size, err := contentSize(pathInJob(pid, current), rules)
 			if err != nil {
-				return nil, status.Errorf(codes.Internal, "failed to get size of scratch directory %s: %v", current, unreadable(err))
+				return nil, status.Errorf(codes.Internal, "failed to get size of scratch directory %s: %v", current, err)
 			}
 			total += size
 
@@ -190,10 +177,13 @@ func DumpScratchDirs(next types.Dump) types.Dump {
 			return next(ctx, opts, resp, req)
 		}
 
-		max := settings.MaxSize
+		max := details.GetScratchDirMaxSize()
+		if max == 0 {
+			max = SCRATCH_DIRS_MAX_SIZE
+		}
 		if total > max {
 			return nil, status.Errorf(codes.FailedPrecondition,
-				"the job's scratch directories hold %d bytes, more than the %d a checkpoint carries (scratch_max_size= in plugstack.conf)", total, max)
+				"the job's scratch directories hold %d bytes, more than the %d a checkpoint carries (scratch_dir_max_size= in plugstack.conf)", total, max)
 		}
 
 		if opts.DumpFs == nil {
@@ -212,7 +202,7 @@ func DumpScratchDirs(next types.Dump) types.Dump {
 					others := 0
 					written, err := archiveToDump(dumpFs, d.Archive, pathInJob(pid, d.Paths[0]), left, scratchRules(uid, engineTmp, &others))
 					if err != nil {
-						return fmt.Errorf("failed to dump scratch directory %s: %w", d.Paths[0], unreadable(err))
+						return fmt.Errorf("failed to dump scratch directory %s: %w", d.Paths[0], err)
 					}
 					if others > 0 {
 						log.Warn().Str("dir", d.Paths[0]).Int("count", others).
@@ -226,14 +216,6 @@ func DumpScratchDirs(next types.Dump) types.Dump {
 
 		return next(ctx, opts, resp, req)
 	}
-}
-
-// unreadable says why reading a directory as root may be refused
-func unreadable(err error) error {
-	if errors.Is(err, fs.ErrPermission) && os.Geteuid() == 0 {
-		return fmt.Errorf("%w (root can't read it: is it on a root-squashed filesystem? Then dump as the job's user, with slurm.unprivileged)", err)
-	}
-	return err
 }
 
 // pathsOf is current, then the earlier paths of the directory: in a job restored from another, the
@@ -288,7 +270,7 @@ func RestoreScratchDirs(next types.Restore) types.Restore {
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to get the user of the job's process %d: %v", pid, err)
 		}
-		patterns := scratchSettings(ctx).Patterns
+		patterns := details.GetScratchDirs()
 		keep := restoreReads(req.GetPath())
 		for _, d := range dirs {
 			if err := checkRestorable(d, patterns, pid, jobID, uid, keep); err != nil {
@@ -348,7 +330,7 @@ func checkRestorable(d scratchDir, patterns []string, pid, jobID, uid uint32, ke
 		configured = configured || p == d.Pattern
 	}
 	if !configured {
-		return fmt.Errorf("the checkpoint has scratch directory %s, which plugstack.conf's scratch= arguments don't list on this node", d.Pattern)
+		return fmt.Errorf("the checkpoint has scratch directory %s, which plugstack.conf's scratch_dir= arguments don't list on this node", d.Pattern)
 	}
 	current := expandPattern(d.Pattern, jobID)
 
@@ -391,7 +373,7 @@ func checkRestorable(d scratchDir, patterns []string, pid, jobID, uid uint32, ke
 			return err
 		}
 		if !view {
-			return fmt.Errorf("the job restored from the checkpoint knows %s by an earlier path, but job %d has no view of %s (is the scratch= argument on the cedana plugin's line in plugstack.conf?)",
+			return fmt.Errorf("the job restored from the checkpoint knows %s by an earlier path, but job %d has no view of %s (is the scratch_dir= argument on the cedana plugin's line in plugstack.conf?)",
 				current, jobID, parent)
 		}
 	}
@@ -482,32 +464,23 @@ func loadScratchDirs(dumpFs afero.Fs) ([]scratchDir, error) {
 		return nil, fmt.Errorf("%s has version %d; this Cedana reads version %d", SCRATCH_DIRS_FILE, manifest.Version, SCRATCH_DIRS_VERSION)
 	}
 	for _, d := range manifest.Dirs {
-		if ValidateScratchDir(d.Pattern) != nil || len(d.Paths) == 0 {
+		if validateScratchDirs([]string{d.Pattern}) != nil || len(d.Paths) == 0 {
 			return nil, fmt.Errorf("%s lists an invalid scratch directory %+v", SCRATCH_DIRS_FILE, d)
 		}
 	}
 	return manifest.Dirs, nil
 }
 
-// jobUID is the real user the job's process runs as, from its status. (Not the owner of
-// /proc/<pid>, which the kernel shows as root for a process that isn't dumpable.)
+// jobUID is the real user the job's process runs as. (Not the owner of /proc/<pid>, which the
+// kernel shows as root for a process that isn't dumpable.)
 func jobUID(pid uint32) (uint32, error) {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	p, err := process.NewProcess(int32(pid))
 	if err != nil {
 		return 0, err
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if rest, ok := strings.CutPrefix(line, "Uid:"); ok {
-			fields := strings.Fields(rest)
-			if len(fields) == 0 {
-				break
-			}
-			uid, err := strconv.ParseUint(fields[0], 10, 32)
-			if err != nil {
-				return 0, fmt.Errorf("bad Uid line in the status of process %d: %q", pid, line)
-			}
-			return uint32(uid), nil
-		}
+	uids, err := p.Uids()
+	if err != nil {
+		return 0, err
 	}
-	return 0, fmt.Errorf("no Uid line in the status of process %d", pid)
+	return uids[0], nil
 }

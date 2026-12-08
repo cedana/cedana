@@ -5,7 +5,6 @@ package filesystem
 import (
 	"archive/tar"
 	"bytes"
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -13,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	slurm_keys "github.com/cedana/cedana/plugins/slurm/pkg/keys"
 	"github.com/spf13/afero"
 )
 
@@ -108,8 +106,8 @@ func TestCheckRestorable(t *testing.T) {
 
 	// From an earlier job ID: needs the plugin's view of the parent, which a test directory isn't
 	fromEarlier := scratchDir{Pattern: pattern, Paths: []string{expandPattern(pattern, 2), expandPattern(pattern, 1)}}
-	if err := checkRestorable(fromEarlier, patterns, pid, 3, uid, nil); err == nil || !strings.Contains(err.Error(), "scratch=") {
-		t.Errorf("earlier paths without a view: %v, want an error naming scratch=", err)
+	if err := checkRestorable(fromEarlier, patterns, pid, 3, uid, nil); err == nil || !strings.Contains(err.Error(), "scratch_dir=") {
+		t.Errorf("earlier paths without a view: %v, want an error naming scratch_dir=", err)
 	}
 	if err := checkRestorable(scratchDir{Pattern: pattern, Paths: []string{"/elsewhere/slurm-1"}}, patterns, pid, 3, uid, nil); err == nil {
 		t.Error("path not matching the pattern: restorable, want an error")
@@ -262,20 +260,9 @@ func TestRestoreReads(t *testing.T) {
 	}
 }
 
-func TestScratchSettings(t *testing.T) {
-	if s := scratchSettings(context.Background()); len(s.Patterns) != 0 || s.MaxSize != SCRATCH_DIRS_MAX_SIZE {
-		t.Errorf("none: got %+v, want no patterns and the default cap", s)
-	}
-	ctx := context.WithValue(context.Background(), slurm_keys.SCRATCH_CONTEXT_KEY,
-		ScratchSettings{Patterns: []string{"/scratch/slurm-%j"}, MaxSize: 16})
-	if s := scratchSettings(ctx); !slices.Equal(s.Patterns, []string{"/scratch/slurm-%j"}) || s.MaxSize != 16 {
-		t.Errorf("from the flags: got %+v", s)
-	}
-}
-
-func TestValidateScratchDir(t *testing.T) {
+func TestValidateScratchDirs(t *testing.T) {
 	for _, ok := range []string{"/scratch/slurm-%j", "/scratch/%j.d", "/vast/scratch/u/%j-work"} {
-		if err := ValidateScratchDir(ok); err != nil {
+		if err := validateScratchDirs([]string{ok}); err != nil {
 			t.Errorf("%q: %v, want valid", ok, err)
 		}
 	}
@@ -288,7 +275,7 @@ func TestValidateScratchDir(t *testing.T) {
 		"/scratch/%j-%j",       // twice
 		"/scratch/%u-%j",       // another '%'
 	} {
-		if err := ValidateScratchDir(bad); err == nil {
+		if err := validateScratchDirs([]string{bad}); err == nil {
 			t.Errorf("%q: valid, want an error", bad)
 		}
 	}

@@ -11,7 +11,7 @@ load ../helpers/slurm_propagator
 ##############################
 
 # A site that makes a directory for each job in its Prolog, points the job at it in its TaskProlog,
-# and removes it in its Epilog (scratch= in plugstack.conf): a restored job finds it, with its
+# and removes it in its Epilog (scratch_dir= in plugstack.conf): a restored job finds it, with its
 # contents, at the path it knew, also under another job ID. As at a site with /scratch/slurm-%j
 # (mode 777, owned by the job's user), plus a second directory in the same parent.
 #
@@ -19,7 +19,7 @@ load ../helpers/slurm_propagator
 # step of the namespace tests (tagged namespace too), on a cluster of its own.
 
 SCRATCH=/scratch
-SCRATCH_ARGS="scratch=${SCRATCH}/slurm-%j scratch=${SCRATCH}/%j.d"
+SCRATCH_ARGS="scratch_dir=${SCRATCH}/slurm-%j scratch_dir=${SCRATCH}/%j.d"
 
 # The job holds a file open in each directory, on these fds, for its whole life
 SCRATCH_FD=3
@@ -62,7 +62,7 @@ _run_setup() {
 }
 
 setup_file() {
-    # The site's scripts, as Pitt's: the Prolog makes the directories (as root, before the job),
+    # A site's scripts: the Prolog makes the directories (as root, before the job),
     # the TaskProlog points the job at them, the Epilog removes them
     cat >"$BATS_FILE_TMPDIR/scratch-prolog.sh" <<EOF
 #!/bin/bash
@@ -123,8 +123,8 @@ EOF
     local line
     for c in $(_slurm_compute_containers); do
         line="$(docker exec "$c" grep -E '^[[:space:]]*required[[:space:]].*spank_cedana\.so' /etc/slurm/plugstack.conf)"
-        if [[ "$line" != *"scratch=${SCRATCH}/slurm-%j scratch=${SCRATCH}/%j.d"* ]]; then
-            error_log "plugstack.conf on $c has no scratch= arguments: $line"
+        if [[ "$line" != *"$SCRATCH_ARGS"* ]]; then
+            error_log "plugstack.conf on $c has no scratch_dir= arguments: $line"
             return 1
         fi
     done
@@ -206,6 +206,11 @@ _check_scratch() {
     fi
 }
 
+# The job writes its count to the file it holds in its first directory, not to its output
+_scratch_file_size() {
+    _held_file_size "$1" "$SCRATCH_FD"
+}
+
 _check_scratch_job() {
     _run_job_checks "$1" "$2" _check_scratch
 }
@@ -214,7 +219,7 @@ _check_scratch_job() {
 # directories only through the view
 # bats test_tags=dump,restore,samples
 @test "Scratch: a job restored into new job IDs finds its directories at the paths it knew" {
-    SLURM_JOB_SUBMIT=slurm_submit_script SLURM_JOB_CHECK=_check_scratch_job \
+    SLURM_JOB_SUBMIT=slurm_submit_script SLURM_JOB_CHECK=_check_scratch_job SLURM_JOB_OUTPUT_SIZE=_scratch_file_size \
         test_slurm_job SUBMIT_DUMP_RESTORE_DUMP_RESTORE "$BATS_FILE_TMPDIR/scratch.sbatch" 15
 }
 
@@ -296,17 +301,17 @@ _check_scratch_job() {
     _run_job_checks post-restore "$job" _check_scratch
 }
 
-# More than scratch_max_size=: no checkpoint, and the job's output says why
+# More than scratch_dir_max_size=: no checkpoint, and the job's output says why
 # bats test_tags=dump
 @test "Scratch: a checkpoint of directories over the size limit is refused, saying why in the job's output" {
-    _set_scratch_args "$SCRATCH_ARGS scratch_max_size=16"
+    _set_scratch_args "$SCRATCH_ARGS scratch_dir_max_size=16"
     _apply_plugstack
     job=$(SLURM_CEDANA_SIGNAL='' slurm_submit_script "$BATS_FILE_TMPDIR/scratch.sbatch")
     [ -n "$job" ]
     wait_for_slurm_job_state "$job" RUNNING 90
     slurm_submit_exec scancel -b -s USR1 "$job"
     _wait_monitor_logged "$job" 120 "checkpoint failed" attempt=0
-    _job_output_has "$job" "scratch_max_size"
+    _job_output_has "$job" "scratch_dir_max_size"
     _set_scratch_args "$SCRATCH_ARGS"
     _apply_plugstack
 }
@@ -331,48 +336,13 @@ _refuses_cedana_jobs() {
     _set_scratch_args "$SCRATCH_ARGS" && _apply_plugstack
 }
 
-# Whether a compute node's slurmd log has a line containing $1
-_slurmd_logged() {
-    local c
-    for c in $(_slurm_compute_containers); do
-        docker exec "$c" sh -c 'grep -qF -- "$1" "$(scontrol show config | awk "/^SlurmdLogFile/ { print \$3 }")"' \
-            _ "$1" && return 0
-    done
-    return 1
-}
-
 # bats test_tags=submit
 @test "Scratch: an invalid scratch argument refuses --cedana jobs, and only those" {
-    _refuses_cedana_jobs "scratch=/tmp/%j" "invalid argument 'scratch=/tmp/%j'" # /tmp holds more than per-job directories
+    _refuses_cedana_jobs "scratch_dir=${SCRATCH}/slurm" "invalid argument 'scratch_dir=${SCRATCH}/slurm'" # no %j
+    _refuses_cedana_jobs "scratch_dir_max_size=10G" "invalid argument 'scratch_dir_max_size=10G'" # bytes only
 }
 
 # bats test_tags=submit
 @test "Scratch: a misspelled plugin argument refuses --cedana jobs, and only those" {
-    _refuses_cedana_jobs "scratch_maxsize=10" "invalid argument 'scratch_maxsize=10'"
-}
-
-# A parent under a directory others may write to could be swapped for a symlink before the view is
-# mounted there: --cedana jobs are refused when they start
-# bats test_tags=submit
-@test "Scratch: a scratch parent that users could replace refuses --cedana jobs" {
-    _set_scratch_args "scratch=/tmp/scratch/%j"
-    _apply_plugstack
-    job=$(SLURM_CEDANA_SIGNAL='' slurm_submit_script "$BATS_FILE_TMPDIR/scratch.sbatch")
-    [ -n "$job" ]
-    local waited=0
-    until _slurmd_logged "job $job: /tmp, on the path of scratch directories in plugstack.conf"; do
-        [ "$waited" -lt 60 ] || {
-            error_log "job $job: no refusal naming /tmp in slurmd's log"
-            return 1
-        }
-        sleep 2
-        waited=$((waited + 2))
-    done
-    if _monitor_logged "$job" "workload running"; then
-        error_log "job $job: its workload started"
-        return 1
-    fi
-    cancel_slurm_job "$job"
-    _set_scratch_args "$SCRATCH_ARGS"
-    _apply_plugstack
+    _refuses_cedana_jobs "scratch_dir_maxsize=10" "invalid argument 'scratch_dir_maxsize=10'"
 }

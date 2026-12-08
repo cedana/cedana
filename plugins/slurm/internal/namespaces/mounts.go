@@ -33,9 +33,9 @@ type mount struct {
 	Source     string
 }
 
-// scratchViewSource is the source of the tmpfs cedana-slurm's SPANK plugin mounts over the parent of
-// a job's scratch directories, for a job that may be restored from another (the job's view of that
-// parent)
+// scratchViewSource is the source name cedana-slurm's SPANK plugin gives the tmpfs it mounts over the
+// parent of a job's scratch directories (its VIEW_SOURCE), for a job that may be restored from
+// another: the job's view of that parent. The two must stay the same.
 const scratchViewSource = "cedana-scratch"
 
 // isScratchView tells whether m is the job's view of the parent of its scratch directories. It's
