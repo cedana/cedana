@@ -1,7 +1,6 @@
 package apptainer
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"os"
@@ -24,7 +23,9 @@ import (
 
 const (
 	holderReadyTimeout    = 30 * time.Second
-	containerHolderPause  = "/dev/shm/.cedana-holder-pause"
+	containerBundleDir    = "/.cedana-bundle"
+	containerHolderPause  = "/.cedana-bundle/holder-pause"
+	containerReadyDir     = "/.cedana-ready"
 	holderShutdownTimeout = 5 * time.Second
 )
 
@@ -197,21 +198,27 @@ func LaunchHolder(ctx context.Context, spec *ContainerSpec, stageDir string) (*H
 	if spec.GPUEnabled {
 		holderArgs = appendRestoreGPUBinds(holderArgs)
 	}
+
+	// Bind a private 0700 host directory so holder-pause can signal its PID atomically
+	// without relying on fd >= 3 inheritance across setuid starter-suid.
+	readyDir, err := os.MkdirTemp("", ".cedana-holder-ready-*")
+	if err != nil {
+		return nil, fmt.Errorf("create holder ready dir: %w", err)
+	}
+	defer os.RemoveAll(readyDir)
+	hostReadyFile := filepath.Join(readyDir, "pid")
+	containerReadyFile := filepath.Join(containerReadyDir, "pid")
+
 	holderArgs = append(holderArgs,
-		"-B", holderPause+":"+containerHolderPause+":ro",
+		"-B", criuBundleDir+":"+containerBundleDir+":ro",
+		"-B", readyDir+":"+containerReadyDir,
 		spec.ImagePath,
 		containerHolderPause,
+		containerReadyFile,
 	)
-
-	rPipe, wPipe, err := os.Pipe()
-	if err != nil {
-		return nil, fmt.Errorf("create holder sync pipe: %w", err)
-	}
-	defer rPipe.Close()
 
 	devNull, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
 	if err != nil {
-		wPipe.Close()
 		return nil, fmt.Errorf("open %s: %w", os.DevNull, err)
 	}
 	defer devNull.Close()
@@ -227,13 +234,10 @@ func LaunchHolder(ctx context.Context, spec *ContainerSpec, stageDir string) (*H
 	cmd.Stdin = devNull
 	cmd.Stdout = devNull
 	cmd.Stderr = devNull
-	cmd.ExtraFiles = []*os.File{wPipe} // inherited as fd 3
 
 	if err := cmd.Start(); err != nil {
-		wPipe.Close()
 		return nil, status.Errorf(codes.Internal, "start Apptainer holder container: %v", err)
 	}
-	wPipe.Close()
 
 	done := make(chan struct{})
 	go func() {
@@ -241,42 +245,37 @@ func LaunchHolder(ctx context.Context, spec *ContainerSpec, stageDir string) (*H
 		close(done)
 	}()
 
-	type readyMsg struct {
-		pid int
-		err error
-	}
-	readyCh := make(chan readyMsg, 1)
-	go func() {
-		sc := bufio.NewScanner(rPipe)
-		if !sc.Scan() {
-			if err := sc.Err(); err != nil {
-				readyCh <- readyMsg{err: err}
-				return
-			}
-			readyCh <- readyMsg{err: fmt.Errorf("holder exited before signaling readiness")}
-			return
-		}
-		p, err := strconv.Atoi(strings.TrimSpace(sc.Text()))
-		readyCh <- readyMsg{pid: p, err: err}
-	}()
-
 	var reportedPID int
-	select {
-	case msg := <-readyCh:
-		if msg.err != nil {
+	deadline := time.NewTimer(holderReadyTimeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+
+waitReady:
+	for {
+		if raw, err := os.ReadFile(hostReadyFile); err == nil && len(raw) > 0 {
+			p, perr := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if perr != nil || p <= 0 {
+				_ = cmd.Process.Kill()
+				<-done
+				return nil, status.Errorf(codes.Internal, "invalid holder-pause PID %q: %v", string(raw), perr)
+			}
+			reportedPID = p
+			break waitReady
+		}
+		select {
+		case <-done:
+			return nil, status.Error(codes.Internal, "Apptainer holder exited before signaling readiness")
+		case <-deadline.C:
 			_ = cmd.Process.Kill()
 			<-done
-			return nil, status.Errorf(codes.Internal, "Apptainer holder failed to become ready: %v", msg.err)
+			return nil, status.Errorf(codes.DeadlineExceeded, "timed out after %s waiting for Apptainer holder container", holderReadyTimeout)
+		case <-ctx.Done():
+			_ = cmd.Process.Kill()
+			<-done
+			return nil, ctx.Err()
+		case <-ticker.C:
 		}
-		reportedPID = msg.pid
-	case <-time.After(holderReadyTimeout):
-		_ = cmd.Process.Kill()
-		<-done
-		return nil, status.Errorf(codes.DeadlineExceeded, "timed out after %s waiting for Apptainer holder container", holderReadyTimeout)
-	case <-ctx.Done():
-		_ = cmd.Process.Kill()
-		<-done
-		return nil, ctx.Err()
 	}
 
 	pidIsolated := spec.Namespaces != nil && spec.Namespaces.PID

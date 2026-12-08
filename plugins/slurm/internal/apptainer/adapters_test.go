@@ -219,9 +219,24 @@ func TestStartHolderForRestoreLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Fake apptainer binary that writes its own PID to fd 3 and sleeps until SIGTERM.
+	// Fake apptainer binary that locates the bound ready dir from -B <dir>:/dev/shm/.cedana-holder-ready,
+	// writes its PID to <dir>/pid, and sleeps until SIGTERM.
 	fakeApptainer := filepath.Join(tmp, "apptainer")
-	script := "#!/bin/sh\necho $$ >&3\nexec 3>&-\ntrap 'exit 0' TERM INT\nwhile true; do sleep 0.05; done\n"
+	script := `#!/bin/sh
+READY_DIR=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "-B" ]; then
+    case "$a" in
+      *:/.cedana-ready) READY_DIR="${a%%:*}" ;;
+    esac
+  fi
+  prev="$a"
+done
+echo $$ > "$READY_DIR/pid"
+trap 'exit 0' TERM INT
+while true; do sleep 0.05; done
+`
 	if err := os.WriteFile(fakeApptainer, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
