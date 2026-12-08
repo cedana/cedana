@@ -1,0 +1,225 @@
+package apptainer
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// NamespaceSpec captures optional Apptainer namespace isolation active on the
+// container payload (Phase 2b: --pid, --containall, --ipc, --uts, --net --network=none,
+// --fakeroot, and unprivileged user namespaces).
+type NamespaceSpec struct {
+	PID              bool   `json:"pid,omitempty"`
+	ContainerRootPID int32  `json:"container_root_pid,omitempty"`
+	IPC              bool   `json:"ipc,omitempty"`
+	UTS              bool   `json:"uts,omitempty"`
+	Hostname         string `json:"hostname,omitempty"`
+	NetLoopback      bool   `json:"net_loopback,omitempty"`
+	Fakeroot         bool   `json:"fakeroot,omitempty"`
+	UserNS           bool   `json:"user_ns,omitempty"`
+}
+
+// MaskList returns the namespace list in kernel-safe entry order (user first, mnt last).
+func (n *NamespaceSpec) MaskList() []string {
+	if n == nil {
+		return []string{"mnt"}
+	}
+	var out []string
+	if n.Fakeroot || n.UserNS {
+		out = append(out, "user")
+	}
+	if n.NetLoopback {
+		out = append(out, "net")
+	}
+	if n.IPC {
+		out = append(out, "ipc")
+	}
+	if n.UTS {
+		out = append(out, "uts")
+	}
+	if n.PID {
+		out = append(out, "pid")
+	}
+	out = append(out, "mnt")
+	return out
+}
+
+// MaskCSV formats MaskList as a comma-separated string for cedana-nsenter.
+func (n *NamespaceSpec) MaskCSV() string {
+	return strings.Join(n.MaskList(), ",")
+}
+
+func readNsLink(pid uint32, nsType string) string {
+	if pid == 0 {
+		return ""
+	}
+	link, err := os.Readlink(filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10), "ns", nsType))
+	if err != nil {
+		return ""
+	}
+	return link
+}
+
+func readInnerNSpid(pid uint32) (int32, error) {
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10), "status"))
+	if err != nil {
+		return 0, err
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "NSpid:") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				v, err := strconv.ParseInt(fields[len(fields)-1], 10, 32)
+				if err != nil {
+					return 0, err
+				}
+				return int32(v), nil
+			}
+		}
+	}
+	return 0, fmt.Errorf("NSpid line missing in /proc/%d/status", pid)
+}
+
+func parseNetDevNonLoopback(path string) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var nonLo []string
+	sc := bufio.NewScanner(f)
+	lineNum := 0
+	for sc.Scan() {
+		lineNum++
+		if lineNum <= 2 {
+			continue // header lines
+		}
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		iface, _, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		iface = strings.TrimSpace(iface)
+		if iface != "" && iface != "lo" {
+			nonLo = append(nonLo, iface)
+		}
+	}
+	return nonLo, sc.Err()
+}
+
+func isFakerootUIDMap(pid uint32) (isFakeroot bool, err error) {
+	raw, err := os.ReadFile(filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10), "uid_map"))
+	if err != nil {
+		return false, err
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 3 {
+			continue
+		}
+		inside, err1 := strconv.ParseUint(f[0], 10, 32)
+		outside, err2 := strconv.ParseUint(f[1], 10, 32)
+		if err1 == nil && err2 == nil && inside == 0 && outside != 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func extractHostnameArg(args []string) string {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--hostname" && i+1 < len(args) {
+			return args[i+1]
+		}
+		if v, ok := strings.CutPrefix(args[i], "--hostname="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// InspectNamespaces detects optional Apptainer namespaces (pid, ipc, uts, net, user/fakeroot)
+// by comparing payloadPID's /proc/<pid>/ns/* links against shellPID's namespaces.
+// Refuses CNI non-loopback --net containers.
+// Returns (nil, nil) when only the mount namespace is isolated (phase-1 behavior).
+func InspectNamespaces(payloadPID, shellPID uint32, rec *LaunchRecord) (*NamespaceSpec, error) {
+	spec := &NamespaceSpec{}
+	anyIsolated := false
+
+	if ref := readNsLink(shellPID, "pid"); ref != "" {
+		if cur := readNsLink(payloadPID, "pid"); cur != "" && cur != ref {
+			innerPID, err := readInnerNSpid(payloadPID)
+			if err != nil {
+				return nil, fmt.Errorf("read container NSpid for pid %d: %w", payloadPID, err)
+			}
+			spec.PID = true
+			spec.ContainerRootPID = innerPID
+			anyIsolated = true
+		}
+	}
+
+	if ref := readNsLink(shellPID, "ipc"); ref != "" {
+		if cur := readNsLink(payloadPID, "ipc"); cur != "" && cur != ref {
+			spec.IPC = true
+			anyIsolated = true
+		}
+	}
+
+	if ref := readNsLink(shellPID, "uts"); ref != "" {
+		if cur := readNsLink(payloadPID, "uts"); cur != "" && cur != ref {
+			spec.UTS = true
+			if rec != nil {
+				spec.Hostname = extractHostnameArg(rec.ContainerArgs)
+			}
+			if spec.Hostname == "" {
+				if b, err := os.ReadFile(filepath.Join(procRoot, strconv.FormatUint(uint64(payloadPID), 10), "root/proc/sys/kernel/hostname")); err == nil {
+					spec.Hostname = strings.TrimSpace(string(b))
+				}
+			}
+			anyIsolated = true
+		}
+	}
+
+	if ref := readNsLink(shellPID, "net"); ref != "" {
+		if cur := readNsLink(payloadPID, "net"); cur != "" && cur != ref {
+			netDevPath := filepath.Join(procRoot, strconv.FormatUint(uint64(payloadPID), 10), "net", "dev")
+			nonLo, err := parseNetDevNonLoopback(netDevPath)
+			if err != nil {
+				return nil, fmt.Errorf("inspect container network interfaces (%s): %w", netDevPath, err)
+			}
+			if len(nonLo) > 0 {
+				return nil, status.Errorf(codes.FailedPrecondition,
+					"apptainer --net with non-loopback interfaces (%s) is not checkpointable; use --net --network=none or host networking",
+					strings.Join(nonLo, ","))
+			}
+			spec.NetLoopback = true
+			anyIsolated = true
+		}
+	}
+
+	if ref := readNsLink(shellPID, "user"); ref != "" {
+		if cur := readNsLink(payloadPID, "user"); cur != "" && cur != ref {
+			spec.UserNS = true
+			if fk, err := isFakerootUIDMap(payloadPID); err == nil && fk {
+				spec.Fakeroot = true
+			}
+			anyIsolated = true
+		}
+	}
+
+	if !anyIsolated {
+		return nil, nil
+	}
+	return spec, nil
+}

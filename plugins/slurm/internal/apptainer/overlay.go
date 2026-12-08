@@ -1,0 +1,410 @@
+package apptainer
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/cedana/cedana/pkg/overlay"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+const (
+	OverlayMaxSizeEnv     = "CEDANA_APPTAINER_OVERLAY_MAX_SIZE"
+	OverlayStageDirEnv    = "CEDANA_APPTAINER_OVERLAY_STAGE_DIR"
+	DefaultOverlayMaxSize = uint64(512 << 20) // 512 MiB
+)
+
+type OverlayMode string
+
+const (
+	OverlayNone          OverlayMode = ""
+	OverlayWritableTmpfs OverlayMode = "writable-tmpfs"
+	OverlayWritableDir   OverlayMode = "writable-dir"
+	OverlayReadOnly      OverlayMode = "read-only"
+)
+
+// OverlaySpec describes the container's overlay configuration captured at dump time
+// and restored before launching the holder container.
+type OverlaySpec struct {
+	Mode             OverlayMode `json:"mode"`
+	Backend          string      `json:"backend,omitempty"`
+	OriginalArgIndex int         `json:"original_arg_index,omitempty"`
+	ReadOnlyPaths    []string    `json:"read_only_paths,omitempty"`
+	UpperBytes       uint64      `json:"upper_bytes,omitempty"`
+
+	// HostUpperPath is the live host-accessible path to upperdir at dump time; never serialized.
+	HostUpperPath string `json:"-"`
+}
+
+// IsWritable reports whether the overlay captures mutable upper-layer state into rw-layer batches.
+func (o *OverlaySpec) IsWritable() bool {
+	return o != nil && (o.Mode == OverlayWritableTmpfs || o.Mode == OverlayWritableDir)
+}
+
+// MaxOverlaySize reads CEDANA_APPTAINER_OVERLAY_MAX_SIZE (bytes or K/M/G suffix),
+// defaulting to 512 MiB when unset or invalid.
+func MaxOverlaySize() uint64 {
+	raw := strings.TrimSpace(os.Getenv(OverlayMaxSizeEnv))
+	if raw == "" {
+		return DefaultOverlayMaxSize
+	}
+	return parseByteSize(raw, DefaultOverlayMaxSize)
+}
+
+func parseByteSize(raw string, fallback uint64) uint64 {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	s = strings.TrimSuffix(s, "B")
+	s = strings.TrimSuffix(s, "I")
+	var mult uint64 = 1
+	switch {
+	case strings.HasSuffix(s, "K"):
+		mult = 1 << 10
+		s = strings.TrimSuffix(s, "K")
+	case strings.HasSuffix(s, "M"):
+		mult = 1 << 20
+		s = strings.TrimSuffix(s, "M")
+	case strings.HasSuffix(s, "G"):
+		mult = 1 << 30
+		s = strings.TrimSuffix(s, "G")
+	}
+	n, err := strconv.ParseUint(strings.TrimSpace(s), 10, 64)
+	if err != nil || n == 0 {
+		return fallback
+	}
+	return n * mult
+}
+
+type mountinfoEntry struct {
+	Mountpoint string
+	FSType     string
+	Options    string
+	SuperOpts  string
+}
+
+func readProcMountinfo(pid uint32) ([]mountinfoEntry, error) {
+	f, err := os.Open(filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10), "mountinfo"))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var out []mountinfoEntry
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 7 {
+			continue
+		}
+		sep := -1
+		for i := 6; i < len(fields); i++ {
+			if fields[i] == "-" {
+				sep = i
+				break
+			}
+		}
+		if sep < 0 || sep+2 >= len(fields) {
+			continue
+		}
+		superOpts := ""
+		if sep+3 < len(fields) {
+			superOpts = fields[sep+3]
+		}
+		out = append(out, mountinfoEntry{
+			Mountpoint: fields[4],
+			FSType:     fields[sep+1],
+			Options:    fields[5],
+			SuperOpts:  superOpts,
+		})
+	}
+	return out, sc.Err()
+}
+
+func rootMount(entries []mountinfoEntry) (mountinfoEntry, bool) {
+	var found mountinfoEntry
+	ok := false
+	for _, e := range entries {
+		if e.Mountpoint == "/" {
+			found = e
+			ok = true
+		}
+	}
+	return found, ok
+}
+
+func hasEnvTruthy(env []string, keys ...string) bool {
+	for _, kv := range env {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		for _, want := range keys {
+			if k == want {
+				lv := strings.ToLower(strings.TrimSpace(v))
+				if lv != "" && lv != "0" && lv != "false" && lv != "no" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+const unsupportedWritableMsg = "apptainer --writable and mutable ext3 --overlay images are not checkpointable; use --writable-tmpfs, --overlay <dir>, --overlay <img.ext3>:ro, or --bind"
+
+// InspectOverlay classifies the container's overlay configuration from both the
+// recorded CLI flags and live /proc/<pid>/mountinfo, locates the host-accessible
+// upperdir for writable modes, and enforces MaxOverlaySize().
+func InspectOverlay(payloadPID, starterPID uint32, rec *LaunchRecord) (*OverlaySpec, error) {
+	if rec == nil {
+		return nil, nil
+	}
+	payloadMounts, err := readProcMountinfo(payloadPID)
+	if err != nil {
+		return nil, fmt.Errorf("read /proc/%d/mountinfo: %w", payloadPID, err)
+	}
+	rootMnt, _ := rootMount(payloadMounts)
+	if rootMnt.FSType == "fuse.fuse2fs" {
+		return nil, status.Error(codes.FailedPrecondition, unsupportedWritableMsg)
+	}
+
+	var (
+		hasWritableFlag  = hasEnvTruthy(rec.Env, "APPTAINER_WRITABLE", "SINGULARITY_WRITABLE")
+		hasWritableTmpfs = hasEnvTruthy(rec.Env, "APPTAINER_WRITABLE_TMPFS", "SINGULARITY_WRITABLE_TMPFS")
+		readOnlyPaths    []string
+		writableDirPath  string
+		writableArgIdx   = -1
+	)
+
+	args := rec.ContainerArgs
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--writable" || a == "-w":
+			hasWritableFlag = true
+		case a == "--writable-tmpfs":
+			hasWritableTmpfs = true
+		case a == "--overlay" || a == "-o":
+			if i+1 < len(args) {
+				val := args[i+1]
+				if err := classifyOverlayArg(val, i, &readOnlyPaths, &writableDirPath, &writableArgIdx); err != nil {
+					return nil, err
+				}
+				i++
+			}
+		case strings.HasPrefix(a, "--overlay="):
+			val := strings.TrimPrefix(a, "--overlay=")
+			if err := classifyOverlayArg(val, i, &readOnlyPaths, &writableDirPath, &writableArgIdx); err != nil {
+				return nil, err
+			}
+		case strings.HasPrefix(a, "-o") && len(a) > 2:
+			val := a[2:]
+			if err := classifyOverlayArg(val, i, &readOnlyPaths, &writableDirPath, &writableArgIdx); err != nil {
+				return nil, err
+			}
+		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && len(a) > 2:
+			// Clustered short flags such as -cw
+			for j := 1; j < len(a); j++ {
+				if a[j] == 'w' {
+					hasWritableFlag = true
+				}
+				if a[j] == 'B' || a[j] == 'W' || a[j] == 'H' || a[j] == 'S' || a[j] == 'o' {
+					break
+				}
+			}
+		}
+	}
+
+	if hasWritableFlag {
+		return nil, status.Error(codes.FailedPrecondition, unsupportedWritableMsg)
+	}
+
+	if writableDirPath != "" && hasWritableTmpfs {
+		return nil, status.Error(codes.FailedPrecondition,
+			"apptainer container cannot combine --writable-tmpfs with a writable --overlay directory")
+	}
+
+	// Writable directory overlay (--overlay <dir>)
+	if writableDirPath != "" {
+		upperPath := filepath.Join(writableDirPath, "upper")
+		if info, err := os.Stat(upperPath); err != nil || !info.IsDir() {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"apptainer writable --overlay directory %q has no upper/ subdirectory: %v", writableDirPath, err)
+		}
+		spec := &OverlaySpec{
+			Mode:             OverlayWritableDir,
+			Backend:          detectOverlayBackend(rootMnt.FSType),
+			OriginalArgIndex: writableArgIdx,
+			ReadOnlyPaths:    readOnlyPaths,
+			HostUpperPath:    upperPath,
+		}
+		if err := enforceOverlaySizeLimit(spec); err != nil {
+			return nil, err
+		}
+		return spec, nil
+	}
+
+	// Ephemeral tmpfs overlay (--writable-tmpfs)
+	if hasWritableTmpfs || hasKernelUpperDir(rootMnt) {
+		upperPath, backend, err := locateSessionUpperDir(starterPID, rootMnt)
+		if err != nil {
+			return nil, err
+		}
+		spec := &OverlaySpec{
+			Mode:          OverlayWritableTmpfs,
+			Backend:       backend,
+			ReadOnlyPaths: readOnlyPaths,
+			HostUpperPath: upperPath,
+		}
+		if err := enforceOverlaySizeLimit(spec); err != nil {
+			return nil, err
+		}
+		return spec, nil
+	}
+
+	// Read-only --overlay <path>:ro only
+	if len(readOnlyPaths) > 0 {
+		return &OverlaySpec{
+			Mode:          OverlayReadOnly,
+			ReadOnlyPaths: readOnlyPaths,
+		}, nil
+	}
+
+	return nil, nil
+}
+
+func classifyOverlayArg(val string, argIdx int, roPaths *[]string, writableDir *string, writableIdx *int) error {
+	if strings.HasSuffix(val, ":ro") {
+		p := strings.TrimSuffix(val, ":ro")
+		if _, err := os.Stat(p); err != nil {
+			return status.Errorf(codes.FailedPrecondition,
+				"apptainer read-only --overlay path %q is not accessible: %v", p, err)
+		}
+		*roPaths = append(*roPaths, p)
+		return nil
+	}
+	info, err := os.Stat(val)
+	if err != nil {
+		return status.Errorf(codes.FailedPrecondition,
+			"apptainer --overlay path %q is not accessible: %v", val, err)
+	}
+	if !info.IsDir() {
+		return status.Error(codes.FailedPrecondition, unsupportedWritableMsg)
+	}
+	if *writableDir != "" {
+		return status.Error(codes.FailedPrecondition,
+			"apptainer checkpointing supports at most one writable --overlay directory")
+	}
+	*writableDir = val
+	*writableIdx = argIdx
+	return nil
+}
+
+func detectOverlayBackend(fstype string) string {
+	if fstype == "overlay" {
+		return "overlay"
+	}
+	return "fuse-overlayfs"
+}
+
+func hasKernelUpperDir(rootMnt mountinfoEntry) bool {
+	if rootMnt.FSType != "overlay" {
+		return false
+	}
+	for _, opt := range strings.Split(rootMnt.SuperOpts, ",") {
+		if strings.HasPrefix(opt, "upperdir=") {
+			return true
+		}
+	}
+	return false
+}
+
+func locateSessionUpperDir(starterPID uint32, rootMnt mountinfoEntry) (string, string, error) {
+	starterRoot := filepath.Join(procRoot, strconv.FormatUint(uint64(starterPID), 10), "root")
+
+	if rootMnt.FSType == "overlay" {
+		for _, opt := range strings.Split(rootMnt.SuperOpts, ",") {
+			if p, ok := strings.CutPrefix(opt, "upperdir="); ok && p != "" {
+				hostPath := filepath.Join(starterRoot, p)
+				if info, err := os.Stat(hostPath); err == nil && info.IsDir() {
+					return hostPath, "overlay", nil
+				}
+			}
+		}
+	}
+
+	if rootMnt.FSType == "fuse" || rootMnt.FSType == "fuse.fuse-overlayfs" {
+		if p := findFuseOverlayfsUpperArg(starterPID); p != "" {
+			hostPath := filepath.Join(starterRoot, p)
+			if info, err := os.Stat(hostPath); err == nil && info.IsDir() {
+				return hostPath, "fuse-overlayfs", nil
+			}
+		}
+		// Standard Apptainer 1.3+ session tmpfs fallback path.
+		for _, rel := range []string{
+			"var/lib/apptainer/mnt/session/tmpfs/upper",
+			"var/singularity/mnt/session/tmpfs/upper",
+		} {
+			hostPath := filepath.Join(starterRoot, rel)
+			if info, err := os.Stat(hostPath); err == nil && info.IsDir() {
+				return hostPath, "fuse-overlayfs", nil
+			}
+		}
+	}
+
+	return "", "", status.Errorf(codes.FailedPrecondition,
+		"apptainer --writable-tmpfs upperdir could not be located under starter pid %d (root fstype=%q)",
+		starterPID, rootMnt.FSType)
+}
+
+func findFuseOverlayfsUpperArg(starterPID uint32) string {
+	ents, err := os.ReadDir(procRoot)
+	if err != nil {
+		return ""
+	}
+	for _, ent := range ents {
+		pid64, err := strconv.ParseUint(ent.Name(), 10, 32)
+		if err != nil {
+			continue
+		}
+		pid := uint32(pid64)
+		ppid, ok := readProcPPID(pid)
+		if !ok || ppid != starterPID {
+			continue
+		}
+		if readProcComm(pid) != "fuse-overlayfs" {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(procRoot, ent.Name(), "cmdline"))
+		if err != nil {
+			continue
+		}
+		for _, tok := range strings.Split(string(raw), "\x00") {
+			for _, part := range strings.Split(tok, ",") {
+				if p, ok := strings.CutPrefix(part, "upperdir="); ok && p != "" {
+					return p
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func enforceOverlaySizeLimit(spec *OverlaySpec) error {
+	size, err := overlay.UpperDirContentSize(spec.HostUpperPath, []string{"/tmp", "/var/tmp", "/dev/shm"})
+	if err != nil {
+		return fmt.Errorf("measure apptainer overlay upperdir %s: %w", spec.HostUpperPath, err)
+	}
+	limit := MaxOverlaySize()
+	if limit > 0 && size > limit {
+		return status.Errorf(codes.FailedPrecondition,
+			"apptainer writable overlay holds %d bytes, exceeding limit %d (set %s or write large outputs to a --bind directory)",
+			size, limit, OverlayMaxSizeEnv)
+	}
+	spec.UpperBytes = size
+	return nil
+}
