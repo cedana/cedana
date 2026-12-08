@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -38,6 +39,57 @@ type Criu struct {
 	// then given SWRK_FAIL_GRACE to finish its own teardown before it is killed, as its restore
 	// teardown blocks forever once the restored tasks were killed while it still traced them.
 	failed bool
+
+	// Optional namespace wrapper (e.g. cedana-nsenter) used to run criu swrk inside an
+	// Apptainer container's mount (and optional pid/net/ipc/uts/user) namespaces.
+	nsWrap *nsWrapConfig
+}
+
+type nsWrapConfig struct {
+	bin               string
+	targetPID         int
+	hostCkptDir       string
+	stageBase         string
+	namespaces        []string
+	targetPIDOverride int32
+}
+
+func (w *nsWrapConfig) hasPIDNs() bool {
+	for _, ns := range w.namespaces {
+		if ns == "pid" {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *nsWrapConfig) nsCSV() string {
+	if len(w.namespaces) == 0 {
+		return "mnt"
+	}
+	return strings.Join(w.namespaces, ",")
+}
+
+func (w *nsWrapConfig) swrkCommand(swrkFD int) (string, []string) {
+	args := []string{
+		strconv.Itoa(w.targetPID),
+		w.hostCkptDir,
+		w.stageBase,
+	}
+	if csv := w.nsCSV(); csv != "" && csv != "mnt" {
+		args = append(args, csv)
+	}
+	args = append(args, "--", "swrk", strconv.Itoa(swrkFD))
+	return w.bin, args
+}
+
+func isWrappedReqType(reqType criu.CriuReqType) bool {
+	switch reqType {
+	case criu.CriuReqType_DUMP, criu.CriuReqType_RESTORE, criu.CriuReqType_PRE_DUMP:
+		return true
+	default:
+		return false
+	}
 }
 
 // SWRK_FAIL_GRACE is how long a failed operation waits for swrk to exit before killing it.
@@ -56,8 +108,55 @@ func (c *Criu) SetCriuPath(path string) {
 	c.swrkPath = path
 }
 
+// SetMountNamespaceWrapper configures criu swrk to run inside targetPID's mount
+// namespace via bin (e.g. /usr/libexec/cedana/cedana-nsenter).
+func (c *Criu) SetMountNamespaceWrapper(bin string, targetPID int, hostCkptDir, stageBase string) {
+	c.SetNamespaceWrapper(bin, targetPID, hostCkptDir, stageBase, []string{"mnt"})
+}
+
+// SetNamespaceWrapper configures criu swrk to run inside targetPID's namespaces
+// (a subset of user,net,ipc,uts,pid,mnt; must include mnt) via bin.
+func (c *Criu) SetNamespaceWrapper(bin string, targetPID int, hostCkptDir, stageBase string, namespaces []string) {
+	var nsCopy []string
+	if len(namespaces) > 0 {
+		nsCopy = append([]string(nil), namespaces...)
+	} else {
+		nsCopy = []string{"mnt"}
+	}
+	var prevOverride int32
+	if c.nsWrap != nil {
+		prevOverride = c.nsWrap.targetPIDOverride
+	}
+	c.nsWrap = &nsWrapConfig{
+		bin:               bin,
+		targetPID:         targetPID,
+		hostCkptDir:       hostCkptDir,
+		stageBase:         stageBase,
+		namespaces:        nsCopy,
+		targetPIDOverride: prevOverride,
+	}
+}
+
+// SetTargetPIDOverride overrides the PID sent to CRIU in the DUMP/PRE_DUMP RPC
+// request (e.g. the container-inner NSpid when cedana-nsenter joins a child PID
+// namespace) without mutating the caller's host-PID CriuOpts.
+func (c *Criu) SetTargetPIDOverride(pid int32) {
+	if c.nsWrap != nil {
+		c.nsWrap.targetPIDOverride = pid
+	}
+}
+
+// ClearNamespaceWrapper disables any previously configured namespace wrapper.
+func (c *Criu) ClearNamespaceWrapper() {
+	c.nsWrap = nil
+}
+
 // Prepare sets up everything for the RPC communication to CRIU
 func (c *Criu) Prepare(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, extraFiles ...*os.File) error {
+	return c.prepareForReq(ctx, criu.CriuReqType_EMPTY, stdin, stdout, stderr, extraFiles...)
+}
+
+func (c *Criu) prepareForReq(ctx context.Context, reqType criu.CriuReqType, stdin io.Reader, stdout, stderr io.Writer, extraFiles ...*os.File) error {
 	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return err
@@ -72,8 +171,13 @@ func (c *Criu) Prepare(ctx context.Context, stdin io.Reader, stdout, stderr io.W
 	srv := os.NewFile(uintptr(fds[1]), "criu-xprt-srv")
 	defer srv.Close()
 
-	args := []string{"swrk", strconv.Itoa(3 + len(extraFiles))}
-	cmd := exec.CommandContext(ctx, c.swrkPath, args...)
+	swrkFD := 3 + len(extraFiles)
+	bin := c.swrkPath
+	args := []string{"swrk", strconv.Itoa(swrkFD)}
+	if c.nsWrap != nil && isWrappedReqType(reqType) {
+		bin, args = c.nsWrap.swrkCommand(swrkFD)
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
@@ -200,10 +304,14 @@ func (c *Criu) Cleanup() error {
 // appends config-file externals to the RPC ones; keys its parser can't represent
 // (it strips at '#', splits on whitespace) stay inline. Returns the file to remove.
 func externalsToConfig(opts *criu.CriuOpts) (string, error) {
+	return externalsToConfigInDir(opts, "", "")
+}
+
+func externalsToConfigInDir(opts *criu.CriuOpts, hostDir, wireDir string) (string, error) {
 	if len(opts.External) == 0 {
 		return "", nil
 	}
-	f, err := os.CreateTemp("", "cedana-criu-external-*.conf")
+	f, err := os.CreateTemp(hostDir, "cedana-criu-external-*.conf")
 	if err != nil {
 		return "", err
 	}
@@ -234,7 +342,11 @@ func externalsToConfig(opts *criu.CriuOpts) (string, error) {
 	}
 
 	opts.External = inline
-	opts.ConfigFile = proto.String(f.Name())
+	cfgWirePath := f.Name()
+	if wireDir != "" {
+		cfgWirePath = filepath.Join(wireDir, filepath.Base(f.Name()))
+	}
+	opts.ConfigFile = proto.String(cfgWirePath)
 	return f.Name(), nil
 }
 
@@ -328,24 +440,36 @@ func (c *Criu) doSwrkWithResp(
 	stdout, stderr io.Writer,
 	extraFiles ...*os.File,
 ) (resp *criu.CriuResp, retErr error) {
+	wrapped := c.nsWrap != nil && isWrappedReqType(reqType)
+	wireOpts := opts
+	if wrapped && opts != nil {
+		wireOpts = proto.CloneOf(opts)
+	}
+
 	req := criu.CriuReq{
 		Type: &reqType,
-		Opts: opts,
+		Opts: wireOpts,
 	}
 
 	if nfy != nil {
 		opts.NotifyScripts = proto.Bool(true)
+		if wireOpts != opts && wireOpts != nil {
+			wireOpts.NotifyScripts = proto.Bool(true)
+		}
 	}
 
 	if !utils.IsRootUser() && opts != nil {
 		opts.Unprivileged = proto.Bool(true)
+		if wireOpts != opts && wireOpts != nil {
+			wireOpts.Unprivileged = proto.Bool(true)
+		}
 	}
 
 	if features != nil {
 		req.Features = features
 	}
 
-	err := c.Prepare(ctx, stdin, stdout, stderr, extraFiles...)
+	err := c.prepareForReq(ctx, reqType, stdin, stdout, stderr, extraFiles...)
 	if err != nil {
 		return nil, err
 	}
@@ -393,13 +517,38 @@ func (c *Criu) doSwrkWithResp(
 	}
 
 	if opts != nil {
-		opts.External = dedupe(opts.External)
-		cfgPath, err := externalsToConfig(opts)
-		if cfgPath != "" {
-			defer os.Remove(cfgPath)
-		}
-		if err != nil {
-			return nil, err
+		if wrapped {
+			// Re-clone after InitializeDump/InitializeRestore so any opts mutations made
+			// by notify callbacks (such as extra External entries) reach the wire request,
+			// while keeping caller's opts.ImagesDir pointing at hostCkptDir.
+			wireOpts = proto.CloneOf(opts)
+			stageCkpt := filepath.Join(c.nsWrap.stageBase, "ckpt")
+			wireOpts.ImagesDir = proto.String(stageCkpt)
+			wireOpts.ImagesDirFd = proto.Int32(-1)
+			if c.nsWrap.targetPIDOverride > 0 && (reqType == criu.CriuReqType_DUMP || reqType == criu.CriuReqType_PRE_DUMP) {
+				wireOpts.Pid = proto.Int32(c.nsWrap.targetPIDOverride)
+			}
+			if reqType == criu.CriuReqType_RESTORE && c.nsWrap.hasPIDNs() {
+				wireOpts.RstSibling = proto.Bool(false)
+			}
+			wireOpts.External = dedupe(wireOpts.External)
+			cfgPath, err := externalsToConfigInDir(wireOpts, c.nsWrap.hostCkptDir, stageCkpt)
+			if cfgPath != "" {
+				defer os.Remove(cfgPath)
+			}
+			if err != nil {
+				return nil, err
+			}
+			req.Opts = wireOpts
+		} else {
+			opts.External = dedupe(opts.External)
+			cfgPath, err := externalsToConfig(opts)
+			if cfgPath != "" {
+				defer os.Remove(cfgPath)
+			}
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 

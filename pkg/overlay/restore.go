@@ -86,6 +86,15 @@ func UpperDirFromMountOptions(options []string) (string, error) {
 	return "", fmt.Errorf("upperdir not found in overlay mount options")
 }
 
+// RestoreOpts configures RestoreToUpperDirWithOpts.
+type RestoreOpts struct {
+	// FuseWhiteoutFallback allows unprivileged restores on filesystems where
+	// mknod(S_IFCHR, 0, 0) or trusted.overlay.opaque returns EPERM (such as
+	// overlay2 or nodev mounts) to fall back to .wh.<name> whiteout files and
+	// user.overlay.opaque / user.fuseoverlayfs.opaque xattrs.
+	FuseWhiteoutFallback bool
+}
+
 // RestoreToUpperDir reads the RW-layer batches from the dump filesystem and
 // writes them into upperDir. Returns restored=false (and no error) if the
 // dump has no readable RW-layer manifest — e.g. the checkpoint has no RW
@@ -94,17 +103,22 @@ func UpperDirFromMountOptions(options []string) (string, error) {
 // otherwise the post-mount fallback (which may have a streaming-capable dump
 // filesystem) would be skipped and the RW layer silently lost.
 func RestoreToUpperDir(ctx context.Context, dump afero.Fs, upperDir string) (restored bool, err error) {
+	return RestoreToUpperDirWithOpts(ctx, dump, upperDir, RestoreOpts{})
+}
+
+// RestoreToUpperDirWithOpts is RestoreToUpperDir with configurable restore options.
+func RestoreToUpperDirWithOpts(ctx context.Context, dump afero.Fs, upperDir string, opts RestoreOpts) (restored bool, err error) {
 	manifestFile, err := dump.Open(DumpRWLayerManifestKey)
 	if err != nil {
 		log.Debug().Err(err).Msg("no RW layer manifest found, skipping restore")
 		return false, nil
 	}
-	return true, restoreFromManifest(ctx, dump, upperDir, manifestFile)
+	return true, restoreFromManifest(ctx, dump, upperDir, manifestFile, opts)
 }
 
 // restoreFromManifest reads the RW-layer batches listed in the manifest and
 // writes their entries into upperDir. Closes manifestFile.
-func restoreFromManifest(ctx context.Context, dump afero.Fs, upperDir string, manifestFile io.ReadCloser) (err error) {
+func restoreFromManifest(ctx context.Context, dump afero.Fs, upperDir string, manifestFile io.ReadCloser, opts RestoreOpts) (err error) {
 	manifestFile = profiling.IORedundantComponent(ctx, manifestFile, DumpRWLayerManifestKey)
 	defer manifestFile.Close()
 
@@ -203,6 +217,19 @@ func restoreFromManifest(ctx context.Context, dump afero.Fs, upperDir string, ma
 				}
 				dev := unix.Mkdev(rwLayerFile.GetDevMajor(), rwLayerFile.GetDevMinor())
 				if err := unix.Mknod(fullPath, rwLayerFile.GetMode(), int(dev)); err != nil {
+					isWhiteout := fileType == syscall.S_IFCHR && rwLayerFile.GetDevMajor() == 0 && rwLayerFile.GetDevMinor() == 0
+					if isWhiteout && opts.FuseWhiteoutFallback && errors.Is(err, syscall.EPERM) {
+						whPath := filepath.Join(filepath.Dir(fullPath), ".wh."+filepath.Base(fullPath))
+						if err := replaceExisting(whPath); err != nil {
+							return err
+						}
+						whFile, werr := os.OpenFile(whPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|unix.O_NOFOLLOW, 0o700)
+						if werr != nil {
+							return fmt.Errorf("failed to create fuse-overlayfs whiteout %s: %v", whPath, werr)
+						}
+						whFile.Close()
+						continue
+					}
 					return fmt.Errorf("failed to create device %s: %v", fullPath, err)
 				}
 			case syscall.S_IFDIR: // directory
@@ -259,6 +286,11 @@ func restoreFromManifest(ctx context.Context, dump afero.Fs, upperDir string, ma
 					continue
 				}
 				if err := unix.Lsetxattr(fullPath, name, value, 0); err != nil {
+					if name == "trusted.overlay.opaque" && opts.FuseWhiteoutFallback && errors.Is(err, syscall.EPERM) {
+						_ = unix.Lsetxattr(fullPath, "user.overlay.opaque", value, 0)
+						_ = unix.Lsetxattr(fullPath, "user.fuseoverlayfs.opaque", value, 0)
+						continue
+					}
 					log.Warn().Err(err).Str("xattr", name).Str("path", fullPath).Msg("failed to set xattr")
 				}
 			}

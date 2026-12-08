@@ -51,6 +51,9 @@ type (
 		// Requires CAP_SYS_PTRACE,CAP_DAC_READ_SEARCH,CAP_CHECKPOINT_RESTORE on the cedana-slurm binary.
 		// Can also be set with CEDANA_SLURM_UNPRIVILEGED=1.
 		Unprivileged bool `json:"unprivileged" key:"unprivileged" yaml:"unprivileged" mapstructure:"unprivileged"`
+		// Apptainer enables Apptainer/Singularity container checkpoint/restore integration in SLURM jobs.
+		// Defaults to true when omitted. Can also be set with CEDANA_SLURM_APPTAINER.
+		Apptainer *bool `json:"apptainer,omitempty" key:"apptainer" yaml:"apptainer,omitempty" mapstructure:"apptainer" env_aliases:"CEDANA_SLURM_APPTAINER"`
 		// DBHost is the hostname of the slurmdbd database server
 		DBHost string `json:"db_host" key:"db_host" yaml:"db_host" mapstructure:"db_host"`
 		// DBSocket is the socket path of the slurmdbd database server (if using UNIX socket connection)

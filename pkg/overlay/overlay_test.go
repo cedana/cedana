@@ -1,0 +1,203 @@
+package overlay
+
+import (
+	"bufio"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"time"
+
+	runc_proto "buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/runc"
+	"github.com/spf13/afero"
+	"golang.org/x/sys/unix"
+)
+
+func TestDumpAndRestoreUpperDirRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	src := t.TempDir()
+	dst := t.TempDir()
+	dumpFs := afero.NewMemMapFs()
+
+	// Create nested directory, regular file with exact 0664 mode (even under umask 0022),
+	// symlink, FIFO, and skipped mount directory.
+	if err := os.MkdirAll(filepath.Join(src, "opt", "app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fPath := filepath.Join(src, "opt", "app", "state.dat")
+	payload := []byte("checkpointed-overlay-payload-1234567890")
+	if err := os.WriteFile(fPath, payload, 0o664); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Chmod(fPath, 0o664); err != nil {
+		t.Fatal(err)
+	}
+	fixedMtime := time.Unix(1700000000, 0)
+	if err := os.Chtimes(fPath, fixedMtime, fixedMtime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("state.dat", filepath.Join(src, "opt", "app", "latest.lnk")); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(filepath.Join(src, "opt", "app", "pipe.fifo"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(src, "tmp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "tmp", "skip.txt"), []byte("should-not-copy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hard link to verify UpperDirContentSize counts inode once.
+	if err := os.Link(fPath, filepath.Join(src, "opt", "app", "state.hardlink")); err != nil {
+		t.Fatal(err)
+	}
+	sz, err := UpperDirContentSize(src, []string{"/tmp"})
+	if err != nil {
+		t.Fatalf("UpperDirContentSize: %v", err)
+	}
+	if sz != uint64(len(payload)) {
+		t.Fatalf("UpperDirContentSize=%d want %d", sz, len(payload))
+	}
+
+	written, err := DumpUpperDir(ctx, dumpFs, src, DumpOpts{
+		SkipMounts: []string{"/tmp"},
+		BatchSize:  2, // force multiple batch files
+		ChunkSize:  8, // force multi-chunk streaming
+	})
+	if err != nil {
+		t.Fatalf("DumpUpperDir: %v", err)
+	}
+	if written != uint64(2*len(payload)) {
+		t.Fatalf("written=%d want %d", written, 2*len(payload))
+	}
+
+	// Restore under strict umask 0022 to verify explicit post-create chmod preserves 0664.
+	oldMask := syscall.Umask(0o022)
+	defer syscall.Umask(oldMask)
+
+	restored, err := RestoreToUpperDirWithOpts(ctx, dumpFs, dst, RestoreOpts{FuseWhiteoutFallback: true})
+	if err != nil {
+		t.Fatalf("RestoreToUpperDirWithOpts: %v", err)
+	}
+	if !restored {
+		t.Fatal("expected restored == true")
+	}
+
+	gotBytes, err := os.ReadFile(filepath.Join(dst, "opt", "app", "state.dat"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotBytes) != string(payload) {
+		t.Fatalf("content=%q want %q", gotBytes, payload)
+	}
+	info, err := os.Lstat(filepath.Join(dst, "opt", "app", "state.dat"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o664 {
+		t.Fatalf("mode=%#o want 0664", info.Mode().Perm())
+	}
+	if !info.ModTime().Equal(fixedMtime) {
+		t.Fatalf("mtime=%v want %v", info.ModTime(), fixedMtime)
+	}
+
+	lnkTarget, err := os.Readlink(filepath.Join(dst, "opt", "app", "latest.lnk"))
+	if err != nil || lnkTarget != "state.dat" {
+		t.Fatalf("symlink=%q err=%v", lnkTarget, err)
+	}
+	fifoInfo, err := os.Lstat(filepath.Join(dst, "opt", "app", "pipe.fifo"))
+	if err != nil || fifoInfo.Mode()&os.ModeNamedPipe == 0 {
+		t.Fatalf("fifo stat=%v err=%v", fifoInfo, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dst, "tmp", "skip.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected skipped /tmp file not restored, err=%v", err)
+	}
+}
+
+func TestDumpUpperDirMaxBytesAndEmpty(t *testing.T) {
+	ctx := context.Background()
+	emptyDir := t.TempDir()
+	dumpFs := afero.NewMemMapFs()
+
+	written, err := DumpUpperDir(ctx, dumpFs, emptyDir, DumpOpts{MaxBytes: 100})
+	if err != nil || written != 0 {
+		t.Fatalf("empty dump: written=%d err=%v", written, err)
+	}
+	raw, err := afero.ReadFile(dumpFs, DumpRWLayerManifestKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]int
+	if err := json.Unmarshal(raw, &m); err != nil || m["total_batches"] != 0 {
+		t.Fatalf("empty manifest=%s err=%v", raw, err)
+	}
+
+	// Exceeding MaxBytes fails with ErrOverlayTooLarge.
+	bigDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bigDir, "big.bin"), make([]byte, 200), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = DumpUpperDir(ctx, afero.NewMemMapFs(), bigDir, DumpOpts{MaxBytes: 100})
+	if !errors.Is(err, ErrOverlayTooLarge) {
+		t.Fatalf("expected ErrOverlayTooLarge, got %v", err)
+	}
+}
+
+func TestRestoreWhiteoutAndOpaqueXattr(t *testing.T) {
+	ctx := context.Background()
+	dumpFs := afero.NewMemMapFs()
+
+	// Synthesize an rw-layer batch with a (0,0) S_IFCHR whiteout and an opaque dir.
+	bf, err := dumpFs.Create("rw-layer-0.img")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bw := bufio.NewWriter(bf)
+	if err := writeDelimitedProto(bw, &runc_proto.RWFile{
+		Path: "etc/conf.d",
+		Mode: syscall.S_IFDIR | 0o755,
+		Uid:  uint32(os.Getuid()),
+		Gid:  uint32(os.Getgid()),
+		Xattrs: map[string]string{
+			"trusted.overlay.opaque": base64.StdEncoding.EncodeToString([]byte("y")),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeDelimitedProto(bw, &runc_proto.RWFile{
+		Path:     "etc/deleted.txt",
+		Mode:     syscall.S_IFCHR | 0o000,
+		Uid:      uint32(os.Getuid()),
+		Gid:      uint32(os.Getgid()),
+		DevMajor: 0,
+		DevMinor: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bw.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	bf.Close()
+	if err := afero.WriteFile(dumpFs, DumpRWLayerManifestKey, []byte(`{"total_batches":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dst := t.TempDir()
+	restored, err := RestoreToUpperDirWithOpts(ctx, dumpFs, dst, RestoreOpts{FuseWhiteoutFallback: true})
+	if err != nil || !restored {
+		t.Fatalf("RestoreToUpperDirWithOpts: restored=%v err=%v", restored, err)
+	}
+
+	// Either mknod(0,0) succeeded (Linux 5.8+ on ext4/tmpfs) OR .wh.deleted.txt fallback was created.
+	_, errDev := os.Lstat(filepath.Join(dst, "etc", "deleted.txt"))
+	_, errWh := os.Lstat(filepath.Join(dst, "etc", ".wh.deleted.txt"))
+	if errDev != nil && errWh != nil {
+		t.Fatalf("expected either mknod whiteout or .wh.deleted.txt, got errDev=%v errWh=%v", errDev, errWh)
+	}
+}
