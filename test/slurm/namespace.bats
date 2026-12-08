@@ -297,13 +297,34 @@ _check_shm_private() {
     fi
 }
 
+# The restored job's private /tmp holds exactly what it held before the dump:
+# none of Cedana's own files went into the dump, and the restore left none
+# behind, whatever they are called.
+_check_tmp_entries() {
+    local phase="$1" job_id="$2" host="$3" pid="$4"
+    local saved="$BATS_TEST_TMPDIR/tmp-entries" entries
+
+    # Not piped into sort, which would hide a failed listing
+    entries="$(docker exec "$host" ls -A "/proc/${pid}/root/tmp" 2>/dev/null)" || {
+        error_log "[$phase] could not list /tmp of job $job_id through PID $pid"
+        return 1
+    }
+    sort <<<"$entries" >"$saved.$phase"
+    info_log "[$phase] job $job_id: /tmp holds $(tr '\n' ' ' <"$saved.$phase")"
+
+    if [ "$phase" = "post-restore" ] && ! diff "$saved.pre-dump" "$saved.$phase" >"$saved.diff"; then
+        error_log "[$phase] /tmp of job $job_id differs from before the dump: $(tr '\n' ' ' <"$saved.diff")"
+        return 1
+    fi
+}
+
 # SLURM_JOB_CHECKs for test_slurm_job
 _check_cpu_job() {
-    _run_job_checks "$1" "$2" _check_in_job_namespace _check_tmp_file_kept
+    _run_job_checks "$1" "$2" _check_in_job_namespace _check_tmp_file_kept _check_tmp_entries
 }
 
 _check_shm_job() {
-    _run_job_checks "$1" "$2" _check_in_job_namespace _check_shm_private _check_shm_file_kept
+    _run_job_checks "$1" "$2" _check_in_job_namespace _check_shm_private _check_shm_file_kept _check_tmp_entries
 }
 
 _check_gpu_job() {
@@ -328,11 +349,12 @@ _shm_file_size() {
 }
 
 # The job runs from the script setup_file writes rather than a cedana-samples
-# one, so it can open a file in its private /tmp.
+# one, so it can open a file in its private /tmp. Twice, so a restored job's
+# /tmp is checkpointed too.
 # bats test_tags=dump,restore,samples
 @test "Namespace: Dump/Restore a job in a private mount namespace (job_container/tmpfs)" {
     SLURM_JOB_SUBMIT=slurm_submit_script SLURM_JOB_CHECK=_check_cpu_job SLURM_JOB_OUTPUT_SIZE=_tmp_file_size \
-        test_slurm_job SUBMIT_DUMP_RESTORE "$BATS_FILE_TMPDIR/namespace-tmp.sbatch" 15
+        test_slurm_job SUBMIT_DUMP_RESTORE_DUMP_RESTORE "$BATS_FILE_TMPDIR/namespace-tmp.sbatch" 15
 }
 
 # A file held open in the job's private /dev/shm (CED-2532).

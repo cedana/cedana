@@ -794,9 +794,7 @@ jobs:
           CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
           GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
           PARALLELISM: 1
-          # Root submits on leg "0" until a root dump of an ordinary user's job with a private /tmp
-          # can be restored by that user; then submit as cedana on both legs, like the other steps.
-          SLURM_SUBMIT_USER: ${{ matrix.unprivileged == '1' && 'cedana' || '' }}
+          SLURM_SUBMIT_USER: cedana
         run: |
           TAGS="slurm,namespace"
           if [ "$GPU" = "1" ]; then

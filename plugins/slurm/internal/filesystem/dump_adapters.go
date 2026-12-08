@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"os"
 	"strings"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
@@ -13,6 +14,7 @@ import (
 	criu_client "github.com/cedana/cedana/pkg/criu"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/plugins/slurm/internal/namespaces"
+	"github.com/cedana/cedana/plugins/slurm/pkg/utils"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/afero"
 	"google.golang.org/grpc/codes"
@@ -34,6 +36,22 @@ func isGPUControllerShm(rel string, info fs.FileInfo) bool {
 	return strings.HasSuffix(rel, ".misc")
 }
 
+// notArchived is what to leave out of a private mount: the GPU controller's shared memory, and
+// the engine's own working files. A job in a mount namespace of its own is dumped from inside it,
+// so the engine's working directory (utils.UseOwnTempDir) can be in the job's /tmp. Left out:
+//   - engineTmp, this dump's working directory, by identity, wherever it is. The walk never offers
+//     the mount itself, so a TMPDIR that is the mount (/tmp when unset) leaves nothing out. May be
+//     nil.
+//   - any directory at the top of the mount named like one, left by a dump that was killed. A
+//     job's own directory named like that is left out too.
+func notArchived(engineTmp fs.FileInfo) skipFunc {
+	return func(rel string, info fs.FileInfo) bool {
+		return isGPUControllerShm(rel, info) ||
+			(engineTmp != nil && os.SameFile(info, engineTmp)) ||
+			(info.IsDir() && !strings.Contains(rel, "/") && strings.HasPrefix(rel, utils.OWN_TEMP_DIR_PREFIX))
+	}
+}
+
 // A job in a mount namespace of its own is dumped from inside it (see
 // namespaces.AddRecognizedExternalNamespacesForDump), so CRIU dumps files by path and knows
 // nothing of the mounts. The directories SLURM's namespace plugin gives the job (e.g. its /tmp)
@@ -51,13 +69,16 @@ func DumpPrivateMounts(next types.Dump) types.Dump {
 			return nil, status.Errorf(codes.Internal, "failed to recognize the job's private mounts: %v", err)
 		}
 
+		engineTmp, _ := os.Stat(os.TempDir()) // nil if it doesn't exist, and then it isn't in a mount
+		skip := notArchived(engineTmp)
+
 		var mounts []privateMount
 		var total uint64
 
 		for _, m := range private {
 			log.Debug().Str("mountpoint", m.Mountpoint).Str("root", m.Root).Msg("private mount of the job")
 
-			size, err := contentSize(pathInJob(pid, m.Mountpoint), isGPUControllerShm)
+			size, err := contentSize(pathInJob(pid, m.Mountpoint), skip)
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to get size of private mount %s: %v", m.Mountpoint, err)
 			}
@@ -96,7 +117,7 @@ func DumpPrivateMounts(next types.Dump) types.Dump {
 				left := max // the job was still running when checked above
 				for _, m := range mounts {
 					log.Debug().Str("mountpoint", m.Mountpoint).Str("archive", m.Archive).Msg("dumping private mount")
-					written, err := archiveToDump(dumpFs, m.Archive, pathInJob(pid, m.Mountpoint), left, isGPUControllerShm)
+					written, err := archiveToDump(dumpFs, m.Archive, pathInJob(pid, m.Mountpoint), left, skip)
 					if err != nil {
 						return fmt.Errorf("failed to dump private mount %s: %w", m.Mountpoint, err)
 					}
