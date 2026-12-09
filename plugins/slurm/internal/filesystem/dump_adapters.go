@@ -40,9 +40,10 @@ func isGPUControllerShm(rel string, info fs.FileInfo) bool {
 }
 
 // isInternalMountEntry tells whether rel is a Cedana-managed internal entry at the top of a
-// private mount (GPU controller shm or Apptainer staging/helper entry) that must be skipped.
+// private mount (GPU controller shm or Apptainer staging directory) that must be skipped.
+// Top-level user files such as ".cedana-notes" are preserved.
 func isInternalMountEntry(rel string, info fs.FileInfo) bool {
-	if !strings.Contains(rel, "/") && strings.HasPrefix(rel, cedanaInternalPrefix) {
+	if info.IsDir() && !strings.Contains(rel, "/") && strings.HasPrefix(rel, cedanaInternalPrefix) {
 		return true
 	}
 	return isGPUControllerShm(rel, info)
