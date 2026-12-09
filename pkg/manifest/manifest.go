@@ -105,10 +105,24 @@ func Sign(dir, name, keyPath string) error {
 		return err
 	}
 
-	if err := os.WriteFile(filepath.Join(dir, MANIFEST_FILE), data, 0o644); err != nil {
+	if err := writeNew(filepath.Join(dir, MANIFEST_FILE), data); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, SIGNATURE_FILE), sigData, 0o644)
+	return writeNew(filepath.Join(dir, SIGNATURE_FILE), sigData)
+}
+
+// The checkpoint directory can belong to the job's user, who could have left a link here for
+// this (root) process to write through. O_EXCL never follows one, nor opens an existing file.
+func writeNew(path string, data []byte) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	return errors.Join(err, file.Close())
 }
 
 // Verify checks that the checkpoint in dir is exactly what one of the keys at trustedPath

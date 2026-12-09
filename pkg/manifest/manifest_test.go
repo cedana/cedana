@@ -100,3 +100,27 @@ func TestChunks(t *testing.T) {
 		t.Fatalf("want 3 chunks with only the last one changed: %v %v", before, after)
 	}
 }
+
+// A link planted where the manifest goes is replaced, not written through.
+func TestSignPlantedLink(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "node")
+	if _, err := GenerateKey(key); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(t.TempDir(), "victim")
+	os.WriteFile(victim, []byte("keep"), 0o644)
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "core.img"), []byte("core"), 0o644)
+	os.Symlink(victim, filepath.Join(dir, MANIFEST_FILE))
+	os.Symlink(victim, filepath.Join(dir, SIGNATURE_FILE))
+
+	if err := Sign(dir, "ckpt", key); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(victim); string(data) != "keep" {
+		t.Fatalf("signing wrote through a link: %q", data)
+	}
+	if _, err := Verify(dir, key+".pub"); err != nil {
+		t.Fatal(err)
+	}
+}

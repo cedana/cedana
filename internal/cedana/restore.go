@@ -15,6 +15,7 @@ import (
 	"github.com/cedana/cedana/internal/cedana/process"
 	"github.com/cedana/cedana/internal/cedana/streamer"
 	"github.com/cedana/cedana/internal/cedana/validation"
+	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/io"
 	"github.com/cedana/cedana/pkg/profiling"
@@ -191,6 +192,13 @@ func pluginRestoreStorage(next types.Restore) types.Restore {
 
 		filesystem := filesystem.RestoreFilesystem
 		if streams > 1 {
+			// shortcut: streamed checkpoints are not signed, sign each stream when they need to be
+			switch config.Global.Checkpoint.Verify {
+			case "require":
+				return nil, status.Error(codes.PermissionDenied, "refusing to restore: a streamed checkpoint cannot be verified (checkpoint.verify is \"require\")")
+			case "warn":
+				log.Warn().Msg("streamed checkpoint cannot be verified, restoring anyway (checkpoint.verify is \"warn\")")
+			}
 			filesystem = streamer.RestoreFilesystem(streams)
 		}
 
