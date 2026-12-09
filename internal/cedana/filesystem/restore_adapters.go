@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
@@ -108,6 +110,20 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 
 		// Nothing has read the checkpoint's contents yet
 		if mode := config.Global.Checkpoint.Verify; mode == "warn" || mode == "require" {
+			// A dump directory belongs to the dumped process's user, who could change a file
+			// between the check below and its use, also through a descriptor opened earlier.
+			if !rootOnly(imagesDirectory) {
+				private, err := os.MkdirTemp("", "restore-verified-")
+				if err != nil {
+					return nil, status.Errorf(codes.Internal, "failed to create restore dir: %v", err)
+				}
+				defer os.RemoveAll(private)
+				log.Info().Str("path", imagesDirectory).Msg("checkpoint is writable by others than root, verifying and restoring from a private copy")
+				if err := os.CopyFS(private, os.DirFS(imagesDirectory)); err != nil {
+					return nil, status.Errorf(codes.Internal, "failed to copy checkpoint: %v", err)
+				}
+				imagesDirectory = private
+			}
 			signed, err := manifest.Verify(imagesDirectory, config.Global.Checkpoint.TrustedKeys)
 			if err == nil {
 				log.Info().Str("name", signed.Name).Str("host", signed.Host).Time("created", signed.Created).Msg("checkpoint signature verified")
@@ -140,4 +156,36 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 
 		return next(ctx, opts, resp, req)
 	}
+}
+
+// rootOnly reports whether only root can change the checkpoint in dir: root owns the
+// directory, everything in it and every directory above it, and none is writable by others
+// (a sticky directory above it, like /tmp, is fine).
+func rootOnly(dir string) bool {
+	private := func(info fs.FileInfo, sticky bool) bool {
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		writable := info.Mode().Perm()&0o022 != 0 && info.Mode()&fs.ModeSymlink == 0
+		return ok && stat.Uid == 0 && (!writable || sticky && info.Mode()&fs.ModeSticky != 0)
+	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return false
+	}
+	for parent := filepath.Dir(dir); ; parent = filepath.Dir(parent) {
+		if info, err := os.Lstat(parent); err != nil || !info.IsDir() || !private(info, true) {
+			return false
+		}
+		if parent == "/" {
+			break
+		}
+	}
+	return filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if info, err := d.Info(); err != nil || !private(info, false) {
+			return errors.Join(err, fs.ErrPermission)
+		}
+		return nil
+	}) == nil
 }

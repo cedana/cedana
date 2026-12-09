@@ -32,6 +32,11 @@ func TestCheckLocalCheckpoint(t *testing.T) {
 	write("ckpt[1]/img-0.gz")
 	write("other/file")
 
+	link := filepath.Join(root, "link.tar")
+	if err := os.Symlink(plain, link); err != nil {
+		t.Fatal(err)
+	}
+
 	cases := []struct {
 		name string
 		path string
@@ -43,6 +48,7 @@ func TestCheckLocalCheckpoint(t *testing.T) {
 		{"compressed streamed dump dir", filepath.Join(root, "streamed-lz4"), codes.OK},
 		{"dump dir with glob characters in its name", filepath.Join(root, "ckpt[1]"), codes.OK},
 		{"plain file", plain, codes.InvalidArgument},
+		{"link named like a tarball", link, codes.InvalidArgument},
 		{"unrelated dir", filepath.Join(root, "other"), codes.InvalidArgument},
 		{"root", "/", codes.InvalidArgument},
 		{"relative", "ckpt.tar", codes.InvalidArgument},

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"buf.build/gen/go/cedana/cedana/grpc/go/daemon/daemongrpc"
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
@@ -52,12 +53,13 @@ func checkLocalCheckpoint(path string) error {
 	if !filepath.IsAbs(cleaned) || cleaned == "/" {
 		return status.Errorf(codes.InvalidArgument, "Path must be an absolute path to a checkpoint")
 	}
-	info, err := os.Stat(cleaned)
+	// Not followed if a link: one named like a tarball could point at any file
+	info, err := os.Lstat(cleaned)
 	if err != nil {
 		return status.Errorf(codes.NotFound, "failed to stat %s: %v", path, err)
 	}
 	if !info.IsDir() {
-		if _, ok := cedana_io.TarCompressionFromPath(cleaned); !ok {
+		if _, ok := cedana_io.TarCompressionFromPath(cleaned); !ok || !info.Mode().IsRegular() {
 			return status.Errorf(codes.InvalidArgument, "%s is not a checkpoint tarball", path)
 		}
 		return nil
@@ -202,7 +204,13 @@ func (s *Server) ReadPath(req *daemon.ReadPathReq, stream daemongrpc.Daemon_Read
 		if entry != "" {
 			path = path + "/" + entry // do not use filepath.Join as it removes a slash (for remote)
 		}
-		file, err := storage.Open(ctx, path)
+		var file io.ReadCloser
+		if local {
+			// The check above saw a regular file; a link swapped in since is not followed
+			file, err = os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+		} else {
+			file, err = storage.Open(ctx, path)
+		}
 		if err != nil {
 			return status.Errorf(codes.NotFound, "failed to open %s: %v", path, err)
 		}
