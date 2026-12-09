@@ -356,6 +356,10 @@ func (p *pool) Spawn(ctx context.Context, binary string, env ...string) (c *cont
 		"CEDANA_GPU_ATTACH_STAGED=1",
 	)
 
+	if root := config.Global.GPU.DedupBaseRoot; root != "" {
+		cmd.Env = append(cmd.Env, "CEDANA_GPU_DEDUP_BASE_ROOT="+root)
+	}
+
 	cmd.Env = append(cmd.Env, env...)
 
 	c.Address = fmt.Sprintf(CONTROLLER_ADDRESS_FORMATTER, config.Global.GPU.SockDir, id)

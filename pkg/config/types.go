@@ -156,6 +156,11 @@ type (
 		ImageForceFallback bool `json:"image_force_fallback" key:"image_force_fallback" yaml:"image_force_fallback" mapstructure:"image_force_fallback"`
 		// DedupEnabled deduplicates GPU memory in checkpoints to make them smaller
 		DedupEnabled bool `json:"dedup_enabled" key:"dedup_enabled" yaml:"dedup_enabled" mapstructure:"dedup_enabled"`
+		// DedupBaseRoot is the directory in which the GPU controller looks for the checkpoints a
+		// dump can be stored against, when it is told them by object name: the store's own
+		// directory on this node, where every checkpoint is whole. Empty means the controller's
+		// default, the checkpoint cache.
+		DedupBaseRoot string `json:"dedup_base_root" key:"dedup_base_root" yaml:"dedup_base_root" mapstructure:"dedup_base_root"`
 		// TemplatesEnabled checkpoints and restores CUDA graphs from templates
 		TemplatesEnabled bool `json:"templates_enabled" key:"templates_enabled" yaml:"templates_enabled" mapstructure:"templates_enabled"`
 		// DirectIO sets whether to read and write GPU checkpoints with O_DIRECT (on supported filesystems)
