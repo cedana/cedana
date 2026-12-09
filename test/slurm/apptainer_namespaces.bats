@@ -6,6 +6,7 @@ load ../helpers/utils
 load ../helpers/daemon
 load ../helpers/slurm
 load ../helpers/slurm_propagator
+load ../helpers/apptainer
 
 setup_file() {
     local nodes=()
@@ -111,4 +112,130 @@ EOF
 
     SLURM_JOB_SUBMIT=slurm_submit_script \
         test_slurm_job SUBMIT_DUMP_RESTORE "$sbatch_file" 10
+}
+
+# The host PID of the python3 payload of a --pid job on <host>, by the marker in its command line.
+_ns_payload_pid() {
+    docker exec "$1" bash -c 'for p in $(pgrep -f ns_hostpid_marker); do [ "$(cat /proc/$p/comm 2>/dev/null)" = python3 ] && echo "$p" && break; done'
+}
+
+# SLURM_JOB_CHECK for T14: before each dump it records the NSpid of the payload; after each
+# restore it expects the same NSpid, and cedana-nsenter as the parent of the payload.
+_ns_check_host_pid() {
+    local phase="$1" job_id="$2" host pid nspid ppid pcomm state="${BATS_TEST_TMPDIR}/nspid"
+    host="$(_get_batch_host "$job_id")"
+    pid="$(_ns_payload_pid "$host")"
+    [ -n "$pid" ] || {
+        error_log "[$phase] no python3 payload on $host"
+        return 1
+    }
+    nspid=$(docker exec "$host" awk '/^NSpid/{print $NF}' "/proc/$pid/status")
+    case "$phase" in
+    pre-dump)
+        echo "$nspid" >"$state"
+        info_log "[$phase] payload host PID $pid NSpid $nspid"
+        ;;
+    post-restore)
+        ppid=$(docker exec "$host" awk '/^PPid/{print $2}' "/proc/$pid/status")
+        pcomm=$(docker exec "$host" cat "/proc/$ppid/comm")
+        info_log "[$phase] payload host PID $pid NSpid $nspid parent $ppid ($pcomm)"
+        [ "$nspid" = "$(cat "$state")" ] || {
+            error_log "[$phase] NSpid $nspid, want $(cat "$state")"
+            return 1
+        }
+        [ "$pcomm" = cedana-nsenter ] || {
+            error_log "[$phase] parent of the restored payload is $pcomm, want cedana-nsenter"
+            return 1
+        }
+        ;;
+    esac
+}
+
+# T14: a restored --pid payload has its saved NSpid, is a child of cedana-nsenter outside the
+# PID namespace of the holder, and can be checkpointed again by its host PID.
+# bats test_tags=dump,restore,apptainer,namespaces
+@test "Apptainer Namespaces: a restored --pid payload is a child of cedana-nsenter and dumps again" {
+    local sbatch_file="${BATS_TEST_TMPDIR}/apptainer_ns_hostpid.sbatch"
+    cat >"$sbatch_file" <<EOF
+#!/bin/bash
+#SBATCH --job-name=apptainer-ns-hostpid
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --time=00:05:00
+#SBATCH --output=apptainer-ns-hostpid-%j.out
+#SBATCH --error=apptainer-ns-hostpid-%j.err
+
+apptainer exec --pid "${APPTAINER_NS_SIF}" python3 -u -c '
+import os, time
+# ns_hostpid_marker
+for i in range(1, 300):
+    print(f"hostpid_tick={i}_pid={os.getpid()}", flush=True)
+    time.sleep(1)
+'
+EOF
+
+    SLURM_JOB_SUBMIT=slurm_submit_script SLURM_JOB_CHECK=_ns_check_host_pid \
+        test_slurm_job SUBMIT_DUMP_RESTORE_DUMP_RESTORE "$sbatch_file" 10
+}
+
+# Skips the test unless "apptainer exec <flag>" runs on each compute node as the submit user.
+_ns_require_apptainer_flag() {
+    apptainer_on_nodes_as_user "apptainer -s exec $1 '${APPTAINER_NS_SIF}' true" ||
+        skip "apptainer exec $1 does not run on the compute nodes"
+}
+
+# T15: a 1-to-1 --userns container in UNPRIVILEGED=1 mode is refused before CRIU starts, as CRIU
+# cannot dump it from outside its user namespace, and the job keeps running.
+# bats test_tags=dump,apptainer,namespaces
+@test "Apptainer Namespaces: a --userns container is refused and keeps running" {
+    case "${CEDANA_SLURM_UNPRIVILEGED:-0}" in 1 | true) ;; *) skip "UNPRIVILEGED=1 mode only" ;; esac
+    _ns_require_apptainer_flag --userns
+    local sbatch_file="${BATS_TEST_TMPDIR}/apptainer_ns_userns.sbatch"
+    cat >"$sbatch_file" <<EOF
+#!/bin/bash
+#SBATCH --job-name=apptainer-ns-userns
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --time=00:05:00
+#SBATCH --output=apptainer-ns-userns-%j.out
+#SBATCH --error=apptainer-ns-userns-%j.err
+
+apptainer exec --userns "${APPTAINER_NS_SIF}" python3 -u -c '
+import time
+for i in range(1, 300):
+    print(f"userns_tick={i}", flush=True)
+    time.sleep(1)
+'
+EOF
+    local job_id
+    job_id=$(apptainer_expect_dump_refused "$sbatch_file" 10)
+    cancel_slurm_job "$job_id"
+}
+
+# T15: a --fakeroot container with a root engine is refused before CRIU starts, and the job keeps
+# running.
+# bats test_tags=dump,apptainer,namespaces
+@test "Apptainer Namespaces: a --fakeroot container with a root engine is refused and keeps running" {
+    case "${CEDANA_SLURM_UNPRIVILEGED:-0}" in 1 | true) skip "root mode only" ;; esac
+    _ns_require_apptainer_flag --fakeroot
+    local sbatch_file="${BATS_TEST_TMPDIR}/apptainer_ns_fakeroot.sbatch"
+    cat >"$sbatch_file" <<EOF
+#!/bin/bash
+#SBATCH --job-name=apptainer-ns-fakeroot
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --time=00:05:00
+#SBATCH --output=apptainer-ns-fakeroot-%j.out
+#SBATCH --error=apptainer-ns-fakeroot-%j.err
+
+apptainer exec --fakeroot "${APPTAINER_NS_SIF}" python3 -u -c '
+import time
+for i in range(1, 300):
+    print(f"fakeroot_tick={i}", flush=True)
+    time.sleep(1)
+'
+EOF
+    local job_id
+    job_id=$(apptainer_expect_dump_refused "$sbatch_file" 10)
+    cancel_slurm_job "$job_id"
 }
