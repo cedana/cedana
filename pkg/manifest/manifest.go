@@ -210,8 +210,8 @@ func equal(a, b []string) bool {
 	return true
 }
 
-// hashDir lists every signed file under dir with its hashes.
-// Symlinks are recorded, never followed.
+// hashDir lists every signed file under dir with its hashes. The only link allowed is CRIU's
+// to the parent checkpoint, which is recorded, never followed.
 func hashDir(dir string, chunkSize int64) (map[string]File, error) {
 	files := map[string]File{}
 	chunks := map[string][]string{}
@@ -237,6 +237,12 @@ func hashDir(dir string, chunkSize int64) (map[string]File, error) {
 
 		switch {
 		case info.Mode()&fs.ModeSymlink != 0:
+			// Any other link could stand in for a signed file and lead to unsigned content.
+			// shortcut: the parent checkpoint CRIU links to is not covered by this signature,
+			// bind its manifest hash here when incremental checkpoints need to be verified.
+			if rel != "parent" {
+				return fmt.Errorf("checkpoint file %s is a link", rel)
+			}
 			target, err := os.Readlink(path)
 			if err != nil {
 				return err

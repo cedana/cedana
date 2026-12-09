@@ -53,7 +53,7 @@ func TestSignAndVerify(t *testing.T) {
 		"file swapped for symlink": {func(dir string) {
 			os.Remove(filepath.Join(dir, "sub", "core.img"))
 			os.Symlink("/etc/hostname", filepath.Join(dir, "sub", "core.img"))
-		}, keys, "modified"},
+		}, keys, "is a link"},
 		"manifest edited": {func(dir string) {
 			data, _ := os.ReadFile(filepath.Join(dir, MANIFEST_FILE))
 			os.WriteFile(filepath.Join(dir, MANIFEST_FILE), []byte(strings.Replace(string(data), `"ckpt"`, `"evil"`, 1)), 0o644)
@@ -122,5 +122,19 @@ func TestSignPlantedLink(t *testing.T) {
 	}
 	if _, err := Verify(dir, key+".pub"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A link (but CRIU's to the parent checkpoint) could lead a signed name to unsigned content.
+func TestSignRefusesLinks(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "node")
+	if _, err := GenerateKey(key); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "payload.log"), []byte("{}"), 0o644)
+	os.Symlink("payload.log", filepath.Join(dir, "process_state.json"))
+	if err := Sign(dir, "ckpt", key); err == nil || !strings.Contains(err.Error(), "is a link") {
+		t.Fatalf("want an error with \"is a link\", got: %v", err)
 	}
 }
