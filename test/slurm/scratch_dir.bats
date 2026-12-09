@@ -240,9 +240,8 @@ _check_scratch_job() {
         sleep 2
     done
     slurm_submit_exec scontrol release "$job"
-    # The release waits out Slurm's requeue delay (2 min by default). The checks need the restored
-    # workload, not attempt 0's, whose line the monitor logged first.
-    _wait_monitor_logged "$job" 480 "attempt started" attempt=1 start=restore
+    # The checks need the restored workload, not attempt 0's, whose line the monitor logged first.
+    _wait_requeued_started "$job" attempt=1 start=restore
     _wait_monitor_logged "$job" 120 "workload running" attempt=1
     _run_job_checks post-restore "$job" _check_scratch
 }
@@ -254,7 +253,7 @@ _check_scratch_job() {
     [ -n "$job" ]
     wait_for_slurm_job_state "$job" RUNNING 90
     slurm_exec scontrol requeue "$job"
-    _wait_monitor_logged "$job" 480 "attempt started" attempt=1 start=fresh
+    _wait_requeued_started "$job" attempt=1 start=fresh
     _wait_monitor_logged "$job" 60 "workload running" attempt=1
 
     local host pid
@@ -296,7 +295,7 @@ _check_scratch_job() {
         sleep 2
     done
     slurm_submit_exec scontrol release "$job"
-    _wait_monitor_logged "$job" 120 "attempt started" attempt=1 start=restore source=own
+    _wait_requeued_started "$job" attempt=1 start=restore source=own
     _wait_monitor_logged "$job" 120 "workload running" attempt=1
     _run_job_checks post-restore "$job" _check_scratch
 }

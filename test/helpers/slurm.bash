@@ -574,6 +574,23 @@ _wait_monitor_logged() {
     return 1
 }
 
+# Waits for a requeued job's next attempt: for the monitor to log "attempt started" with the given
+# fields. Slurm keeps a requeued job pending for its requeue delay, with the reason BeginTime;
+# that time is not counted, however long the cluster's delay is, so the 120 s are for the start
+# itself.
+_wait_requeued_started() {
+    local job_id="$1" left=120
+    shift
+    while [ "$left" -gt 0 ]; do
+        _monitor_logged "$job_id" "attempt started" "$@" && return 0
+        sleep 2
+        slurm_exec squeue -h -j "$job_id" -o %r 2>/dev/null | grep -q BeginTime || left=$((left - 2))
+    done
+    error_log "job $job_id: no monitor line 'attempt started $*' within 120s of Slurm's requeue delay"
+    _dump_job_failure_info "$job_id"
+    return 1
+}
+
 # Whether the job's output has a line matching <pattern>, on whichever node has the file.
 _job_output_has() {
     local out_file c
