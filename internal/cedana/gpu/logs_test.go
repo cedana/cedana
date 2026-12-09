@@ -43,7 +43,7 @@ func TestTailLogs(t *testing.T) {
 	done := make(chan int)
 	finished := make(chan struct{})
 	go func() {
-		tailLogs(dir, "abc", done, nil)
+		tailLogs(dir, "abc", done, false)
 		close(finished)
 	}()
 
@@ -157,7 +157,7 @@ func (b *syncBuffer) String() string {
 
 // Runs the tailer on dir while write is called, and returns the GPU log messages it logged.
 // write is given a way to get the messages logged so far.
-func tailMessages(t *testing.T, dir string, old *oldLogs, write func(logged func() []string)) []string {
+func tailMessages(t *testing.T, dir string, resume bool, write func(logged func() []string)) []string {
 	var out syncBuffer
 	defer func(l zerolog.Logger) { log.Logger = l }(log.Logger)
 	log.Logger = zerolog.New(&out).Level(zerolog.InfoLevel)
@@ -165,7 +165,7 @@ func tailMessages(t *testing.T, dir string, old *oldLogs, write func(logged func
 	done := make(chan int)
 	finished := make(chan struct{})
 	go func() {
-		tailLogs(dir, "abc", done, old)
+		tailLogs(dir, "abc", done, resume)
 		close(finished)
 	}()
 	time.Sleep(2 * LOG_TAIL_INTERVAL)
@@ -211,14 +211,14 @@ func TestTailLogsUnsafeFiles(t *testing.T) {
 	os.Symlink(root, filepath.Join(root, "link")) // A directory link in place of the log directory
 	os.WriteFile(filepath.Join(root, "cedana-so-3.log"), []byte("[2026-10-15 10:00:00.000001] [pid 1: tid 1] [a.cpp:f:1] [info] linked\n"), 0o644)
 
-	messages := tailMessages(t, dir, nil, func(func() []string) {
+	messages := tailMessages(t, dir, false, func(func() []string) {
 		os.WriteFile(filepath.Join(dir, "cedana-so-4.log"), []byte("[2026-10-15 10:00:00.000001] [pid 1: tid 1] [a.cpp:f:1] [info] safe\n"), 0o644)
 	})
 	if strings.Join(messages, ",") != "safe" {
 		t.Errorf("got messages %v, want only [safe]", messages)
 	}
 
-	if messages := tailMessages(t, filepath.Join(root, "link"), nil, func(func() []string) {}); len(messages) != 0 {
+	if messages := tailMessages(t, filepath.Join(root, "link"), false, func(func() []string) {}); len(messages) != 0 {
 		t.Errorf("followed a link to the log directory, got messages %v", messages)
 	}
 }
@@ -230,7 +230,7 @@ func TestTailLogsResume(t *testing.T) {
 	path := filepath.Join(dir, "cedana-gpu-controller-1.log")
 	os.WriteFile(path, []byte("[2026-10-15 10:00:00.000001] [pid 1: tid 1] [a.cpp:f:1] [info] old\n"), 0o644)
 
-	messages := tailMessages(t, dir, logFileSizes(dir), func(func() []string) {
+	messages := tailMessages(t, dir, true, func(func() []string) {
 		file, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 		file.WriteString("[2026-10-15 10:00:00.000002] [pid 1: tid 1] [a.cpp:f:2] [info] appended\n")
 		file.Close()
@@ -239,87 +239,6 @@ func TestTailLogsResume(t *testing.T) {
 	slices.Sort(messages) // Files are read in directory order
 	if strings.Join(messages, ",") != "appended,new file" {
 		t.Errorf("got messages %v, want [appended new file]", messages)
-	}
-}
-
-// What's written before the first look at the directory is new
-func TestTailLogsResumeBeforeFirstLook(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "cedana-so-1.log")
-	os.WriteFile(path, []byte("[2026-10-15 10:00:00.000001] [pid 1: tid 1] [a.cpp:f:1] [info] old\n"), 0o644)
-	old := logFileSizes(dir)
-	file, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	file.WriteString("[2026-10-15 10:00:00.000002] [pid 1: tid 1] [a.cpp:f:2] [info] appended\n")
-	file.Close()
-	os.WriteFile(filepath.Join(dir, "cedana-gpu-controller-2.log"), []byte("[2026-10-15 10:00:00.000003] [pid 2: tid 2] [a.cpp:f:3] [info] new\n"), 0o644)
-
-	messages := tailMessages(t, dir, old, func(func() []string) {})
-	slices.Sort(messages) // Files are read in directory order
-	if strings.Join(messages, ",") != "appended,new" {
-		t.Errorf("got messages %v, want [appended new]", messages)
-	}
-}
-
-// Files left out of a full old are read from their end, as they may be old, but files made
-// since are new
-func TestTailLogsResumePastLimit(t *testing.T) {
-	dir := t.TempDir()
-	written := time.Now().Add(-time.Hour) // By an earlier controller
-	for i := range MAX_LOG_FILES + 10 {
-		path := filepath.Join(dir, fmt.Sprintf("cedana-so-%d.log", i))
-		os.WriteFile(path, []byte("[2026-10-15 10:00:00.000001] [pid 1: tid 1] [a.cpp:f:1] [info] old\n"), 0o644)
-		os.Chtimes(path, written, written)
-	}
-	old := logFileSizes(dir)
-	var left []string
-	for i := range MAX_LOG_FILES + 10 {
-		if name := fmt.Sprintf("cedana-so-%d.log", i); old.sizes[name] == 0 {
-			left = append(left, name)
-		}
-	}
-	removed := 0
-	for name := range old.sizes { // Make room for the ones left out and a new one
-		if removed == len(left)+1 {
-			break
-		}
-		os.Remove(filepath.Join(dir, name))
-		removed++
-	}
-	newPath := filepath.Join(dir, "cedana-gpu-controller-1.log")
-	os.WriteFile(newPath, []byte("[2026-10-15 10:00:00.000003] [pid 2: tid 2] [a.cpp:f:3] [info] new\n"), 0o644)
-
-	messages := tailMessages(t, dir, old, func(logged func() []string) {
-		wait := func(message string) {
-			for deadline := time.Now().Add(10 * time.Second); !slices.Contains(logged(), message) && time.Now().Before(deadline); {
-				time.Sleep(LOG_TAIL_INTERVAL / 5)
-			}
-		}
-		wait("new")
-		file, _ := os.OpenFile(newPath, os.O_APPEND|os.O_WRONLY, 0)
-		file.WriteString("[2026-10-15 10:00:00.000004] [pid 2: tid 2] [a.cpp:f:4] [info] more\n")
-		file.Close()
-		wait("more") // So the pass that tailed all files first is over
-		for _, name := range left {
-			file, _ := os.OpenFile(filepath.Join(dir, name), os.O_APPEND|os.O_WRONLY, 0)
-			file.WriteString("[2026-10-15 10:00:00.000002] [pid 1: tid 1] [a.cpp:f:2] [info] appended\n")
-			file.Close()
-		}
-	})
-	slices.Sort(messages)
-	if len(left) != 10 || strings.Join(messages, ",") != strings.Repeat("appended,", len(left))+"more,new" {
-		t.Errorf("left out %d files, got messages %v, want one [appended] per file left out, [new] and [more]", len(left), messages)
-	}
-}
-
-// Special files are never tailed, so they must not take the place of a log file we resume
-func TestLogFileSizesRegularOnly(t *testing.T) {
-	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "cedana-so-1.log"), []byte("old\n"), 0o644)
-	os.Mkdir(filepath.Join(dir, "cedana-so-2.log"), 0o755)
-	syscall.Mkfifo(filepath.Join(dir, "cedana-so-3.log"), 0o644)
-
-	if sizes := logFileSizes(dir).sizes; len(sizes) != 1 || sizes["cedana-so-1.log"] != 4 {
-		t.Errorf("got sizes %v, want only cedana-so-1.log of 4 bytes", sizes)
 	}
 }
 
@@ -337,7 +256,7 @@ func TestLogLineSize(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "cedana-so-1.log")
 		os.WriteFile(path, []byte(long), 0o644) // Not ended yet
-		check(t, tailMessages(t, dir, nil, func(func() []string) {
+		check(t, tailMessages(t, dir, false, func(func() []string) {
 			file, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 			file.WriteString(long + "\n[2026-10-15 10:00:00.000001] [pid 1: tid 1] [a.cpp:f:1] [info] after\n")
 			file.Close()
@@ -376,7 +295,7 @@ func TestLogFileLimit(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, fmt.Sprintf("cedana-so-%d.log", i)), line(i), 0o644)
 	}
 
-	messages := tailMessages(t, dir, nil, func(logged func() []string) {
+	messages := tailMessages(t, dir, false, func(logged func() []string) {
 		var tailed []string
 		for deadline := time.Now().Add(10 * time.Second); len(tailed) < MAX_LOG_FILES && time.Now().Before(deadline); {
 			time.Sleep(LOG_TAIL_INTERVAL / 5) // A busy runner may still be on its first pass

@@ -118,16 +118,9 @@ func (s *lineSplitter) feed(chunk []byte, ends bool) {
 	}
 }
 
-// The log files that were there before us
-type oldLogs struct {
-	sizes map[string]int64
-	at    time.Time // When we looked
-}
-
 // Tails all log files in dir until done is closed, then drains them one last time.
-// With old, what files held before us is skipped: files in old are read from the size they had,
-// others not written since we looked (left out of a full old) from their end.
-func tailLogs(dir string, id string, done <-chan int, old *oldLogs) {
+// With resume, files already in dir are read from their end, as an earlier daemon logged them.
+func tailLogs(dir string, id string, done <-chan int, resume bool) {
 	logger := gpuLogger(id)
 	files := map[string]*logFile{}
 	var dirFile *os.File
@@ -175,13 +168,8 @@ func tailLogs(dir string, id string, done <-chan int, old *oldLogs) {
 						if err != nil {
 							continue
 						}
-						if old != nil {
-							if size, ok := old.sizes[name]; ok {
-								file.Seek(size, io.SeekStart)
-								delete(old.sizes, name) // Removed and made again, it's new
-							} else if info, err := file.Stat(); err == nil && info.ModTime().Before(old.at) {
-								file.Seek(0, io.SeekEnd)
-							}
+						if resume {
+							file.Seek(0, io.SeekEnd)
 						}
 						f = &logFile{
 							lineSplitter: lineSplitter{lineLogger: lineLogger{
@@ -207,36 +195,11 @@ func tailLogs(dir string, id string, done <-chan int, old *oldLogs) {
 					delete(files, name)
 				}
 			}
+			resume = false // Files that show up later are new
 		}
 
 		if finished {
 			return
-		}
-	}
-}
-
-func logFileSizes(dir string) *oldLogs {
-	var now unix.Timespec
-	unix.ClockGettime(unix.CLOCK_REALTIME_COARSE, &now) // The clock file times are taken from
-	old := &oldLogs{sizes: map[string]int64{}, at: time.Unix(now.Unix())}
-	sizes := old.sizes
-	dirFile, err := openLogDir(dir)
-	if err != nil {
-		return old
-	}
-	defer dirFile.Close()
-	for {
-		names, err := dirFile.Readdirnames(LOG_DIR_BATCH_SIZE)
-		for _, name := range names {
-			var stat unix.Stat_t
-			if len(sizes) < MAX_LOG_FILES && filepath.Ext(name) == ".log" &&
-				unix.Fstatat(int(dirFile.Fd()), name, &stat, unix.AT_SYMLINK_NOFOLLOW) == nil &&
-				stat.Mode&unix.S_IFMT == unix.S_IFREG {
-				sizes[name] = stat.Size
-			}
-		}
-		if err != nil || len(sizes) >= MAX_LOG_FILES {
-			return old
 		}
 	}
 }

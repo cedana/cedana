@@ -75,8 +75,6 @@ const (
 	MAX_SYNC_FAILURES = 2
 )
 
-var errControllerIDInUse = errors.New("GPU controller ID is in use")
-
 // CONTROLLER_DIAL_BACKOFF redials a controller's socket every 10-250 ms until it listens
 var CONTROLLER_DIAL_BACKOFF = backoff.Config{
 	BaseDelay:  10 * time.Millisecond,
@@ -130,19 +128,13 @@ type pool struct {
 }
 
 // Adds a controller to the pool, unless it's already there, and ships its log files if the
-// pool does. With resume, the logs so far aren't ours: the controller was there before us, or
-// a restore reuses the ID of one that was.
+// pool does. With resume, the controller was there before us, so its logs so far aren't ours.
 func (p *pool) add(c *controller, resume bool) (added bool) {
 	if _, loaded := p.LoadOrStore(c.ID, c); loaded {
 		return false
 	}
 	if p.tailLogs && config.Global.GPU.LogDir != "" && logging.Level != zerolog.Disabled {
-		dir := fmt.Sprintf(LOG_DIR_FORMATTER, config.Global.GPU.LogDir, c.ID)
-		var old *oldLogs
-		if resume {
-			old = logFileSizes(dir)
-		}
-		go tailLogs(dir, c.ID, c.Terminated, old)
+		go tailLogs(fmt.Sprintf(LOG_DIR_FORMATTER, config.Global.GPU.LogDir, c.ID), c.ID, c.Terminated, resume)
 	}
 	return true
 }
@@ -287,16 +279,8 @@ func (p *pool) Book() *controller {
 }
 
 // Spawns a GPU controller, and marks it as booked.
-func (p *pool) Spawn(ctx context.Context, binary string, env ...string) (*controller, error) {
-	return p.spawn(ctx, binary, uuid.NewString(), env...)
-}
-
-// Fails with errControllerIDInUse if the ID's shm segment exists: a live controller, or one that died.
-func (p *pool) spawn(ctx context.Context, binary string, id string, env ...string) (c *controller, err error) {
-	shmPath := fmt.Sprintf(CONTROLLER_SHM_FILE_FORMATTER, id)
-	if utils.PathExists(shmPath) { // Fail before making a log dir and booking file for an ID in use
-		return nil, errControllerIDInUse
-	}
+func (p *pool) Spawn(ctx context.Context, binary string, env ...string) (c *controller, err error) {
+	id := uuid.NewString()
 
 	log.Debug().Str("ID", id).Msg("spawning new GPU controller")
 
@@ -377,13 +361,13 @@ func (p *pool) spawn(ctx context.Context, binary string, id string, env ...strin
 	c.Address = fmt.Sprintf(CONTROLLER_ADDRESS_FORMATTER, config.Global.GPU.SockDir, id)
 	c.Booking = flock.New(fmt.Sprintf(CONTROLLER_BOOKING_LOCK_FILE_FORMATTER, id), flock.SetFlag(os.O_CREATE|os.O_RDWR))
 	locked, _ := c.Booking.TryLock() // Locked until whoever spawned us sets us free
-	if !locked || utils.PathExists(shmPath) {
-		c.Booking.Close()
-		return nil, errControllerIDInUse
+	if !locked {
+		os.Remove(fmt.Sprintf(CONTROLLER_BOOKING_LOCK_FILE_FORMATTER, id))
+		return nil, fmt.Errorf("failed to lock GPU controller booking")
 	}
 
 	if logDir != "" {
-		p.add(c, true)
+		p.add(c, false)
 	} else {
 		p.Store(id, c)
 	}
