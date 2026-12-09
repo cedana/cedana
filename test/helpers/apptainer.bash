@@ -69,6 +69,7 @@ apptainer_dump_and_restore() {
 
 # Submits <sbatch>, requests a checkpoint after <wait> seconds, and expects the checkpoint to
 # fail while the job keeps running. Prints the job ID; the caller cancels the job.
+# APPTAINER_PRE_DUMP_HOOK names a function that runs as "<fn> <job_id>" before the checkpoint.
 apptainer_expect_dump_refused() {
     local sbatch_file="$1" wait_s="${2:-10}"
     local job_id action_id state
@@ -76,6 +77,12 @@ apptainer_expect_dump_refused() {
     job_id=$(slurm_submit_script "$sbatch_file") || return 1
     wait_for_slurm_job_state "$job_id" RUNNING 60 "$SLURM_SCRIPT_WORKDIR" "$job_id" || return 1
     sleep "$wait_s"
+    if [ -n "${APPTAINER_PRE_DUMP_HOOK:-}" ]; then
+        "$APPTAINER_PRE_DUMP_HOOK" "$job_id" || {
+            cancel_slurm_job "$job_id"
+            return 1
+        }
+    fi
     if action_id=$(checkpoint_slurm_job "$job_id") && validate_action_id "$action_id"; then
         if poll_slurm_action_status "$action_id" checkpoint 90; then
             error_log "The checkpoint of job $job_id succeeded, but it must be refused"
