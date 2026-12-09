@@ -3,7 +3,8 @@
 Sets an attribute on a kernel of a library and unloads the library, then loads a second library,
 which under Cedana gets the freed handle from the GPU worker's driver. Increments a device counter
 until the gate file exists, printing READY after the first launch, then prints whether the handle
-was reused. With kernel, the attribute is set on a function got through cuKernelGetFunction.
+was reused. With kernel, the attribute is set on a function got through cuKernelGetFunction, and
+the kernel itself gets cuKernelSetAttribute and cuKernelSetCacheConfig.
 
 Usage: library-handle-reuse.py [kernel] <gate>
 """
@@ -48,6 +49,7 @@ STRIDE = b"""
 }
 """
 CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES = 8
+CU_FUNC_CACHE_PREFER_SHARED = 1
 
 cuda = ctypes.CDLL('libcuda.so.1')
 
@@ -78,6 +80,9 @@ if len(sys.argv) > 2:
     step_kernel = ctypes.c_void_p()
     check('cuLibraryGetKernel', ctypes.byref(step_kernel), first, b'step')
     check('cuKernelGetFunction', ctypes.byref(step), step_kernel)
+    check('cuKernelSetAttribute', CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, 16 * 1024,
+          step_kernel, device)
+    check('cuKernelSetCacheConfig', step_kernel, CU_FUNC_CACHE_PREFER_SHARED, device)
 else:
     check('cuLibraryGetModule', ctypes.byref(step_module), first)
     check('cuModuleGetFunction', ctypes.byref(step), step_module, b'step')
