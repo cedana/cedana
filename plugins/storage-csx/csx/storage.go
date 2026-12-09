@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"buf.build/gen/go/cedana/cedana/grpc/go/plugins/csx/csxgrpc"
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/csx"
 	"github.com/rs/zerolog/log"
 
@@ -205,32 +206,39 @@ func (s *Storage) ReadPath(ctx context.Context, path string) (string, func() err
 		if _, done := opened[base]; done {
 			continue
 		}
-		// The store reads an object from its cache or from behind it. A base read from behind
-		// the cache is not beside a checkpoint read from the cache; closing the read makes the
-		// store cache it, so ask again until it is read from there, for as long as baseWait.
-		// One that is beside the checkpoint before that (both behind the cache) is whole.
-		beside := filepath.Join(filepath.Dir(resp.GetPath()), base)
-		_, statErr := os.Stat(beside)
-		for deadline := time.Now().Add(baseWait); ; time.Sleep(baseRetry) {
-			baseResp, err := csxClient.GetPath(ctx, &csx.GetPathReq{
-				ID:   base,
-				Mode: csx.Mode_READ_ONLY,
-			})
-			if err != nil {
-				log.Err(err).Str("objectID", path).Str("base", base).Msg("could not get path of the checkpoint's base from CSX")
-				return "", nil, errors.Join(fmt.Errorf("checkpoint %s needs its base %s: %w", path, base, err), closeAll())
-			}
-			if baseResp.GetPath() == beside || statErr == nil || time.Now().After(deadline) || ctx.Err() != nil {
-				opened[base] = baseResp.GetActionID()
-				log.Debug().Str("objectID", path).Str("base", base).Str("path", baseResp.GetPath()).Msg("opened the checkpoint's base")
-				break
-			}
-			if err := closePath(base, baseResp.GetActionID()); err != nil {
-				log.Warn().Err(err).Str("base", base).Msg("could not close the read of a base")
-			}
+		action, err := openBeside(ctx, csxClient, base, filepath.Dir(resp.GetPath()), closePath)
+		if err != nil {
+			log.Err(err).Str("objectID", path).Str("base", base).Msg("could not get path of the checkpoint's base from CSX")
+			return "", nil, errors.Join(fmt.Errorf("checkpoint %s needs its base %s: %w", path, base, err), closeAll())
 		}
+		opened[base] = action
 	}
 	return resp.GetPath(), closeAll, nil
+}
+
+// openBeside opens the object base for reading so that it is found in dir, beside the
+// checkpoint that needs it, and returns the action to close.
+//
+// The store reads an object from its cache or from behind it. A base read from behind the
+// cache is not beside a checkpoint read from the cache; closing the read makes the store cache
+// it, so this asks again until it is read from there, for as long as baseWait. One that is in
+// dir before that (both behind the cache) is whole.
+func openBeside(ctx context.Context, client csxgrpc.CSXClient, base, dir string, closePath func(objectID, actionID string) error) (string, error) {
+	beside := filepath.Join(dir, base)
+	_, statErr := os.Stat(beside)
+	for deadline := time.Now().Add(baseWait); ; time.Sleep(baseRetry) {
+		resp, err := client.GetPath(ctx, &csx.GetPathReq{ID: base, Mode: csx.Mode_READ_ONLY})
+		if err != nil {
+			return "", err
+		}
+		if resp.GetPath() == beside || statErr == nil || time.Now().After(deadline) || ctx.Err() != nil {
+			log.Debug().Str("base", base).Str("path", resp.GetPath()).Msg("opened a checkpoint's base")
+			return resp.GetActionID(), nil
+		}
+		if err := closePath(base, resp.GetActionID()); err != nil {
+			log.Warn().Err(err).Str("base", base).Msg("could not close the read of a base")
+		}
+	}
 }
 
 func NewStorage(ctx context.Context) (cedana_io.Storage, error) {
