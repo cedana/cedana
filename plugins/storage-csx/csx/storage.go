@@ -137,6 +137,12 @@ func (s *Storage) CreatePath(ctx context.Context, dir, name string) (path string
 // per line, and reads chunks from them (cedana-gpu, dedup.h). All are objects of the same store.
 const gpuDedupBaseFile = "gpu-dedup-base"
 
+// How long a restore waits for a base to appear beside its checkpoint, and how often it looks.
+const (
+	baseWait  = 2 * time.Minute
+	baseRetry = 500 * time.Millisecond
+)
+
 // basesOf returns the objects that the checkpoint at dir was taken against.
 func basesOf(dir string) []string {
 	data, err := os.ReadFile(filepath.Join(dir, gpuDedupBaseFile))
@@ -199,16 +205,30 @@ func (s *Storage) ReadPath(ctx context.Context, path string) (string, func() err
 		if _, done := opened[base]; done {
 			continue
 		}
-		baseResp, err := csxClient.GetPath(ctx, &csx.GetPathReq{
-			ID:   base,
-			Mode: csx.Mode_READ_ONLY,
-		})
-		if err != nil {
-			log.Err(err).Str("objectID", path).Str("base", base).Msg("could not get path of the checkpoint's base from CSX")
-			return "", nil, errors.Join(fmt.Errorf("checkpoint %s needs its base %s: %w", path, base, err), closeAll())
+		// The store reads an object from its cache or from behind it. A base read from behind
+		// the cache is not beside a checkpoint read from the cache; closing the read makes the
+		// store cache it, so ask again until it is read from there, for as long as baseWait.
+		// One that is beside the checkpoint before that (both behind the cache) is whole.
+		beside := filepath.Join(filepath.Dir(resp.GetPath()), base)
+		_, statErr := os.Stat(beside)
+		for deadline := time.Now().Add(baseWait); ; time.Sleep(baseRetry) {
+			baseResp, err := csxClient.GetPath(ctx, &csx.GetPathReq{
+				ID:   base,
+				Mode: csx.Mode_READ_ONLY,
+			})
+			if err != nil {
+				log.Err(err).Str("objectID", path).Str("base", base).Msg("could not get path of the checkpoint's base from CSX")
+				return "", nil, errors.Join(fmt.Errorf("checkpoint %s needs its base %s: %w", path, base, err), closeAll())
+			}
+			if baseResp.GetPath() == beside || statErr == nil || time.Now().After(deadline) || ctx.Err() != nil {
+				opened[base] = baseResp.GetActionID()
+				log.Debug().Str("objectID", path).Str("base", base).Str("path", baseResp.GetPath()).Msg("opened the checkpoint's base")
+				break
+			}
+			if err := closePath(base, baseResp.GetActionID()); err != nil {
+				log.Warn().Err(err).Str("base", base).Msg("could not close the read of a base")
+			}
 		}
-		opened[base] = baseResp.GetActionID()
-		log.Debug().Str("objectID", path).Str("base", base).Str("path", baseResp.GetPath()).Msg("opened the checkpoint's base")
 	}
 	return resp.GetPath(), closeAll, nil
 }
