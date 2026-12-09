@@ -114,6 +114,64 @@ func readProcComm(pid uint32) string {
 	return strings.TrimSpace(string(b))
 }
 
+// readProcUIDs returns the 4 values of the Uid: line of /proc/<pid>/status: real,
+// effective, saved, and filesystem.
+func readProcUIDs(pid uint32) ([]uint32, error) {
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10), "status"))
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 || f[0] != "Uid:" {
+			continue
+		}
+		var out []uint32
+		for _, v := range f[1:] {
+			u, err := strconv.ParseUint(v, 10, 32)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, uint32(u))
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("Uid line missing in /proc/%d/status", pid)
+}
+
+// taskWrapperComm is the kernel comm of /usr/libexec/cedana/cedana-slurm-task (15 bytes).
+const taskWrapperComm = "cedana-slurm-ta"
+
+// shellSignalAllowed reports whether the dump engine can stop or kill shellPID: the job
+// UID owns the process, and the process is below the task wrapper. A root engine thus
+// sends no signal to slurmstepd or to a process of another user.
+func shellSignalAllowed(shellPID, jobUID uint32) bool {
+	if shellPID <= 1 {
+		return false
+	}
+	uids, err := readProcUIDs(shellPID) // real, effective, saved, filesystem
+	if err != nil || len(uids) != 4 {
+		return false
+	}
+	for _, u := range uids {
+		if u != jobUID {
+			return false
+		}
+	}
+	cur := shellPID
+	for hop := 0; hop < 8; hop++ {
+		ppid, ok := readProcPPID(cur)
+		if !ok || ppid <= 1 {
+			return false
+		}
+		if readProcComm(ppid) == taskWrapperComm {
+			return true
+		}
+		cur = ppid
+	}
+	return false
+}
+
 func readProcRealUID(pid uint32) (uint32, error) {
 	b, err := os.ReadFile(filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10), "status"))
 	if err != nil {
@@ -188,6 +246,10 @@ func LookupLaunchForPayload(payloadPID, jobID uint32) (*LaunchRecord, uint32, ui
 			break
 		}
 		comm := readProcComm(ppid)
+		if comm != "starter" && comm != "starter-suid" {
+			cur = ppid // a record for another process has no effect
+			continue
+		}
 		rec, found, err := loadLaunchRecordFile(jobID, ppid, ownerUID)
 		if err != nil {
 			return nil, ppid, 0, err
@@ -196,12 +258,9 @@ func LookupLaunchForPayload(payloadPID, jobID uint32) (*LaunchRecord, uint32, ui
 			shellPID, _ := readProcPPID(ppid)
 			return rec, ppid, shellPID, nil
 		}
-		if comm == "starter" || comm == "starter-suid" {
-			return nil, ppid, 0, status.Errorf(codes.FailedPrecondition,
-				"apptainer container (starter pid %d) has no Cedana launch record; ensure libcedana-apptainer.so is installed and use apptainer exec/run/launch rather than instance start",
-				ppid)
-		}
-		cur = ppid
+		return nil, ppid, 0, status.Errorf(codes.FailedPrecondition,
+			"apptainer container (starter pid %d) has no Cedana launch record; ensure libcedana-apptainer.so is installed and use apptainer exec/run/launch rather than instance start",
+			ppid)
 	}
 
 	// Restored Apptainer containers run as siblings of the holder starter process under

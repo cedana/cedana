@@ -42,7 +42,9 @@ func TestPrepareApptainerForDumpStopAndResumeCoordination(t *testing.T) {
 	nsenterPath = fakeNsenter
 
 	uid := uint32(os.Getuid())
-	shellDir := setupFakeProc(t, procRoot, 500, 1, "bash", uid)
+	// The outer shell is below the task wrapper, so the adapter may stop and kill it.
+	setupFakeProc(t, procRoot, 499, 1, "cedana-slurm-ta", uid)
+	shellDir := setupFakeProc(t, procRoot, 500, 499, "bash", uid)
 	starterDir := setupFakeProc(t, procRoot, 501, 500, "starter-suid", uid)
 	payloadDir := setupFakeProc(t, procRoot, 502, 501, "python3", uid)
 	baseNs := map[string]string{

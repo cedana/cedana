@@ -144,6 +144,11 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 		stopDump := !req.GetCriu().GetLeaveRunning()
 		dumpFs := opts.DumpFs
 		shellPIDInt, hasShellPID := pidToInt(shellPID)
+		if hasShellPID && shellPID != 0 && !shellSignalAllowed(shellPID, ownerUID) {
+			log.Warn().Uint32("shell_pid", shellPID).Uint32("job_uid", ownerUID).
+				Msg("outer batch shell is not a process of the job below cedana-slurm-task; it gets no signal")
+			hasShellPID = false
+		}
 		stoppedShell := false
 
 		opts.CRIUCallback.Include(&criu_client.NotifyCallback{

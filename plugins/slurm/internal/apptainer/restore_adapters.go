@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -19,6 +20,7 @@ import (
 	"github.com/cedana/cedana/plugins/slurm/pkg/keys"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -39,6 +41,39 @@ type HolderHandle struct {
 	StageDir   string
 	RecordPath string
 	done       chan struct{}
+}
+
+// startWithoutCapabilities starts cmd from an OS thread whose inheritable and ambient
+// capability sets are empty. Capability sets are per thread, and the child takes those of
+// the thread that calls fork. The holder and each program that it executes thus get no
+// capability, also when the program has inheritable file capabilities. The thread is not
+// used again: the goroutine ends while it is locked, and the Go runtime then ends the
+// thread. cmd must not set Pdeathsig, because the end of the thread would send it.
+func startWithoutCapabilities(cmd *exec.Cmd) error {
+	if cmd.SysProcAttr != nil && cmd.SysProcAttr.Pdeathsig != 0 {
+		return fmt.Errorf("startWithoutCapabilities: cmd must not set Pdeathsig")
+	}
+	errc := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread() // no unlock
+		if err := unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0); err != nil {
+			errc <- fmt.Errorf("clear ambient capabilities: %w", err)
+			return
+		}
+		hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+		var data [2]unix.CapUserData
+		if err := unix.Capget(&hdr, &data[0]); err != nil {
+			errc <- fmt.Errorf("capget: %w", err)
+			return
+		}
+		data[0].Inheritable, data[1].Inheritable = 0, 0
+		if err := unix.Capset(&hdr, &data[0]); err != nil {
+			errc <- fmt.Errorf("clear inheritable capabilities: %w", err)
+			return
+		}
+		errc <- cmd.Start()
+	}()
+	return <-errc
 }
 
 // Stop terminates holder-pause so Apptainer's starter cleanly unmounts the container
@@ -249,7 +284,7 @@ func LaunchHolder(ctx context.Context, spec *ContainerSpec, stageDir string, job
 	cmd.Stdout = devNull
 	cmd.Stderr = devNull
 
-	if err := cmd.Start(); err != nil {
+	if err := startWithoutCapabilities(cmd); err != nil {
 		return nil, status.Errorf(codes.Internal, "start Apptainer holder container: %v", err)
 	}
 

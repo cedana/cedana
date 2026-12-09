@@ -109,3 +109,42 @@ func TestLookupLaunchForPayloadAndSpecRoundTrip(t *testing.T) {
 		t.Fatalf("loaded spec=%+v err=%v", loaded, err)
 	}
 }
+
+// T29: a launch record for an ancestor whose comm is not starter or starter-suid has no
+// effect, and shellSignalAllowed is false for a process of another UID and for a process
+// that is not below cedana-slurm-task.
+func TestLaunchRecordNeedsStarterAndShellSignalRules(t *testing.T) {
+	origProc, origRec := procRoot, recordDir
+	defer func() { procRoot, recordDir = origProc, origRec }()
+	procRoot = t.TempDir()
+	recordDir = t.TempDir()
+	uid := uint32(os.Getuid())
+
+	// A record that names the PID of the job's own bash, which is not an Apptainer runtime.
+	setupFakeProc(t, procRoot, 300, 1, "slurmstepd", 0)
+	setupFakeProc(t, procRoot, 301, 300, "cedana-slurm-ta", uid)
+	setupFakeProc(t, procRoot, 302, 301, "bash", uid)
+	setupFakeProc(t, procRoot, 303, 302, "python3", uid)
+	raw, _ := json.Marshal(LaunchRecord{Version: 1, JobID: "900", StarterPID: 302, Subcommand: "exec", ImagePath: "/x.sif"})
+	if err := os.WriteFile(filepath.Join(recordDir, "cedana-apptainer-900-302.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec, starter, _, err := LookupLaunchForPayload(303, 900)
+	if err != nil || rec != nil || starter != 0 {
+		t.Fatalf("record for bash: rec=%+v starter=%d err=%v", rec, starter, err)
+	}
+
+	if !shellSignalAllowed(302, uid) {
+		t.Fatal("the job's shell below cedana-slurm-task must be signalled")
+	}
+	if shellSignalAllowed(300, uid) || shellSignalAllowed(300, 0) {
+		t.Fatal("slurmstepd must not be signalled")
+	}
+	if shellSignalAllowed(302, uid+1) {
+		t.Fatal("a process of another UID must not be signalled")
+	}
+	setupFakeProc(t, procRoot, 400, 1, "bash", uid) // not below the task wrapper
+	if shellSignalAllowed(400, uid) || shellSignalAllowed(0, uid) || shellSignalAllowed(1, uid) {
+		t.Fatal("a process outside the job must not be signalled")
+	}
+}
