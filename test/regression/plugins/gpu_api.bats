@@ -178,6 +178,16 @@ require_reset_fix() {
     restore_gated "$WORKLOADS"/cuda-children-across-checkpoint.sh
 }
 
+# bats test_tags=restore
+@test "[$GPU_INFO] restore GPU process whose first CUDA call is after the restore" {
+    restore_gated python3 "$WORKLOADS"/first-cuda-call-after-restore.py
+}
+
+# bats test_tags=restore,child
+@test "[$GPU_INFO] restore GPU process whose forked child makes the first CUDA call after the restore" {
+    restore_gated python3 "$WORKLOADS"/first-cuda-call-after-restore.py fork
+}
+
 # bats test_tags=run,threads
 @test "[$GPU_INFO] run GPU process whose threads race their first CUDA call" {
     SAMPLE_JID=$(unix_nano) # for teardown
