@@ -383,7 +383,8 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 
 		req.Details.Slurm.PID = holder.PID
 
-		nsList := spec.Namespaces.MaskList()
+		// The restore engine has the UID of the job in each mode.
+		nsList := spec.Namespaces.MaskListFor(uint32(os.Getuid()), uint32(os.Getuid()))
 		stageBase := fmt.Sprintf("/dev/shm/.cedana-%s", uuid.NewString()[:12])
 		opts.CRIU.SetNamespaceWrapper(nsenterPath, holderPIDInt, req.GetCriu().GetImagesDir(), stageBase, nsList)
 

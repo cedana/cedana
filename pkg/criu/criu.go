@@ -174,15 +174,6 @@ type nsWrapConfig struct {
 	targetPIDOverride int32
 }
 
-func (w *nsWrapConfig) hasPIDNs() bool {
-	for _, ns := range w.namespaces {
-		if ns == "pid" {
-			return true
-		}
-	}
-	return false
-}
-
 func (w *nsWrapConfig) nsCSV() string {
 	if len(w.namespaces) == 0 {
 		return "mnt"
@@ -699,9 +690,6 @@ func (c *Criu) doSwrkWithResp(
 			wireOpts.ImagesDirFd = proto.Int32(-1)
 			if c.nsWrap.targetPIDOverride > 0 && (reqType == criu.CriuReqType_DUMP || reqType == criu.CriuReqType_PRE_DUMP) {
 				wireOpts.Pid = proto.Int32(c.nsWrap.targetPIDOverride)
-			}
-			if reqType == criu.CriuReqType_RESTORE && c.nsWrap.hasPIDNs() {
-				wireOpts.RstSibling = proto.Bool(false)
 			}
 			wireOpts.External = dedupe(wireOpts.External)
 			if err := externalsToConfigFD(wireOpts, c.wrap.conf, c.wrap.confFD); err != nil {

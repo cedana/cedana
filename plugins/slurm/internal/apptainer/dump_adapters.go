@@ -122,7 +122,11 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 
 		stageBase := fmt.Sprintf("/dev/shm/.cedana-%s", uuid.NewString()[:12])
 		hostCkptDir := req.GetCriu().GetImagesDir()
-		nsList := nsSpec.MaskList()
+		ownerUID, err := readProcRealUID(pid)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "read the UID of the Apptainer payload %d: %v", pid, err)
+		}
+		nsList := nsSpec.MaskListFor(uint32(os.Getuid()), ownerUID)
 
 		opts.CRIU.SetNamespaceWrapper(nsenterPath, targetPID, hostCkptDir, stageBase, nsList)
 		if nsSpec != nil && nsSpec.PID && nsSpec.ContainerRootPID > 0 {

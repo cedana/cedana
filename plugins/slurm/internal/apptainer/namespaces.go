@@ -27,13 +27,17 @@ type NamespaceSpec struct {
 	UserNS           bool   `json:"user_ns,omitempty"`
 }
 
-// MaskList returns the namespace list in kernel-safe entry order (user first, mnt last).
-func (n *NamespaceSpec) MaskList() []string {
+// MaskListFor returns the namespace list for cedana-nsenter in kernel-safe entry order
+// (user first, mnt last). "user" is in the list only when the caller maps to UID 0 in the
+// user namespace of the payload: a root-mapped --fakeroot container and a caller that has
+// the UID of the job. In each other case cedana-nsenter stays in the initial user
+// namespace and keeps its capabilities there.
+func (n *NamespaceSpec) MaskListFor(callerUID, jobUID uint32) []string {
 	if n == nil {
 		return []string{"mnt"}
 	}
 	var out []string
-	if n.Fakeroot || n.UserNS {
+	if n.Fakeroot && callerUID != 0 && callerUID == jobUID {
 		out = append(out, "user")
 	}
 	if n.NetLoopback {
@@ -52,9 +56,9 @@ func (n *NamespaceSpec) MaskList() []string {
 	return out
 }
 
-// MaskCSV formats MaskList as a comma-separated string for cedana-nsenter.
-func (n *NamespaceSpec) MaskCSV() string {
-	return strings.Join(n.MaskList(), ",")
+// MaskCSV formats MaskListFor as a comma-separated string for cedana-nsenter.
+func (n *NamespaceSpec) MaskCSV(callerUID, jobUID uint32) string {
+	return strings.Join(n.MaskListFor(callerUID, jobUID), ",")
 }
 
 func readNsLink(pid uint32, nsType string) string {

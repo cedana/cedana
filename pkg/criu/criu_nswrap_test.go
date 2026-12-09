@@ -122,14 +122,17 @@ func fakeNsenter(mode string) int {
 	return st.ExitCode()
 }
 
-func fakeWrapped(t *testing.T, mode string) (*Criu, string, string) {
+func fakeWrapped(t *testing.T, mode string, namespaces ...string) (*Criu, string, string) {
 	t.Helper()
 	t.Setenv("CEDANA_TEST_FAKE_NSENTER", mode)
 	record := filepath.Join(t.TempDir(), "record.json")
 	t.Setenv("CEDANA_TEST_RECORD", record)
 	ckpt := t.TempDir()
 	c := MakeCriu()
-	c.SetNamespaceWrapper(os.Args[0], 1234, ckpt, "/dev/shm/.cedana-abc", []string{"mnt"})
+	if len(namespaces) == 0 {
+		namespaces = []string{"mnt"}
+	}
+	c.SetNamespaceWrapper(os.Args[0], 1234, ckpt, "/dev/shm/.cedana-abc", namespaces)
 	return c, ckpt, record
 }
 
@@ -161,9 +164,6 @@ func TestNsWrapCommandAndReqTypes(t *testing.T) {
 
 	c.SetNamespaceWrapper("/usr/libexec/cedana/cedana-nsenter", 1234, "/host/ckpt", "/dev/shm/.cedana-abc", []string{"user", "net", "ipc", "uts", "pid", "mnt"})
 	c.SetTargetPIDOverride(30)
-	if !c.nsWrap.hasPIDNs() {
-		t.Fatal("expected hasPIDNs() == true")
-	}
 	if c.nsWrap.targetPIDOverride != 30 {
 		t.Fatalf("targetPIDOverride=%d want 30", c.nsWrap.targetPIDOverride)
 	}
@@ -293,4 +293,23 @@ func TestExternalsToConfigFD(t *testing.T) {
 	if err := externalsToConfigFD(empty, conf, 9); err != nil || empty.GetConfigFile() != "/keep/me" {
 		t.Fatalf("no externals: cfg=%q err=%v", empty.GetConfigFile(), err)
 	}
+}
+
+// T11: a wrapped restore with a PID namespace keeps RstSibling true, so CRIU restores the
+// root task as a child of cedana-nsenter, which reports its host PID.
+func TestWrappedPIDNamespaceRestoreKeepsRstSibling(t *testing.T) {
+	c, ckpt, record := fakeWrapped(t, "restore", "pid", "mnt")
+	opts := &criu.CriuOpts{ImagesDir: proto.String(ckpt), RstSibling: proto.Bool(true)}
+	if _, err := c.Restore(context.Background(), opts, nil, nil, nil, nil); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	r := readRecord(t, record)
+	if !r.RstSibling || !slices.Contains(r.Args, "pid,mnt") {
+		t.Fatalf("RstSibling %v args %v", r.RstSibling, r.Args)
+	}
+	p := c.TakeWrappedPayload()
+	if p == nil || p.HostPID <= 1 {
+		t.Fatalf("payload %+v", p)
+	}
+	_, _ = p.Proc.Wait()
 }

@@ -45,8 +45,8 @@ func TestInspectNamespacesAllModesAndCNIRefusal(t *testing.T) {
 	if err != nil || ns != nil {
 		t.Fatalf("plain container: ns=%+v err=%v", ns, err)
 	}
-	if ns.MaskCSV() != "mnt" {
-		t.Fatalf("nil MaskCSV=%q want mnt", ns.MaskCSV())
+	if got := ns.MaskCSV(uid, uid); got != "mnt" {
+		t.Fatalf("nil MaskCSV=%q want mnt", got)
 	}
 
 	// 2. Full phase-2 isolation: --pid, --ipc, --uts, --net --network=none (lo only), --fakeroot.
@@ -78,7 +78,7 @@ func TestInspectNamespacesAllModesAndCNIRefusal(t *testing.T) {
 	if ns == nil || !ns.PID || ns.ContainerRootPID != 30 || !ns.IPC || !ns.UTS || ns.Hostname != "sim-node-1" || !ns.NetLoopback || !ns.Fakeroot {
 		t.Fatalf("unexpected NamespaceSpec: %+v", ns)
 	}
-	if got := ns.MaskCSV(); got != "user,net,ipc,uts,pid,mnt" {
+	if got := ns.MaskCSV(uid, uid); got != "user,net,ipc,uts,pid,mnt" {
 		t.Fatalf("MaskCSV=%q want user,net,ipc,uts,pid,mnt", got)
 	}
 
@@ -90,5 +90,31 @@ func TestInspectNamespacesAllModesAndCNIRefusal(t *testing.T) {
 	_, err = InspectNamespaces(401, 400, &LaunchRecord{})
 	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "eth0") {
 		t.Fatalf("expected CNI eth0 refusal, got %v", err)
+	}
+}
+
+// T13: MaskListFor gives "user" only for a root-mapped --fakeroot container and a caller
+// that has the UID of the job. A root caller and a 1-to-1 user namespace stay outside.
+func TestMaskListForUserNamespace(t *testing.T) {
+	const job = 1001
+	fakeroot := &NamespaceSpec{Fakeroot: true, PID: true}
+	oneToOne := &NamespaceSpec{UserNS: true, PID: true}
+	for _, tc := range []struct {
+		name        string
+		ns          *NamespaceSpec
+		caller, uid uint32
+		want        string
+	}{
+		{"fakeroot, job user", fakeroot, job, job, "user,pid,mnt"},
+		{"fakeroot, root engine", fakeroot, 0, job, "pid,mnt"},
+		{"fakeroot, another user", fakeroot, 1002, job, "pid,mnt"},
+		{"fakeroot, root job", fakeroot, 0, 0, "pid,mnt"},
+		{"1-to-1, job user", oneToOne, job, job, "pid,mnt"},
+		{"1-to-1, root engine", oneToOne, 0, job, "pid,mnt"},
+		{"no spec", nil, job, job, "mnt"},
+	} {
+		if got := tc.ns.MaskCSV(tc.caller, tc.uid); got != tc.want {
+			t.Errorf("%s: MaskCSV=%q want %q", tc.name, got, tc.want)
+		}
 	}
 }
