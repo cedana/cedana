@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -132,6 +133,24 @@ func (s *Storage) CreatePath(ctx context.Context, dir, name string) (path string
 	return resp.GetPath(), cleanup, nil
 }
 
+// A base-relative GPU checkpoint names, in this file, the checkpoint it was taken against and
+// reads chunks from it (cedana-gpu, dedup.h). Both are objects of the same store.
+const gpuDedupBaseFile = "gpu-dedup-base"
+
+// baseOf returns the object that the checkpoint at dir was taken against, or "" if none.
+func baseOf(dir string) string {
+	data, err := os.ReadFile(filepath.Join(dir, gpuDedupBaseFile))
+	if err != nil {
+		return ""
+	}
+	name, _, _ := strings.Cut(string(data), "\n")
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
+		return ""
+	}
+	return name
+}
+
 func (s *Storage) ReadPath(ctx context.Context, path string) (string, func() error, error) {
 	if !strings.HasPrefix(path, PATH_PREFIX) {
 		return "", nil, fmt.Errorf("Invalid Prefix for CSX")
@@ -152,14 +171,41 @@ func (s *Storage) ReadPath(ctx context.Context, path string) (string, func() err
 		log.Err(err).Str("objectID", path).Msg("could not get path from CSX")
 		return "", nil, err
 	}
-	cleanup := func() error {
+	closePath := func(objectID, actionID string) error {
 		bgContext, cancelCtx := context.WithTimeout(context.Background(), time.Minute)
 		defer cancelCtx()
-		_, closePathErr := csxClient.ClosePath(bgContext, &csx.ClosePathReq{
-			ActionID: resp.GetActionID(),
-			ID:       path,
+		_, err := csxClient.ClosePath(bgContext, &csx.ClosePathReq{
+			ActionID: actionID,
+			ID:       objectID,
 		})
-		return errors.Join(closePathErr, conn.Close())
+		return err
+	}
+
+	// A checkpoint taken against another is restored from both: open the base as well, which
+	// brings it to this node and keeps it here for as long as the checkpoint is being read.
+	// Where it lands is the store's business; the reader looks for it next to the checkpoint.
+	base := baseOf(resp.GetPath())
+	var baseAction string
+	if base != "" && base != path {
+		baseResp, err := csxClient.GetPath(ctx, &csx.GetPathReq{
+			ID:   base,
+			Mode: csx.Mode_READ_ONLY,
+		})
+		if err != nil {
+			log.Err(err).Str("objectID", path).Str("base", base).Msg("could not get path of the checkpoint's base from CSX")
+			err = fmt.Errorf("checkpoint %s needs its base %s: %w", path, base, err)
+			return "", nil, errors.Join(err, closePath(path, resp.GetActionID()), conn.Close())
+		}
+		baseAction = baseResp.GetActionID()
+		log.Debug().Str("objectID", path).Str("base", base).Str("path", baseResp.GetPath()).Msg("opened the checkpoint's base")
+	}
+
+	cleanup := func() error {
+		var baseErr error
+		if baseAction != "" {
+			baseErr = closePath(base, baseAction)
+		}
+		return errors.Join(closePath(path, resp.GetActionID()), baseErr, conn.Close())
 	}
 	return resp.GetPath(), cleanup, nil
 }
