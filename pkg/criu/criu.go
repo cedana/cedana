@@ -1,6 +1,7 @@
 package criu
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -9,7 +10,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -20,6 +20,7 @@ import (
 	"buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/rs/zerolog/log"
+	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -43,6 +44,125 @@ type Criu struct {
 	// Optional namespace wrapper (e.g. cedana-nsenter) used to run criu swrk inside an
 	// Apptainer container's mount (and optional pid/net/ipc/uts/user) namespaces.
 	nsWrap *nsWrapConfig
+	// The descriptors of the current wrapped request, and the payload of the last wrapped
+	// restore until the caller takes it
+	wrap           *wrapFiles
+	wrappedPayload *WrappedPayload
+}
+
+// wrapFiles holds the descriptors that a wrapped request gives to cedana-nsenter after
+// the RPC socket. The numbers are those in cedana-nsenter and in CRIU.
+type wrapFiles struct {
+	ckptDir                  *os.File // O_PATH of hostCkptDir. cedana-nsenter replaces it with the staged tree
+	conf                     *os.File // memfd for the CRIU configuration, sealed before the request
+	reportR                  *os.File // read end of the host PID pipe, RESTORE only
+	reportW                  *os.File
+	ckptFD, confFD, reportFD int
+}
+
+func (c *Criu) openWrapFiles(reqType criu.CriuReqType, swrkFD int) (*wrapFiles, error) {
+	w := &wrapFiles{ckptFD: swrkFD + 1, confFD: swrkFD + 2, reportFD: -1}
+	dirFD, err := unix.Open(c.nsWrap.hostCkptDir, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open checkpoint directory %s: %w", c.nsWrap.hostCkptDir, err)
+	}
+	w.ckptDir = os.NewFile(uintptr(dirFD), "cedana-ckpt-dir")
+	confFD, err := unix.MemfdCreate("cedana-criu-conf", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
+	if err != nil {
+		w.close()
+		return nil, fmt.Errorf("memfd_create: %w", err)
+	}
+	w.conf = os.NewFile(uintptr(confFD), "cedana-criu-conf")
+	if reqType == criu.CriuReqType_RESTORE {
+		if w.reportR, w.reportW, err = os.Pipe(); err != nil {
+			w.close()
+			return nil, err
+		}
+		w.reportFD = swrkFD + 3
+	}
+	return w, nil
+}
+
+// extra gives the files in the order of their numbers, after the RPC socket.
+func (w *wrapFiles) extra() []*os.File {
+	out := []*os.File{w.ckptDir, w.conf}
+	if w.reportW != nil {
+		out = append(out, w.reportW)
+	}
+	return out
+}
+
+func (w *wrapFiles) env() []string {
+	out := []string{
+		fmt.Sprintf("CEDANA_NSENTER_CKPT_FD=%d", w.ckptFD),
+		fmt.Sprintf("CEDANA_NSENTER_CONF_FD=%d", w.confFD),
+	}
+	if w.reportFD >= 0 {
+		out = append(out, fmt.Sprintf("CEDANA_NSENTER_REPORT_FD=%d", w.reportFD))
+	}
+	return out
+}
+
+// closeChildCopies closes the files that only the child needs, once it has its copies.
+func (w *wrapFiles) closeChildCopies() {
+	if w == nil {
+		return
+	}
+	for _, f := range []**os.File{&w.ckptDir, &w.reportW} {
+		if *f != nil {
+			(*f).Close()
+			*f = nil
+		}
+	}
+}
+
+func (w *wrapFiles) close() {
+	if w == nil {
+		return
+	}
+	w.closeChildCopies()
+	for _, f := range []**os.File{&w.conf, &w.reportR} {
+		if *f != nil {
+			(*f).Close()
+			*f = nil
+		}
+	}
+}
+
+// WrappedPayload is the restored root task of a wrapped restore. Proc is cedana-nsenter,
+// which is the parent of that task and exits with its status.
+type WrappedPayload struct {
+	HostPID int
+	Proc    *os.Process
+}
+
+// TakeWrappedPayload gives the payload of the last wrapped restore 1 time, or nil.
+func (c *Criu) TakeWrappedPayload() *WrappedPayload {
+	p := c.wrappedPayload
+	c.wrappedPayload = nil
+	return p
+}
+
+// WRAPPED_REPORT_TIMEOUT is how long a restore waits for the host PID after the RPC response.
+var WRAPPED_REPORT_TIMEOUT = 10 * time.Second
+
+// readWrappedPayload runs after a successful wrapped RESTORE response. criu swrk exits after
+// it answers, and cedana-nsenter then writes the host PID of the task that CRIU restored as
+// its child.
+func (c *Criu) readWrappedPayload() error {
+	if err := c.wrap.reportR.SetReadDeadline(time.Now().Add(WRAPPED_REPORT_TIMEOUT)); err != nil {
+		return err
+	}
+	line, err := bufio.NewReader(c.wrap.reportR).ReadString('\n')
+	pid, perr := strconv.Atoi(strings.TrimSpace(line))
+	if err != nil || perr != nil || pid <= 1 {
+		c.failed = true
+		_ = c.swrkCmd.Process.Kill()
+		return fmt.Errorf("cedana-nsenter gave no host PID of the restored task in %s: %w",
+			WRAPPED_REPORT_TIMEOUT, errors.Join(err, perr))
+	}
+	c.wrappedPayload = &WrappedPayload{HostPID: pid, Proc: c.swrkCmd.Process}
+	return nil
 }
 
 type nsWrapConfig struct {
@@ -174,14 +294,23 @@ func (c *Criu) prepareForReq(ctx context.Context, reqType criu.CriuReqType, stdi
 	swrkFD := 3 + len(extraFiles)
 	bin := c.swrkPath
 	args := []string{"swrk", strconv.Itoa(swrkFD)}
+	c.wrap.close()
+	c.wrap = nil
 	if c.nsWrap != nil && isWrappedReqType(reqType) {
 		bin, args = c.nsWrap.swrkCommand(swrkFD)
+		if c.wrap, err = c.openWrapFiles(reqType, swrkFD); err != nil {
+			clnNet.Close()
+			return err
+		}
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.Env = criuEnv()
+	if c.wrap != nil {
+		cmd.Env = append(cmd.Env, c.wrap.env()...)
+	}
 
 	// Keep what swrk says for the error if it fails, when nobody else is listening. A pipe of
 	// our own, as a writer would have exec copying in a goroutine that outlives Process.Wait.
@@ -192,11 +321,16 @@ func (c *Criu) prepareForReq(ctx context.Context, reqType criu.CriuReqType, stdi
 		c.swrkStderr, stderrW, err = os.Pipe()
 		if err != nil {
 			clnNet.Close()
+			c.wrap.close()
+			c.wrap = nil
 			return err
 		}
 		cmd.Stderr = stderrW
 	}
 	cmd.ExtraFiles = append(extraFiles, srv)
+	if c.wrap != nil {
+		cmd.ExtraFiles = append(cmd.ExtraFiles, c.wrap.extra()...)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Pdeathsig: syscall.SIGKILL, // kill even if server dies suddenly
 	}
@@ -210,9 +344,12 @@ func (c *Criu) prepareForReq(ctx context.Context, reqType criu.CriuReqType, stdi
 	if stderrW != nil {
 		stderrW.Close() // the child has its copy
 	}
+	c.wrap.closeChildCopies()
 	if err != nil {
 		runtime.UnlockOSThread()
 		clnNet.Close()
+		c.wrap.close()
+		c.wrap = nil
 		if c.swrkStderr != nil {
 			c.swrkStderr.Close()
 			c.swrkStderr = nil
@@ -241,6 +378,15 @@ func (c *Criu) Cleanup() error {
 			errs = append(errs, err)
 		}
 		c.swrkSk = nil
+		if c.wrappedPayload != nil {
+			// cedana-nsenter runs until the payload ends, and the restore handler waits
+			// for it. Its stderr pipe stays open, and the reader goroutine ends at end of file.
+			c.wrap.close()
+			c.wrap = nil
+			c.swrkCmd, c.swrkStderr = nil, nil
+			runtime.UnlockOSThread()
+			return errors.Join(errs...)
+		}
 		// XXX: We don't use s.swrkCmd.Wait() because it can hang forever
 		// since the stdin, stdout, and stderr copy might not be over.
 		type waited struct {
@@ -295,6 +441,8 @@ func (c *Criu) Cleanup() error {
 		c.swrkCmd = nil
 		runtime.UnlockOSThread()
 	}
+	c.wrap.close()
+	c.wrap = nil
 	return errors.Join(errs...)
 }
 
@@ -304,31 +452,63 @@ func (c *Criu) Cleanup() error {
 // appends config-file externals to the RPC ones; keys its parser can't represent
 // (it strips at '#', splits on whitespace) stay inline. Returns the file to remove.
 func externalsToConfig(opts *criu.CriuOpts) (string, error) {
-	return externalsToConfigInDir(opts, "", "")
-}
-
-func externalsToConfigInDir(opts *criu.CriuOpts, hostDir, wireDir string) (string, error) {
 	if len(opts.External) == 0 {
 		return "", nil
 	}
-	f, err := os.CreateTemp(hostDir, "cedana-criu-external-*.conf")
+	f, err := os.CreateTemp("", "cedana-criu-external-*.conf")
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 
+	buf, err := externalsConfig(opts)
+	if err != nil {
+		return f.Name(), err
+	}
+	if _, err := f.Write(buf); err != nil {
+		return f.Name(), err
+	}
+	opts.ConfigFile = proto.String(f.Name())
+	return f.Name(), nil
+}
+
+// externalsToConfigFD writes the config-safe keys of opts.External into conf, seals it,
+// and points opts.ConfigFile at the descriptor number that CRIU inherits. No directory
+// entry exists for the configuration, so no process can replace it.
+func externalsToConfigFD(opts *criu.CriuOpts, conf *os.File, wireFD int) error {
+	if len(opts.External) == 0 {
+		return nil
+	}
+	buf, err := externalsConfig(opts)
+	if err != nil {
+		return err
+	}
+	if _, err := conf.Write(buf); err != nil {
+		return fmt.Errorf("write CRIU config memfd: %w", err)
+	}
+	seals := unix.F_SEAL_WRITE | unix.F_SEAL_GROW | unix.F_SEAL_SHRINK | unix.F_SEAL_SEAL
+	if _, err := unix.FcntlInt(conf.Fd(), unix.F_ADD_SEALS, seals); err != nil {
+		return fmt.Errorf("seal CRIU config memfd: %w", err)
+	}
+	opts.ConfigFile = proto.String(fmt.Sprintf("/proc/self/fd/%d", wireFD))
+	return nil
+}
+
+// externalsConfig returns the CRIU configuration: the one opts.ConfigFile names, if any,
+// then an "external" line for each config-safe key of opts.External. It leaves the keys
+// that are not config-safe in opts.External.
+func externalsConfig(opts *criu.CriuOpts) ([]byte, error) {
 	var buf bytes.Buffer
 	if prev := opts.GetConfigFile(); prev != "" {
 		b, err := os.ReadFile(prev)
 		if err != nil {
-			return f.Name(), fmt.Errorf("read CRIU config file %s: %w", prev, err)
+			return nil, fmt.Errorf("read CRIU config file %s: %w", prev, err)
 		}
 		buf.Write(b)
 		if len(b) > 0 && b[len(b)-1] != '\n' {
 			buf.WriteByte('\n')
 		}
 	}
-
 	inline := opts.External[:0]
 	for _, k := range opts.External {
 		if configSafe(k) {
@@ -337,17 +517,8 @@ func externalsToConfigInDir(opts *criu.CriuOpts, hostDir, wireDir string) (strin
 			inline = append(inline, k)
 		}
 	}
-	if _, err := f.Write(buf.Bytes()); err != nil {
-		return f.Name(), err
-	}
-
 	opts.External = inline
-	cfgWirePath := f.Name()
-	if wireDir != "" {
-		cfgWirePath = filepath.Join(wireDir, filepath.Base(f.Name()))
-	}
-	opts.ConfigFile = proto.String(cfgWirePath)
-	return f.Name(), nil
+	return buf.Bytes(), nil
 }
 
 func configSafe(key string) bool {
@@ -522,8 +693,9 @@ func (c *Criu) doSwrkWithResp(
 			// by notify callbacks (such as extra External entries) reach the wire request,
 			// while keeping caller's opts.ImagesDir pointing at hostCkptDir.
 			wireOpts = proto.CloneOf(opts)
-			stageCkpt := filepath.Join(c.nsWrap.stageBase, "ckpt")
-			wireOpts.ImagesDir = proto.String(stageCkpt)
+			// cedana-nsenter gives CRIU the staged checkpoint tree at this number, so no
+			// path below the job-owned stage base names the images directory.
+			wireOpts.ImagesDir = proto.String(fmt.Sprintf("/proc/self/fd/%d", c.wrap.ckptFD))
 			wireOpts.ImagesDirFd = proto.Int32(-1)
 			if c.nsWrap.targetPIDOverride > 0 && (reqType == criu.CriuReqType_DUMP || reqType == criu.CriuReqType_PRE_DUMP) {
 				wireOpts.Pid = proto.Int32(c.nsWrap.targetPIDOverride)
@@ -532,11 +704,7 @@ func (c *Criu) doSwrkWithResp(
 				wireOpts.RstSibling = proto.Bool(false)
 			}
 			wireOpts.External = dedupe(wireOpts.External)
-			cfgPath, err := externalsToConfigInDir(wireOpts, c.nsWrap.hostCkptDir, stageCkpt)
-			if cfgPath != "" {
-				defer os.Remove(cfgPath)
-			}
-			if err != nil {
+			if err := externalsToConfigFD(wireOpts, c.wrap.conf, c.wrap.confFD); err != nil {
 				return nil, err
 			}
 			req.Opts = wireOpts
@@ -581,6 +749,11 @@ func (c *Criu) doSwrkWithResp(
 
 		respType := resp.GetType()
 		if respType != criu.CriuReqType_NOTIFY {
+			if wrapped && respType == criu.CriuReqType_RESTORE {
+				if err := c.readWrappedPayload(); err != nil {
+					return resp, err
+				}
+			}
 			break
 		}
 		if nfy == nil {
