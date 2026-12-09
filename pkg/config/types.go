@@ -192,6 +192,10 @@ type (
 		// lets applications that set CEDANA_GPU_HOSTREG_THP restore their registered host memory on
 		// huge pages
 		ShmTmpfs bool `json:"shm_tmpfs" key:"shm_tmpfs" yaml:"shm_tmpfs" mapstructure:"shm_tmpfs"`
+		// KeepWarm has the daemon keep one process holding the CUDA driver initialized, which takes
+		// the driver's first-use cost (seconds on a multi-GPU node) off every restore. The driver's
+		// kernel modules cannot be unloaded while the daemon runs with this on.
+		KeepWarm bool `json:"keep_warm" key:"keep_warm" yaml:"keep_warm" mapstructure:"keep_warm"`
 	}
 
 	Plugins struct {

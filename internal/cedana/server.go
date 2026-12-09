@@ -96,6 +96,9 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create GPU manager: %w", err)
 	}
+	if config.Global.GPU.KeepWarm {
+		gpu.KeepWarm(ctx, wg, pluginManager)
+	}
 
 	jobManager, err := job.NewManagerLazy(ctx, wg, host, pluginManager, gpuManager, database)
 	if err != nil {
