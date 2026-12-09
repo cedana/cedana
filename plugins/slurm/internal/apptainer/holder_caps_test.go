@@ -33,6 +33,11 @@ func capLines(t *testing.T, path string) map[string]string {
 // process has inheritable and ambient capabilities, as the restore engine has in
 // UNPRIVILEGED=1 mode: run it under setpriv --inh-caps/--ambient-caps as a non-root user.
 func TestLaunchHolderWithoutCapabilities(t *testing.T) {
+	if os.Getuid() == 0 {
+		// A root process gets the full permitted set on exec. The restore engine has the UID
+		// of the job in each mode, so only a non-root engine is meaningful here.
+		t.Skip("run as a non-root user with inheritable and ambient capabilities")
+	}
 	origBundle, origRec := criuBundleDir, recordDir
 	defer func() { criuBundleDir, recordDir = origBundle, origRec }()
 	tmp := t.TempDir()

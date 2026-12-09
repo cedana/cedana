@@ -33,6 +33,14 @@ func TestInspectOverlayModesAndRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	fuseMountinfo := "1914 1730 0:115 / / rw,nosuid,nodev - fuse fuse rw,user_id=1001\n"
+	// The session tmpfs of starter holds the upper directory of --writable-tmpfs.
+	starterMountinfo := "20 1 0:30 / / rw - tmpfs tmpfs rw\n" +
+		"21 20 0:31 / /var/lib/apptainer/mnt/session rw - tmpfs tmpfs rw\n" +
+		"22 21 0:32 / /var/lib/apptainer/mnt/session/tmpfs rw - tmpfs tmpfs rw\n" +
+		"23 21 0:33 / /var/lib/apptainer/mnt/session/overlay-images/0 rw - ext4 /dev/sda1 rw\n"
+	if err := os.WriteFile(filepath.Join(starterDir, "mountinfo"), []byte(starterMountinfo), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(payloadDir, "mountinfo"), []byte(fuseMountinfo), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -52,6 +60,29 @@ func TestInspectOverlayModesAndRefusals(t *testing.T) {
 		t.Fatalf("expected oversize refusal, got %v", err)
 	}
 	t.Setenv(OverlayMaxSizeEnv, "")
+
+	// T11: a fuse-overlayfs upperdir= that is not on the session tmpfs of starter is refused,
+	// as a process of the job user with the name fuse-overlayfs can give any path.
+	etcRel := "var/lib/apptainer/mnt/session/overlay-images/0/upper-etc"
+	if err := os.MkdirAll(filepath.Join(starterDir, "root", etcRel), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fuseDir, "cmdline"), []byte("fuse-overlayfs\x00-o\x00upperdir=/"+etcRel+"\x00/merged\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(upperHost); err != nil { // and no fixed session path either
+		t.Fatal(err)
+	}
+	_, err = InspectOverlay(301, 300, &LaunchRecord{ContainerArgs: []string{"--writable-tmpfs"}})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("upperdir not on tmpfs: got %v, want FailedPrecondition", err)
+	}
+	if err := os.MkdirAll(upperHost, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fuseDir, "cmdline"), []byte("fuse-overlayfs\x00-o\x00lowerdir=/lower,upperdir=/"+upperRel+",workdir=/work\x00/merged\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	// 2. Kernel overlay backend.
 	kernelMountinfo := "1914 1730 0:115 / / rw - overlay overlay rw,lowerdir=/low,upperdir=/" + upperRel + ",workdir=/work\n"
@@ -77,14 +108,49 @@ func TestInspectOverlayModesAndRefusals(t *testing.T) {
 		t.Fatalf("read-only overlay: spec=%+v err=%v", spec, err)
 	}
 
-	// 4. Writable directory --overlay <dir> accepted.
+	// 4. Writable directory --overlay <dir> accepted when it is the live upper directory:
+	// starter binds <dir> at overlay-images/0, and fuse-overlayfs names overlay-images/0/upper.
 	ovDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(ovDir, "upper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	imgRel := "var/lib/apptainer/mnt/session/overlay-images/0"
+	if err := os.RemoveAll(filepath.Join(starterDir, "root", imgRel)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(ovDir, filepath.Join(starterDir, "root", imgRel)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fuseDir, "cmdline"), []byte("fuse-overlayfs\x00-o\x00upperdir=/"+imgRel+"/upper\x00/merged\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(payloadDir, "mountinfo"), []byte(fuseMountinfo), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	spec, err = InspectOverlay(301, 300, &LaunchRecord{ContainerArgs: []string{"--bind", "/scratch", "--overlay", ovDir}})
 	if err != nil || spec == nil || spec.Mode != OverlayWritableDir || spec.OriginalArgIndex != 2 {
 		t.Fatalf("writable dir overlay: spec=%+v err=%v", spec, err)
+	}
+
+	// T11: a launch record that names another directory with an upper/ is refused.
+	otherDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(otherDir, "upper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err = InspectOverlay(301, 300, &LaunchRecord{ContainerArgs: []string{"--overlay", otherDir}})
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "is not the upper directory of the container") {
+		t.Fatalf("recorded dir that is not live: got %v", err)
+	}
+	// The same for a kernel overlay root mount whose upperdir= names another directory.
+	if err := os.WriteFile(filepath.Join(payloadDir, "mountinfo"), []byte(kernelMountinfo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = InspectOverlay(301, 300, &LaunchRecord{ContainerArgs: []string{"--overlay", ovDir}})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("kernel overlay with another upperdir: got %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(payloadDir, "mountinfo"), []byte(plainMountinfo), 0o644); err != nil {
+		t.Fatal(err)
 	}
 
 	// 5. Mutable ext3 --overlay <file> refused.

@@ -78,7 +78,7 @@ func TestInspectNamespacesAllModesAndCNIRefusal(t *testing.T) {
 	if ns == nil || !ns.PID || ns.ContainerRootPID != 30 || !ns.IPC || !ns.UTS || ns.Hostname != "sim-node-1" || !ns.NetLoopback || !ns.Fakeroot {
 		t.Fatalf("unexpected NamespaceSpec: %+v", ns)
 	}
-	if got := ns.MaskCSV(uid, uid); got != "user,net,ipc,uts,pid,mnt" {
+	if got := ns.MaskCSV(1001, 1001); got != "user,net,ipc,uts,pid,mnt" { // an engine with the UID of the job
 		t.Fatalf("MaskCSV=%q want user,net,ipc,uts,pid,mnt", got)
 	}
 

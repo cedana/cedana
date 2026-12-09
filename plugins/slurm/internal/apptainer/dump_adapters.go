@@ -14,6 +14,7 @@ import (
 	criu_client "github.com/cedana/cedana/pkg/criu"
 	"github.com/cedana/cedana/pkg/overlay"
 	"github.com/cedana/cedana/pkg/types"
+	"github.com/cedana/cedana/plugins/slurm/internal/credentials"
 	"github.com/cedana/cedana/plugins/slurm/pkg/keys"
 	"github.com/google/uuid"
 	"github.com/opencontainers/runc/libcontainer/configs"
@@ -68,6 +69,16 @@ func waitProcExit(pid uint32, timeout time.Duration) {
 	}
 }
 
+// jobCreds returns the real UID, the real GID, and the supplementary groups of the
+// payload. They are kernel state: utils.FillProcessState reads them from /proc.
+func jobCreds(state *daemon.ProcessState) (uid, gid uint32, groups []uint32, err error) {
+	uids, gids := state.GetUIDs(), state.GetGIDs()
+	if len(uids) == 0 || len(gids) == 0 {
+		return 0, 0, nil, status.Error(codes.Internal, "missing UIDs/GIDs in process state")
+	}
+	return uids[0], gids[0], state.GetGroups(), nil
+}
+
 // PrepareApptainerForDump detects whether the target SLURM job PID runs inside an
 // Apptainer container. For non-Apptainer jobs it is a no-op. For Apptainer jobs it:
 //   - validates the launch record, overlay mode, and optional namespaces,
@@ -92,8 +103,17 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 		if err := ValidateLiveContainer(rec); err != nil {
 			return nil, err
 		}
-		ovSpec, err := InspectOverlay(pid, starterPID, rec)
+		uid, gid, groups, err := jobCreds(resp.GetState())
 		if err != nil {
+			return nil, err
+		}
+		// In root mode each read of a path that the job user controls, and each write into
+		// the images directory, uses the file-system credentials of the job.
+		var ovSpec *OverlaySpec
+		if err := credentials.RunAsJobUser(uid, gid, groups, func() (e error) {
+			ovSpec, e = InspectOverlay(pid, starterPID, rec)
+			return e
+		}); err != nil {
 			return nil, err
 		}
 		nsSpec, err := InspectNamespaces(pid, shellPID, rec)
@@ -166,18 +186,20 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 				if !ovSpec.IsWritable() {
 					return nil
 				}
-				written, err := overlay.DumpUpperDir(ctx, dumpFs, ovSpec.HostUpperPath, overlay.DumpOpts{
-					SkipMounts: apptainerOverlaySkipMounts,
-					MaxBytes:   MaxOverlaySize(),
+				return credentials.RunAsJobUser(uid, gid, groups, func() error {
+					written, err := overlay.DumpUpperDir(ctx, dumpFs, ovSpec.HostUpperPath, overlay.DumpOpts{
+						SkipMounts: apptainerOverlaySkipMounts,
+						MaxBytes:   MaxOverlaySize(),
+					})
+					if err != nil {
+						return fmt.Errorf("dump apptainer writable overlay upperdir: %w", err)
+					}
+					spec.Overlay.UpperBytes = written
+					if err := SaveSpecToDump(dumpFs, spec); err != nil {
+						return fmt.Errorf("update %s with overlay size: %w", ContainerSpecFile, err)
+					}
+					return nil
 				})
-				if err != nil {
-					return fmt.Errorf("dump apptainer writable overlay upperdir: %w", err)
-				}
-				spec.Overlay.UpperBytes = written
-				if err := SaveSpecToDump(dumpFs, spec); err != nil {
-					return fmt.Errorf("update %s with overlay size: %w", ContainerSpecFile, err)
-				}
-				return nil
 			},
 			FinalizeDumpFunc: func(ctx context.Context, _ *criu_proto.CriuOpts, dumpErr error) error {
 				if !stoppedShell {

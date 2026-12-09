@@ -123,7 +123,7 @@ func TestPrepareApptainerForDumpStopAndResumeCoordination(t *testing.T) {
 		}
 		return nil, nil
 	})
-	if _, err := handler(context.Background(), opts, &daemon.DumpResp{}, req); err != nil {
+	if _, err := handler(context.Background(), opts, &daemon.DumpResp{State: &daemon.ProcessState{UIDs: []uint32{uid}, GIDs: []uint32{uid}}}, req); err != nil {
 		t.Fatalf("stop-dump success path: %v", err)
 	}
 	if !sawMntHandled || !sawNsMap[configs.NEWNS] {
@@ -148,7 +148,7 @@ func TestPrepareApptainerForDumpStopAndResumeCoordination(t *testing.T) {
 		_ = cb2.FinalizeDump(ctx, req.Criu, errors.New("criu dump failed"))
 		return nil, errors.New("criu dump failed")
 	})
-	if _, err := handlerFail(context.Background(), opts, &daemon.DumpResp{}, req); err == nil {
+	if _, err := handlerFail(context.Background(), opts, &daemon.DumpResp{State: &daemon.ProcessState{UIDs: []uint32{uid}, GIDs: []uint32{uid}}}, req); err == nil {
 		t.Fatal("expected error from failing next")
 	}
 	wantFailSigs := []sigRec{{500, syscall.SIGSTOP}, {500, syscall.SIGCONT}}

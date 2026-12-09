@@ -243,6 +243,9 @@ func InspectOverlay(payloadPID, starterPID uint32, rec *LaunchRecord) (*OverlayS
 			return nil, status.Errorf(codes.FailedPrecondition,
 				"apptainer writable --overlay directory %q has no upper/ subdirectory: %v", writableDirPath, err)
 		}
+		if err := checkRecordedUpperDir(upperPath, starterPID, rootMnt); err != nil {
+			return nil, err
+		}
 		spec := &OverlaySpec{
 			Mode:             OverlayWritableDir,
 			Backend:          detectOverlayBackend(rootMnt.FSType),
@@ -346,7 +349,7 @@ func locateSessionUpperDir(starterPID uint32, rootMnt mountinfoEntry) (string, s
 	}
 
 	if rootMnt.FSType == "fuse" || rootMnt.FSType == "fuse.fuse-overlayfs" {
-		if p := findFuseOverlayfsUpperArg(starterPID); p != "" {
+		if p := findFuseOverlayfsUpperArg(starterPID); p != "" && onTmpfs(starterPID, filepath.Join("/", p)) {
 			hostPath := filepath.Join(starterRoot, p)
 			if info, err := os.Stat(hostPath); err == nil && info.IsDir() {
 				return hostPath, "fuse-overlayfs", nil
@@ -358,7 +361,7 @@ func locateSessionUpperDir(starterPID uint32, rootMnt mountinfoEntry) (string, s
 			"var/singularity/mnt/session/tmpfs/upper",
 		} {
 			hostPath := filepath.Join(starterRoot, rel)
-			if info, err := os.Stat(hostPath); err == nil && info.IsDir() {
+			if info, err := os.Stat(hostPath); err == nil && info.IsDir() && onTmpfs(starterPID, filepath.Join("/", rel)) {
 				return hostPath, "fuse-overlayfs", nil
 			}
 		}
@@ -367,6 +370,63 @@ func locateSessionUpperDir(starterPID uint32, rootMnt mountinfoEntry) (string, s
 	return "", "", status.Errorf(codes.FailedPrecondition,
 		"apptainer --writable-tmpfs upperdir could not be located under starter pid %d (root fstype=%q)",
 		starterPID, rootMnt.FSType)
+}
+
+// liveUpperDir returns the upper directory that the running container uses, as a path
+// below /proc/<starterPID>/root. For a kernel overlay root mount the source is the
+// upperdir= option of the mount. For fuse-overlayfs the kernel has no record, and the
+// source is the command line of the fuse-overlayfs child of starter.
+func liveUpperDir(starterPID uint32, rootMnt mountinfoEntry) (string, bool) {
+	p := ""
+	if rootMnt.FSType == "overlay" {
+		for _, opt := range strings.Split(rootMnt.SuperOpts, ",") {
+			if v, ok := strings.CutPrefix(opt, "upperdir="); ok {
+				p = v
+			}
+		}
+	} else {
+		p = findFuseOverlayfsUpperArg(starterPID)
+	}
+	if p == "" {
+		return "", false
+	}
+	return filepath.Join(procRoot, strconv.FormatUint(uint64(starterPID), 10), "root", p), true
+}
+
+// checkRecordedUpperDir refuses an upper directory of the launch record that is not the
+// upper directory of the running container. os.SameFile compares device and inode, so the
+// form of either path does not matter. For fuse-overlayfs both sources are under the job
+// user's control: the check finds a record that does not agree with the container, and the
+// credentials of RunAsJobUser are the security control.
+func checkRecordedUpperDir(recorded string, starterPID uint32, rootMnt mountinfoEntry) error {
+	live, ok := liveUpperDir(starterPID, rootMnt)
+	if ok {
+		a, errA := os.Stat(recorded)
+		b, errB := os.Stat(live)
+		if errA == nil && errB == nil && os.SameFile(a, b) {
+			return nil
+		}
+	}
+	return status.Errorf(codes.FailedPrecondition,
+		"apptainer --overlay upper directory %q of the launch record is not the upper directory of the container (live: %q)",
+		recorded, live)
+}
+
+// onTmpfs reports whether path p, in the mount namespace of pid, is on a tmpfs mount.
+// The mount with the longest mount point that is a prefix of p holds p.
+func onTmpfs(pid uint32, p string) bool {
+	mounts, err := readProcMountinfo(pid)
+	if err != nil {
+		return false
+	}
+	var best mountinfoEntry
+	for _, m := range mounts {
+		prefix := strings.TrimSuffix(m.Mountpoint, "/") + "/"
+		if (p == m.Mountpoint || strings.HasPrefix(p, prefix)) && len(m.Mountpoint) >= len(best.Mountpoint) {
+			best = m
+		}
+	}
+	return best.FSType == "tmpfs"
 }
 
 func findFuseOverlayfsUpperArg(starterPID uint32) string {
