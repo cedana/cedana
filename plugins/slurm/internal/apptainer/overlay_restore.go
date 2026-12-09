@@ -60,7 +60,8 @@ func StageOverlayForRestore(ctx context.Context, dump afero.Fs, spec *OverlaySpe
 	if err := syscall.Lstat(stageDir, &st); err != nil {
 		return "", status.Errorf(codes.Internal, "lstat overlay stage dir %s: %v", stageDir, err)
 	}
-	if (st.Mode&syscall.S_IFMT) != syscall.S_IFDIR || int(st.Uid) != os.Getuid() || (st.Mode&0o077) != 0 {
+	curUID := os.Getuid()
+	if (st.Mode&syscall.S_IFMT) != syscall.S_IFDIR || curUID < 0 || uint64(st.Uid) != uint64(curUID) || (st.Mode&0o077) != 0 {
 		return "", status.Errorf(codes.PermissionDenied, "unsafe overlay stage dir %s (uid=%d mode=%#o)", stageDir, st.Uid, st.Mode&0o7777)
 	}
 
@@ -73,10 +74,15 @@ func StageOverlayForRestore(ctx context.Context, dump afero.Fs, spec *OverlaySpe
 		return "", status.Errorf(codes.Internal, "create overlay work dir %s: %v", workDir, err)
 	}
 
-	if _, err := overlay.RestoreToUpperDirWithOpts(ctx, dump, upperDir, overlay.RestoreOpts{
+	restored, err := overlay.RestoreToUpperDirWithOpts(ctx, dump, upperDir, overlay.RestoreOpts{
 		FuseWhiteoutFallback: true,
-	}); err != nil {
+	})
+	if err != nil {
 		return "", status.Errorf(codes.Internal, "restore apptainer writable overlay into %s: %v", upperDir, err)
+	}
+	if !restored {
+		return "", status.Errorf(codes.FailedPrecondition,
+			"apptainer writable overlay checkpoint is missing or has unreadable %s", overlay.DumpRWLayerManifestKey)
 	}
 
 	cleanup = false

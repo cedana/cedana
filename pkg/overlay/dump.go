@@ -23,8 +23,9 @@ import (
 )
 
 const (
-	defaultBatchSize = 1000
-	defaultChunkSize = 1 << 20 // 1 MiB
+	defaultBatchSize  = 1000
+	defaultChunkSize  = 1 << 20 // 1 MiB
+	hardlinkEntryType = "hardlink"
 )
 
 // DumpOpts configures DumpUpperDir.
@@ -152,6 +153,7 @@ func DumpUpperDir(ctx context.Context, dump afero.Fs, upperDir string, opts Dump
 		curWriter  *bufio.Writer
 		totalBytes uint64
 		chunkBuf   = make([]byte, chunkSize)
+		seenInodes = make(map[inodeKey]string)
 	)
 
 	closeBatch := func() error {
@@ -230,9 +232,20 @@ func DumpUpperDir(ctx context.Context, dump afero.Fs, upperDir string, opts Dump
 		if fileType == syscall.S_IFSOCK {
 			return nil
 		}
-		if fileType == syscall.S_IFREG && st.Size > 0 {
-			if opts.MaxBytes > 0 && totalBytes+uint64(st.Size) > opts.MaxBytes {
-				return fmt.Errorf("%w: %d bytes exceeds limit %d", ErrOverlayTooLarge, totalBytes+uint64(st.Size), opts.MaxBytes)
+		var (
+			hardlinkTarget string
+			isHardlink     bool
+		)
+		if fileType == syscall.S_IFREG {
+			k := inodeKey{dev: uint64(st.Dev), ino: st.Ino}
+			if prev, ok := seenInodes[k]; ok {
+				hardlinkTarget = prev
+				isHardlink = true
+			} else {
+				if st.Size > 0 && opts.MaxBytes > 0 && totalBytes+uint64(st.Size) > opts.MaxBytes {
+					return fmt.Errorf("%w: %d bytes exceeds limit %d", ErrOverlayTooLarge, totalBytes+uint64(st.Size), opts.MaxBytes)
+				}
+				seenInodes[k] = rel
 			}
 		}
 
@@ -261,6 +274,11 @@ func DumpUpperDir(ctx context.Context, dump afero.Fs, upperDir string, opts Dump
 		case syscall.S_IFCHR, syscall.S_IFBLK:
 			entry.DevMajor = unix.Major(uint64(st.Rdev))
 			entry.DevMinor = unix.Minor(uint64(st.Rdev))
+		case syscall.S_IFREG:
+			if isHardlink {
+				entry.Type = hardlinkEntryType
+				entry.SymlinkTarget = hardlinkTarget
+			}
 		}
 
 		if err := writeDelimitedProto(curWriter, entry); err != nil {
@@ -268,11 +286,18 @@ func DumpUpperDir(ctx context.Context, dump afero.Fs, upperDir string, opts Dump
 		}
 
 		if fileType == syscall.S_IFREG {
-			written, err := streamRegularFile(curWriter, path, chunkBuf, opts.MaxBytes, totalBytes)
-			if err != nil {
-				return fmt.Errorf("stream %s: %w", rel, err)
+			if isHardlink {
+				// Emit an empty terminator chunk so S_IFREG message framing stays uniform.
+				if err := writeDelimitedProto(curWriter, &runc_proto.RWFile{}); err != nil {
+					return fmt.Errorf("write hardlink terminator for %s: %w", rel, err)
+				}
+			} else {
+				written, err := streamRegularFile(curWriter, path, chunkBuf, opts.MaxBytes, totalBytes)
+				if err != nil {
+					return fmt.Errorf("stream %s: %w", rel, err)
+				}
+				totalBytes += written
 			}
-			totalBytes += written
 		}
 
 		inBatch++

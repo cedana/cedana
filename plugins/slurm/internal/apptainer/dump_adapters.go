@@ -115,11 +115,16 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 			return nil, status.Errorf(codes.Internal, "save %s: %v", ContainerSpecFile, err)
 		}
 
+		targetPID, ok := pidToInt(pid)
+		if !ok {
+			return nil, status.Errorf(codes.InvalidArgument, "invalid Apptainer payload PID %d", pid)
+		}
+
 		stageBase := fmt.Sprintf("/dev/shm/.cedana-%s", uuid.NewString()[:12])
 		hostCkptDir := req.GetCriu().GetImagesDir()
 		nsList := nsSpec.MaskList()
 
-		opts.CRIU.SetNamespaceWrapper(nsenterPath, int(pid), hostCkptDir, stageBase, nsList)
+		opts.CRIU.SetNamespaceWrapper(nsenterPath, targetPID, hostCkptDir, stageBase, nsList)
 		if nsSpec != nil && nsSpec.PID && nsSpec.ContainerRootPID > 0 {
 			opts.CRIU.SetTargetPIDOverride(nsSpec.ContainerRootPID)
 		}
@@ -134,12 +139,13 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 
 		stopDump := !req.GetCriu().GetLeaveRunning()
 		dumpFs := opts.DumpFs
+		shellPIDInt, hasShellPID := pidToInt(shellPID)
 		stoppedShell := false
 
 		opts.CRIUCallback.Include(&criu_client.NotifyCallback{
 			InitializeDumpFunc: func(ctx context.Context, _ *criu_proto.CriuOpts) error {
-				if stopDump && shellPID > 1 {
-					if err := signalProcessFn(int(shellPID), syscall.SIGSTOP); err != nil {
+				if stopDump && hasShellPID && shellPIDInt > 1 {
+					if err := signalProcessFn(shellPIDInt, syscall.SIGSTOP); err != nil {
 						log.Warn().Err(err).Uint32("shell_pid", shellPID).Msg("failed to SIGSTOP outer batch shell before stop-dump")
 					} else {
 						stoppedShell = true
@@ -152,7 +158,7 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 					return nil
 				}
 				written, err := overlay.DumpUpperDir(ctx, dumpFs, ovSpec.HostUpperPath, overlay.DumpOpts{
-					SkipMounts: []string{"/tmp", "/var/tmp", "/dev/shm"},
+					SkipMounts: apptainerOverlaySkipMounts,
 					MaxBytes:   MaxOverlaySize(),
 				})
 				if err != nil {
@@ -169,13 +175,13 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 					return nil
 				}
 				if dumpErr != nil {
-					_ = signalProcessFn(int(shellPID), syscall.SIGCONT)
+					_ = signalProcessFn(shellPIDInt, syscall.SIGCONT)
 					return nil
 				}
 				// Allow starter to unmount session FUSE/tmpfs cleanly after CRIU killed payload,
 				// then kill the stopped outer shell so it does not print "Killed" or run trailing lines.
 				waitProcExit(starterPID, starterWaitMax)
-				_ = signalProcessFn(int(shellPID), syscall.SIGKILL)
+				_ = signalProcessFn(shellPIDInt, syscall.SIGKILL)
 				return nil
 			},
 		})

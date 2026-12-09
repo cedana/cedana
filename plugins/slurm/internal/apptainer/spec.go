@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -77,6 +78,13 @@ func SpecFromLaunchRecord(rec *LaunchRecord) *ContainerSpec {
 	}
 }
 
+func pidToInt(pid uint32) (int, bool) {
+	if pid == 0 || pid > math.MaxInt32 {
+		return 0, false
+	}
+	return int(int32(pid)), true
+}
+
 func readProcPPID(pid uint32) (uint32, bool) {
 	b, err := os.ReadFile(filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10), "stat"))
 	if err != nil {
@@ -91,11 +99,11 @@ func readProcPPID(pid uint32) (uint32, bool) {
 	if len(fields) < 2 {
 		return 0, false
 	}
-	ppid, err := strconv.ParseUint(fields[1], 10, 32)
-	if err != nil {
+	ppid, err := strconv.ParseInt(fields[1], 10, 32)
+	if err != nil || ppid <= 0 {
 		return 0, false
 	}
-	return uint32(ppid), true
+	return uint32(int32(ppid)), true
 }
 
 func readProcComm(pid uint32) string {
@@ -195,7 +203,67 @@ func LookupLaunchForPayload(payloadPID, jobID uint32) (*LaunchRecord, uint32, ui
 		}
 		cur = ppid
 	}
+
+	// Restored Apptainer containers run as siblings of the holder starter process under
+	// the cedana restore engine rather than descendants of starter. Match a live job holder
+	// launch record whose child (holder-pause) shares payloadPID's mount namespace.
+	if jobID > 0 {
+		if rec, starterPID, err := lookupHolderRecordByMntNs(payloadPID, jobID, ownerUID); err != nil || rec != nil {
+			return rec, starterPID, 0, err
+		}
+	}
+
 	return nil, 0, 0, nil
+}
+
+func lookupHolderRecordByMntNs(payloadPID, jobID, ownerUID uint32) (*LaunchRecord, uint32, error) {
+	payloadMnt := readNsLink(payloadPID, "mnt")
+	if payloadMnt == "" {
+		return nil, 0, nil
+	}
+	matches, _ := filepath.Glob(filepath.Join(recordDir, fmt.Sprintf("cedana-apptainer-%d-*.json", jobID)))
+	if len(matches) == 0 {
+		return nil, 0, nil
+	}
+	ents, err := os.ReadDir(procRoot)
+	if err != nil {
+		return nil, 0, nil
+	}
+	children := make(map[uint32][]uint32)
+	for _, e := range ents {
+		p32, err := strconv.ParseInt(e.Name(), 10, 32)
+		if err != nil || p32 <= 0 {
+			continue
+		}
+		p := uint32(int32(p32))
+		if ppid, ok := readProcPPID(p); ok {
+			children[ppid] = append(children[ppid], p)
+		}
+	}
+	for _, m := range matches {
+		var st syscall.Stat_t
+		if err := syscall.Lstat(m, &st); err != nil || (st.Mode&syscall.S_IFMT) != syscall.S_IFREG {
+			continue
+		}
+		if st.Uid != ownerUID && ownerUID != 0 {
+			continue
+		}
+		raw, err := os.ReadFile(m)
+		if err != nil {
+			continue
+		}
+		var rec LaunchRecord
+		if err := json.Unmarshal(raw, &rec); err != nil || rec.StarterPID <= 1 || rec.StarterPID > math.MaxInt32 {
+			continue
+		}
+		starterPID := uint32(int32(rec.StarterPID))
+		for _, c := range children[starterPID] {
+			if readNsLink(c, "mnt") == payloadMnt {
+				return &rec, starterPID, nil
+			}
+		}
+	}
+	return nil, 0, nil
 }
 
 // ValidateLiveContainer checks that the recorded launch command is supported and

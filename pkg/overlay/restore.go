@@ -240,6 +240,23 @@ func restoreFromManifest(ctx context.Context, dump afero.Fs, upperDir string, ma
 					log.Warn().Err(err).Str("path", fullPath).Msg("failed to set directory permissions")
 				}
 			case syscall.S_IFREG: // regular file
+				if rwLayerFile.GetType() == hardlinkEntryType {
+					// Consume the terminating empty chunk emitted for S_IFREG framing uniformity.
+					if err := writeFileContent(reader, io.Discard); err != nil {
+						return err
+					}
+					targetPath, terr := securejoin.SecureJoin(upperDir, rwLayerFile.GetSymlinkTarget())
+					if terr != nil {
+						return fmt.Errorf("failed to resolve hardlink target %q: %v", rwLayerFile.GetSymlinkTarget(), terr)
+					}
+					if err := replaceExisting(fullPath); err != nil {
+						return err
+					}
+					if err := os.Link(targetPath, fullPath); err != nil {
+						return fmt.Errorf("failed to create hardlink %s -> %s: %v", fullPath, targetPath, err)
+					}
+					continue
+				}
 				// Remove any existing object first, then create with O_NOFOLLOW,
 				// so a symlink restored by an earlier entry can't cause this write
 				// to truncate/overwrite the link's target.

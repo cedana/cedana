@@ -3,6 +3,7 @@ package apptainer
 import (
 	"bufio"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -156,8 +157,14 @@ func extractHostnameArg(args []string) string {
 func InspectNamespaces(payloadPID, shellPID uint32, rec *LaunchRecord) (*NamespaceSpec, error) {
 	spec := &NamespaceSpec{}
 	anyIsolated := false
+	refPID := shellPID
+	if refPID == 0 {
+		if self := os.Getpid(); self > 0 && self <= math.MaxInt32 {
+			refPID = uint32(int32(self))
+		}
+	}
 
-	if ref := readNsLink(shellPID, "pid"); ref != "" {
+	if ref := readNsLink(refPID, "pid"); ref != "" {
 		if cur := readNsLink(payloadPID, "pid"); cur != "" && cur != ref {
 			innerPID, err := readInnerNSpid(payloadPID)
 			if err != nil {
@@ -169,14 +176,14 @@ func InspectNamespaces(payloadPID, shellPID uint32, rec *LaunchRecord) (*Namespa
 		}
 	}
 
-	if ref := readNsLink(shellPID, "ipc"); ref != "" {
+	if ref := readNsLink(refPID, "ipc"); ref != "" {
 		if cur := readNsLink(payloadPID, "ipc"); cur != "" && cur != ref {
 			spec.IPC = true
 			anyIsolated = true
 		}
 	}
 
-	if ref := readNsLink(shellPID, "uts"); ref != "" {
+	if ref := readNsLink(refPID, "uts"); ref != "" {
 		if cur := readNsLink(payloadPID, "uts"); cur != "" && cur != ref {
 			spec.UTS = true
 			if rec != nil {
@@ -191,7 +198,7 @@ func InspectNamespaces(payloadPID, shellPID uint32, rec *LaunchRecord) (*Namespa
 		}
 	}
 
-	if ref := readNsLink(shellPID, "net"); ref != "" {
+	if ref := readNsLink(refPID, "net"); ref != "" {
 		if cur := readNsLink(payloadPID, "net"); cur != "" && cur != ref {
 			netDevPath := filepath.Join(procRoot, strconv.FormatUint(uint64(payloadPID), 10), "net", "dev")
 			nonLo, err := parseNetDevNonLoopback(netDevPath)
@@ -208,7 +215,7 @@ func InspectNamespaces(payloadPID, shellPID uint32, rec *LaunchRecord) (*Namespa
 		}
 	}
 
-	if ref := readNsLink(shellPID, "user"); ref != "" {
+	if ref := readNsLink(refPID, "user"); ref != "" {
 		if cur := readNsLink(payloadPID, "user"); cur != "" && cur != ref {
 			spec.UserNS = true
 			if fk, err := isFakerootUIDMap(payloadPID); err == nil && fk {

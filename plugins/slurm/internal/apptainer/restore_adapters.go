@@ -2,7 +2,9 @@ package apptainer
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,10 +34,11 @@ const (
 // HolderHandle represents a live Apptainer holder container keeping the .sif / overlay
 // mounts and container namespaces alive while the restored payload runs.
 type HolderHandle struct {
-	PID      uint32 // host PID of holder-pause inside the container
-	Cmd      *exec.Cmd
-	StageDir string
-	done     chan struct{}
+	PID        uint32 // host PID of holder-pause inside the container
+	Cmd        *exec.Cmd
+	StageDir   string
+	RecordPath string
+	done       chan struct{}
 }
 
 // Stop terminates holder-pause so Apptainer's starter cleanly unmounts the container
@@ -44,8 +47,8 @@ func (h *HolderHandle) Stop() {
 	if h == nil {
 		return
 	}
-	if h.PID > 0 {
-		_ = syscall.Kill(int(h.PID), syscall.SIGTERM)
+	if pidInt, ok := pidToInt(h.PID); ok {
+		_ = syscall.Kill(pidInt, syscall.SIGTERM)
 	}
 	if h.Cmd != nil && h.Cmd.Process != nil {
 		select {
@@ -57,6 +60,9 @@ func (h *HolderHandle) Stop() {
 			case <-time.After(2 * time.Second):
 			}
 		}
+	}
+	if h.RecordPath != "" {
+		_ = os.Remove(h.RecordPath)
 	}
 	if h.StageDir != "" {
 		_ = os.RemoveAll(h.StageDir)
@@ -132,7 +138,10 @@ func hasFlag(args []string, name string) bool {
 
 // resolveHolderHostPID resolves holder-pause's host PID given starter's host PID and
 // the PID printed by holder-pause (which is the inner container NSpid when --pid is active).
-func resolveHolderHostPID(starterHostPID int, reportedPID int, pidIsolated bool) (uint32, error) {
+func resolveHolderHostPID(starterHostPID int, reportedPID int32, pidIsolated bool) (uint32, error) {
+	if starterHostPID <= 0 || starterHostPID > math.MaxInt32 {
+		return 0, fmt.Errorf("invalid holder starter PID %d", starterHostPID)
+	}
 	if !pidIsolated && reportedPID > 0 {
 		return uint32(reportedPID), nil
 	}
@@ -143,17 +152,18 @@ func resolveHolderHostPID(starterHostPID int, reportedPID int, pidIsolated bool)
 	}
 	children := make(map[uint32][]uint32)
 	for _, e := range ents {
-		p64, err := strconv.ParseUint(e.Name(), 10, 32)
-		if err != nil {
+		p32, err := strconv.ParseInt(e.Name(), 10, 32)
+		if err != nil || p32 <= 0 {
 			continue
 		}
-		p := uint32(p64)
+		p := uint32(int32(p32))
 		if ppid, ok := readProcPPID(p); ok {
 			children[ppid] = append(children[ppid], p)
 		}
 	}
-	queue := []uint32{uint32(starterHostPID)}
-	seen := map[uint32]bool{uint32(starterHostPID): true}
+	starterPID := uint32(int32(starterHostPID))
+	queue := []uint32{starterPID}
+	seen := map[uint32]bool{starterPID: true}
 	for len(queue) > 0 {
 		cur := queue[0]
 		queue = queue[1:]
@@ -162,7 +172,7 @@ func resolveHolderHostPID(starterHostPID int, reportedPID int, pidIsolated bool)
 				continue
 			}
 			seen[c] = true
-			if inner, err := readInnerNSpid(c); err == nil && int(inner) == reportedPID {
+			if inner, err := readInnerNSpid(c); err == nil && inner == reportedPID {
 				return c, nil
 			}
 			queue = append(queue, c)
@@ -172,8 +182,8 @@ func resolveHolderHostPID(starterHostPID int, reportedPID int, pidIsolated bool)
 }
 
 // LaunchHolder starts a fresh Apptainer holder container running static holder-pause
-// and waits until holder-pause signals readiness over an inherited sync pipe.
-func LaunchHolder(ctx context.Context, spec *ContainerSpec, stageDir string) (*HolderHandle, error) {
+// and waits until holder-pause signals readiness through the bound ready directory.
+func LaunchHolder(ctx context.Context, spec *ContainerSpec, stageDir string, jobID uint32) (*HolderHandle, error) {
 	if spec == nil {
 		return nil, status.Error(codes.InvalidArgument, "nil ContainerSpec")
 	}
@@ -191,7 +201,8 @@ func LaunchHolder(ctx context.Context, spec *ContainerSpec, stageDir string) (*H
 			"Apptainer holder helper %s is missing (run cedana-slurm setup on this node): %v", holderPause, err)
 	}
 
-	holderArgs := RewriteHolderOverlayArgs(spec.ContainerArgs, spec.Overlay, stageDir)
+	holderOverlayArgs := RewriteHolderOverlayArgs(spec.ContainerArgs, spec.Overlay, stageDir)
+	holderArgs := append([]string(nil), holderOverlayArgs...)
 	if spec.Namespaces != nil && spec.Namespaces.UTS && spec.Namespaces.Hostname != "" && !hasFlag(holderArgs, "--hostname") {
 		holderArgs = append(holderArgs, "--hostname", spec.Namespaces.Hostname)
 	}
@@ -230,6 +241,9 @@ func LaunchHolder(ctx context.Context, spec *ContainerSpec, stageDir string) (*H
 		}
 	}
 	cmd.Env = sanitizeHolderEnv(spec.Env, spec.GPUEnabled)
+	// Run holder in its own session so cedana-slurm-task monitor sees only the restored
+	// payload as the engine's child in the batch task's session.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	// Point stdio to /dev/null so Apptainer warnings never alter job_%j.out before CRIU inherits stdio.
 	cmd.Stdin = devNull
 	cmd.Stdout = devNull
@@ -245,7 +259,7 @@ func LaunchHolder(ctx context.Context, spec *ContainerSpec, stageDir string) (*H
 		close(done)
 	}()
 
-	var reportedPID int
+	var reportedPID int32
 	deadline := time.NewTimer(holderReadyTimeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(20 * time.Millisecond)
@@ -254,13 +268,13 @@ func LaunchHolder(ctx context.Context, spec *ContainerSpec, stageDir string) (*H
 waitReady:
 	for {
 		if raw, err := os.ReadFile(hostReadyFile); err == nil && len(raw) > 0 {
-			p, perr := strconv.Atoi(strings.TrimSpace(string(raw)))
-			if perr != nil || p <= 0 {
+			p32, perr := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 32)
+			if perr != nil || p32 <= 0 {
 				_ = cmd.Process.Kill()
 				<-done
 				return nil, status.Errorf(codes.Internal, "invalid holder-pause PID %q: %v", string(raw), perr)
 			}
-			reportedPID = p
+			reportedPID = int32(p32)
 			break waitReady
 		}
 		select {
@@ -286,11 +300,39 @@ waitReady:
 		return nil, status.Errorf(codes.Internal, "%v", err)
 	}
 
+	var recordPath string
+	if jobID > 0 && cmd.Process.Pid > 1 {
+		rec := LaunchRecord{
+			Version:         1,
+			JobID:           strconv.FormatUint(uint64(jobID), 10),
+			StarterPID:      cmd.Process.Pid,
+			Binary:          bin,
+			Subcommand:      spec.Subcommand,
+			ContainerArgs:   holderOverlayArgs,
+			ImagePath:       spec.ImagePath,
+			PayloadArgv:     spec.PayloadArgv,
+			WorkDir:         spec.WorkDir,
+			Env:             cmd.Env,
+			GPUEnabled:      spec.GPUEnabled,
+			PidShimInjected: spec.PidShimInjected,
+		}
+		if rec.Subcommand == "" {
+			rec.Subcommand = "exec"
+		}
+		if raw, merr := json.MarshalIndent(rec, "", "  "); merr == nil {
+			p := filepath.Join(recordDir, fmt.Sprintf("cedana-apptainer-%d-%d.json", jobID, cmd.Process.Pid))
+			if os.WriteFile(p, raw, 0o600) == nil {
+				recordPath = p
+			}
+		}
+	}
+
 	return &HolderHandle{
-		PID:      hostPID,
-		Cmd:      cmd,
-		StageDir: stageDir,
-		done:     done,
+		PID:        hostPID,
+		Cmd:        cmd,
+		StageDir:   stageDir,
+		RecordPath: recordPath,
+		done:       done,
 	}, nil
 }
 
@@ -325,7 +367,7 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 			}
 		}
 
-		holder, err := LaunchHolder(ctx, spec, stageDir)
+		holder, err := LaunchHolder(ctx, spec, stageDir, jobID)
 		if err != nil {
 			if stageDir != "" {
 				_ = os.RemoveAll(stageDir)
@@ -333,11 +375,17 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 			return nil, err
 		}
 
+		holderPIDInt, ok := pidToInt(holder.PID)
+		if !ok {
+			holder.Stop()
+			return nil, status.Errorf(codes.Internal, "invalid Apptainer holder PID %d", holder.PID)
+		}
+
 		req.Details.Slurm.PID = holder.PID
 
 		nsList := spec.Namespaces.MaskList()
 		stageBase := fmt.Sprintf("/dev/shm/.cedana-%s", uuid.NewString()[:12])
-		opts.CRIU.SetNamespaceWrapper(nsenterPath, int(holder.PID), req.GetCriu().GetImagesDir(), stageBase, nsList)
+		opts.CRIU.SetNamespaceWrapper(nsenterPath, holderPIDInt, req.GetCriu().GetImagesDir(), stageBase, nsList)
 
 		log.Info().
 			Uint32("holder_pid", holder.PID).

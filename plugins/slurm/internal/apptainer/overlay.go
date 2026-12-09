@@ -19,6 +19,14 @@ const (
 	DefaultOverlayMaxSize = uint64(512 << 20) // 512 MiB
 )
 
+var apptainerOverlaySkipMounts = []string{
+	"/tmp",
+	"/var/tmp",
+	"/dev/shm",
+	"/.cedana-bundle",
+	"/.cedana-ready",
+}
+
 type OverlayMode string
 
 const (
@@ -367,11 +375,11 @@ func findFuseOverlayfsUpperArg(starterPID uint32) string {
 		return ""
 	}
 	for _, ent := range ents {
-		pid64, err := strconv.ParseUint(ent.Name(), 10, 32)
-		if err != nil {
+		pid32, err := strconv.ParseInt(ent.Name(), 10, 32)
+		if err != nil || pid32 <= 0 {
 			continue
 		}
-		pid := uint32(pid64)
+		pid := uint32(int32(pid32))
 		ppid, ok := readProcPPID(pid)
 		if !ok || ppid != starterPID {
 			continue
@@ -395,7 +403,7 @@ func findFuseOverlayfsUpperArg(starterPID uint32) string {
 }
 
 func enforceOverlaySizeLimit(spec *OverlaySpec) error {
-	size, err := overlay.UpperDirContentSize(spec.HostUpperPath, []string{"/tmp", "/var/tmp", "/dev/shm"})
+	size, err := overlay.UpperDirContentSize(spec.HostUpperPath, apptainerOverlaySkipMounts)
 	if err != nil {
 		return fmt.Errorf("measure apptainer overlay upperdir %s: %w", spec.HostUpperPath, err)
 	}

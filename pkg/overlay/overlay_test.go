@@ -73,8 +73,8 @@ func TestDumpAndRestoreUpperDirRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DumpUpperDir: %v", err)
 	}
-	if written != uint64(2*len(payload)) {
-		t.Fatalf("written=%d want %d", written, 2*len(payload))
+	if written != uint64(len(payload)) {
+		t.Fatalf("written=%d want %d (shared hardlink inode counted once)", written, len(payload))
 	}
 
 	// Restore under strict umask 0022 to verify explicit post-create chmod preserves 0664.
@@ -105,6 +105,28 @@ func TestDumpAndRestoreUpperDirRoundTrip(t *testing.T) {
 	}
 	if !info.ModTime().Equal(fixedMtime) {
 		t.Fatalf("mtime=%v want %v", info.ModTime(), fixedMtime)
+	}
+
+	// Verify restored hardlink shares the exact same inode and updates together.
+	restoredPrimary := filepath.Join(dst, "opt", "app", "state.dat")
+	restoredHardlink := filepath.Join(dst, "opt", "app", "state.hardlink")
+	var st1, st2 syscall.Stat_t
+	if err := syscall.Lstat(restoredPrimary, &st1); err != nil {
+		t.Fatalf("stat primary: %v", err)
+	}
+	if err := syscall.Lstat(restoredHardlink, &st2); err != nil {
+		t.Fatalf("stat hardlink: %v", err)
+	}
+	if st1.Dev != st2.Dev || st1.Ino != st2.Ino || st1.Nlink < 2 {
+		t.Fatalf("expected shared hardlink inode: st1=(dev=%d,ino=%d,nlink=%d) st2=(dev=%d,ino=%d,nlink=%d)",
+			st1.Dev, st1.Ino, st1.Nlink, st2.Dev, st2.Ino, st2.Nlink)
+	}
+	if err := os.WriteFile(restoredPrimary, []byte("mutated-via-primary"), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	hlBytes, err := os.ReadFile(restoredHardlink)
+	if err != nil || string(hlBytes) != "mutated-via-primary" {
+		t.Fatalf("writing primary did not update restored hardlink: got=%q err=%v", hlBytes, err)
 	}
 
 	lnkTarget, err := os.Readlink(filepath.Join(dst, "opt", "app", "latest.lnk"))

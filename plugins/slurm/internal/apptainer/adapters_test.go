@@ -20,6 +20,8 @@ import (
 	"github.com/cedana/cedana/plugins/slurm/pkg/keys"
 	"github.com/opencontainers/runc/libcontainer/configs"
 	"github.com/spf13/afero"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -198,15 +200,29 @@ func TestRewriteHolderOverlayArgsAndStageOverlay(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(stageDir, "work")); err != nil {
 		t.Fatalf("missing work dir in stage: %v", err)
 	}
+
+	// Missing rw-layer.manifest must fail StageOverlayForRestore rather than returning an empty upperdir.
+	stageParent := t.TempDir()
+	t.Setenv(OverlayStageDirEnv, stageParent)
+	emptyDumpFs := afero.NewMemMapFs()
+	badStage, err := StageOverlayForRestore(ctx, emptyDumpFs, &OverlaySpec{Mode: OverlayWritableTmpfs, UpperBytes: 64}, 99)
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("expected FailedPrecondition for missing rw-layer.manifest, got stage=%q err=%v", badStage, err)
+	}
+	entries, rerr := os.ReadDir(stageParent)
+	if rerr != nil || len(entries) != 0 {
+		t.Fatalf("expected failed stage directory to be cleaned up, entries=%v err=%v", entries, rerr)
+	}
 }
 
 func TestStartHolderForRestoreLifecycle(t *testing.T) {
-	origNs, origBundle := nsenterPath, criuBundleDir
+	origNs, origBundle, origRec := nsenterPath, criuBundleDir, recordDir
 	defer func() {
-		nsenterPath, criuBundleDir = origNs, origBundle
+		nsenterPath, criuBundleDir, recordDir = origNs, origBundle, origRec
 	}()
 
 	tmp := t.TempDir()
+	recordDir = tmp
 	nsenterPath = filepath.Join(tmp, "cedana-nsenter")
 	if err := os.WriteFile(nsenterPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -315,4 +331,46 @@ while true; do sleep 0.05; done
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatalf("holder pid %d still alive after payload exit", holderPID)
+}
+
+func TestLookupLaunchForRestoredHolderByMntNs(t *testing.T) {
+	origProc, origRec := procRoot, recordDir
+	defer func() {
+		procRoot, recordDir = origProc, origRec
+	}()
+	procRoot = t.TempDir()
+	recordDir = t.TempDir()
+
+	uid := uint32(os.Getuid())
+	// Engine PID 900 spawns holder starter PID 901 (with child holder-pause PID 902)
+	// AND restored payload PID 903 as a sibling of 901.
+	setupFakeProc(t, procRoot, 900, 1, "cedana", uid)
+	setupFakeProc(t, procRoot, 901, 900, "starter-suid", uid)
+	holderPauseDir := setupFakeProc(t, procRoot, 902, 901, "holder-pause", uid)
+	restoredPayloadDir := setupFakeProc(t, procRoot, 903, 900, "python3", uid)
+
+	setFakeNsLinks(t, holderPauseDir, map[string]string{"mnt": "mnt:[7777]"})
+	setFakeNsLinks(t, restoredPayloadDir, map[string]string{"mnt": "mnt:[7777]"})
+
+	rec := LaunchRecord{
+		Version:       1,
+		JobID:         "1234",
+		StarterPID:    901,
+		Binary:        "/usr/bin/apptainer",
+		Subcommand:    "exec",
+		ContainerArgs: []string{"--overlay", "/tmp/staged-ovl"},
+		ImagePath:     "/data/app.sif",
+	}
+	raw, _ := json.Marshal(rec)
+	if err := os.WriteFile(filepath.Join(recordDir, "cedana-apptainer-1234-901.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	gotRec, starterPID, shellPID, err := LookupLaunchForPayload(903, 1234)
+	if err != nil {
+		t.Fatalf("LookupLaunchForPayload restored sibling: %v", err)
+	}
+	if gotRec == nil || starterPID != 901 || shellPID != 0 || gotRec.ImagePath != "/data/app.sif" {
+		t.Fatalf("unexpected lookup result: rec=%+v starter=%d shell=%d", gotRec, starterPID, shellPID)
+	}
 }
