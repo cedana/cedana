@@ -133,22 +133,24 @@ func (s *Storage) CreatePath(ctx context.Context, dir, name string) (path string
 	return resp.GetPath(), cleanup, nil
 }
 
-// A base-relative GPU checkpoint names, in this file, the checkpoint it was taken against and
-// reads chunks from it (cedana-gpu, dedup.h). Both are objects of the same store.
+// A base-relative GPU checkpoint names, in this file, the checkpoints it was taken against, one
+// per line, and reads chunks from them (cedana-gpu, dedup.h). All are objects of the same store.
 const gpuDedupBaseFile = "gpu-dedup-base"
 
-// baseOf returns the object that the checkpoint at dir was taken against, or "" if none.
-func baseOf(dir string) string {
+// basesOf returns the objects that the checkpoint at dir was taken against.
+func basesOf(dir string) []string {
 	data, err := os.ReadFile(filepath.Join(dir, gpuDedupBaseFile))
 	if err != nil {
-		return ""
+		return nil
 	}
-	name, _, _ := strings.Cut(string(data), "\n")
-	name = strings.TrimSpace(name)
-	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
-		return ""
+	var bases []string
+	for _, name := range strings.Fields(string(data)) {
+		if name == "." || name == ".." || strings.ContainsRune(name, '/') {
+			return nil // not a file the GPU controller wrote
+		}
+		bases = append(bases, name)
 	}
-	return name
+	return bases
 }
 
 func (s *Storage) ReadPath(ctx context.Context, path string) (string, func() error, error) {
@@ -181,33 +183,34 @@ func (s *Storage) ReadPath(ctx context.Context, path string) (string, func() err
 		return err
 	}
 
-	// A checkpoint taken against another is restored from both: open the base as well, which
-	// brings it to this node and keeps it here for as long as the checkpoint is being read.
-	// Where it lands is the store's business; the reader looks for it next to the checkpoint.
-	base := baseOf(resp.GetPath())
-	var baseAction string
-	if base != "" && base != path {
+	// A checkpoint taken against others is restored from all of them: open those as well,
+	// which brings them to this node and keeps them here for as long as the checkpoint is
+	// being read. Where they land is the store's business; the reader looks for them next to
+	// the checkpoint.
+	opened := map[string]string{path: resp.GetActionID()} // object -> action
+	closeAll := func() error {
+		var errs []error
+		for object, action := range opened {
+			errs = append(errs, closePath(object, action))
+		}
+		return errors.Join(append(errs, conn.Close())...)
+	}
+	for _, base := range basesOf(resp.GetPath()) {
+		if _, done := opened[base]; done {
+			continue
+		}
 		baseResp, err := csxClient.GetPath(ctx, &csx.GetPathReq{
 			ID:   base,
 			Mode: csx.Mode_READ_ONLY,
 		})
 		if err != nil {
 			log.Err(err).Str("objectID", path).Str("base", base).Msg("could not get path of the checkpoint's base from CSX")
-			err = fmt.Errorf("checkpoint %s needs its base %s: %w", path, base, err)
-			return "", nil, errors.Join(err, closePath(path, resp.GetActionID()), conn.Close())
+			return "", nil, errors.Join(fmt.Errorf("checkpoint %s needs its base %s: %w", path, base, err), closeAll())
 		}
-		baseAction = baseResp.GetActionID()
+		opened[base] = baseResp.GetActionID()
 		log.Debug().Str("objectID", path).Str("base", base).Str("path", baseResp.GetPath()).Msg("opened the checkpoint's base")
 	}
-
-	cleanup := func() error {
-		var baseErr error
-		if baseAction != "" {
-			baseErr = closePath(base, baseAction)
-		}
-		return errors.Join(closePath(path, resp.GetActionID()), baseErr, conn.Close())
-	}
-	return resp.GetPath(), cleanup, nil
+	return resp.GetPath(), closeAll, nil
 }
 
 func NewStorage(ctx context.Context) (cedana_io.Storage, error) {
