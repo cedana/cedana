@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -54,6 +55,26 @@ func (n *NamespaceSpec) MaskListFor(callerUID, jobUID uint32) []string {
 	}
 	out = append(out, "mnt")
 	return out
+}
+
+// refuseUserNamespaceOutside fails a dump of a payload in a user namespace that
+// cedana-nsenter does not join. CRIU v4.3-cedana.01 cannot dump the tasks of a user
+// namespace from outside it (trial of 2026-12-09). The cases are a 1-to-1 --userns map in
+// each mode and --fakeroot with a root engine. The job continues.
+func refuseUserNamespaceOutside(n *NamespaceSpec, callerUID, jobUID uint32) error {
+	if n == nil || (!n.Fakeroot && !n.UserNS) {
+		return nil
+	}
+	if slices.Contains(n.MaskListFor(callerUID, jobUID), "user") {
+		return nil
+	}
+	hint := "run the job without --userns"
+	if n.Fakeroot {
+		hint = "checkpoint --fakeroot jobs with slurm.unprivileged=true"
+	}
+	return status.Errorf(codes.FailedPrecondition,
+		"apptainer container runs in a user namespace that the dump engine (uid %d) does not join, and CRIU cannot dump it from outside: %s",
+		callerUID, hint)
 }
 
 // MaskCSV formats MaskListFor as a comma-separated string for cedana-nsenter.

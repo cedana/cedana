@@ -118,3 +118,33 @@ func TestMaskListForUserNamespace(t *testing.T) {
 		}
 	}
 }
+
+// T16: refuseUserNamespaceOutside refuses a 1-to-1 user namespace for each caller and
+// --fakeroot for a root caller, and accepts --fakeroot for a caller with the UID of the job
+// and a container with no user namespace of its own.
+func TestRefuseUserNamespaceOutside(t *testing.T) {
+	const job = 1001
+	for _, tc := range []struct {
+		name        string
+		ns          *NamespaceSpec
+		caller, uid uint32
+		refuse      bool
+		hint        string
+	}{
+		{"1-to-1, job user", &NamespaceSpec{UserNS: true}, job, job, true, "without --userns"},
+		{"1-to-1, root engine", &NamespaceSpec{UserNS: true, PID: true}, 0, job, true, "without --userns"},
+		{"fakeroot, root engine", &NamespaceSpec{Fakeroot: true}, 0, job, true, "slurm.unprivileged=true"},
+		{"fakeroot, job user", &NamespaceSpec{Fakeroot: true, PID: true}, job, job, false, ""},
+		{"no user namespace, root engine", &NamespaceSpec{PID: true, IPC: true}, 0, job, false, ""},
+		{"no spec", nil, 0, job, false, ""},
+	} {
+		err := refuseUserNamespaceOutside(tc.ns, tc.caller, tc.uid)
+		if tc.refuse != (err != nil) {
+			t.Errorf("%s: err=%v, want refused=%v", tc.name, err, tc.refuse)
+			continue
+		}
+		if err != nil && (status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), tc.hint)) {
+			t.Errorf("%s: %v, want FailedPrecondition with %q", tc.name, err, tc.hint)
+		}
+	}
+}

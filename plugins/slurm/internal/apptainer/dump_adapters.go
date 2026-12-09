@@ -147,6 +147,10 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 			return nil, status.Errorf(codes.Internal, "read the UID of the Apptainer payload %d: %v", pid, err)
 		}
 		nsList := nsSpec.MaskListFor(uint32(os.Getuid()), ownerUID)
+		// Before SetNamespaceWrapper and before the outer shell gets a signal.
+		if err := refuseUserNamespaceOutside(nsSpec, uint32(os.Getuid()), ownerUID); err != nil {
+			return nil, err
+		}
 
 		opts.CRIU.SetNamespaceWrapper(nsenterPath, targetPID, hostCkptDir, stageBase, nsList)
 		if nsSpec != nil && nsSpec.PID && nsSpec.ContainerRootPID > 0 {
