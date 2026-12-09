@@ -10,7 +10,9 @@ import (
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
@@ -102,6 +104,20 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 			if err != nil {
 				return nil, status.Error(codes.Internal, err.Error())
 			}
+		}
+
+		// Nothing has read the checkpoint's contents yet
+		if mode := config.Global.Checkpoint.Verify; mode == "warn" || mode == "require" {
+			signed, err := manifest.Verify(imagesDirectory, config.Global.Checkpoint.TrustedKeys)
+			if err == nil {
+				log.Info().Str("name", signed.Name).Str("host", signed.Host).Time("created", signed.Created).Msg("checkpoint signature verified")
+			} else if mode == "require" {
+				return nil, status.Errorf(codes.PermissionDenied, "refusing to restore: %v", err)
+			} else {
+				log.Warn().Err(err).Msg("checkpoint failed verification, restoring anyway (checkpoint.verify is \"warn\")")
+			}
+		} else if mode != "" && mode != "off" {
+			return nil, status.Errorf(codes.InvalidArgument, "invalid checkpoint.verify %q (off, warn, require)", mode)
 		}
 
 		dir, err := os.Open(imagesDirectory)
