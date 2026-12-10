@@ -119,10 +119,22 @@ _ns_payload_pid() {
     docker exec "$1" bash -c 'for p in $(pgrep -f ns_hostpid_marker); do [ "$(cat /proc/$p/comm 2>/dev/null)" = python3 ] && echo "$p" && break; done'
 }
 
-# SLURM_JOB_CHECK for T14: before each dump it records the NSpid of the payload; after each
-# restore it expects the same NSpid, and cedana-nsenter as the parent of the payload.
+# Prints the PID that the last checkpoint of job <id> used, from the journal of its monitor on
+# <host>.
+_ns_dumped_pid() {
+    docker exec "$1" journalctl -t cedana-slurm-task-monitor --no-pager -o cat 2>/dev/null |
+        grep -E "job_id=$2( |$)" | grep -F 'checkpoint started' | tail -1 |
+        grep -oE '(^| )pid=[0-9]+' | tail -1 | cut -d= -f2
+}
+
+# SLURM_JOB_CHECK for T14: before each dump it records the job, the host PID, and the NSpid of
+# the payload. After each restore it expects that the dump of the job before used that host
+# PID, that the payload has the same NSpid, and that cedana-nsenter is the parent of the payload.
+# The second dump is the dump of a restored payload: CRIU restored it in the PID namespace of
+# the holder, so a dump by the PID that CRIU gave would name another process of the host.
 _ns_check_host_pid() {
     local phase="$1" job_id="$2" host pid nspid ppid pcomm state="${BATS_TEST_TMPDIR}/nspid"
+    local old_job old_host old_pid old_nspid dumped
     host="$(_get_batch_host "$job_id")"
     pid="$(_ns_payload_pid "$host")"
     [ -n "$pid" ] || {
@@ -132,15 +144,21 @@ _ns_check_host_pid() {
     nspid=$(docker exec "$host" awk '/^NSpid/{print $NF}' "/proc/$pid/status")
     case "$phase" in
     pre-dump)
-        echo "$nspid" >"$state"
+        echo "$job_id $host $pid $nspid" >"$state"
         info_log "[$phase] payload host PID $pid NSpid $nspid"
         ;;
     post-restore)
+        read -r old_job old_host old_pid old_nspid <"$state"
+        dumped="$(_ns_dumped_pid "$old_host" "$old_job")"
         ppid=$(docker exec "$host" awk '/^PPid/{print $2}' "/proc/$pid/status")
         pcomm=$(docker exec "$host" cat "/proc/$ppid/comm")
-        info_log "[$phase] payload host PID $pid NSpid $nspid parent $ppid ($pcomm)"
-        [ "$nspid" = "$(cat "$state")" ] || {
-            error_log "[$phase] NSpid $nspid, want $(cat "$state")"
+        info_log "[$phase] payload host PID $pid NSpid $nspid parent $ppid ($pcomm), the dump of job $old_job used PID ${dumped:-?}"
+        [ "$dumped" = "$old_pid" ] || {
+            error_log "[$phase] the dump of job $old_job used PID '${dumped}', want the host PID $old_pid of its payload"
+            return 1
+        }
+        [ "$nspid" = "$old_nspid" ] || {
+            error_log "[$phase] NSpid $nspid, want $old_nspid"
             return 1
         }
         [ "$pcomm" = cedana-nsenter ] || {
@@ -178,6 +196,37 @@ EOF
         test_slurm_job SUBMIT_DUMP_RESTORE_DUMP_RESTORE "$sbatch_file" 10
 }
 
+# T14: a restored --pid job ends with the exit code of its payload. The engine waits for the
+# host process that cedana-nsenter reported, and cedana-nsenter passes the exit status on.
+# bats test_tags=dump,restore,apptainer,namespaces
+@test "Apptainer Namespaces: a restored --pid job gets the exit code of its payload" {
+    local sbatch_file="${BATS_TEST_TMPDIR}/apptainer_ns_exit7.sbatch"
+    cat >"$sbatch_file" <<EOF
+#!/bin/bash
+#SBATCH --job-name=apptainer-ns-exit7
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --time=00:05:00
+#SBATCH --output=apptainer-ns-exit7-%j.out
+#SBATCH --error=apptainer-ns-exit7-%j.err
+
+apptainer exec --pid "${APPTAINER_NS_SIF}" python3 -u -c '
+import sys, time
+for i in range(1, 41):
+    print(f"ns_exit7_tick={i}", flush=True)
+    time.sleep(1)
+sys.exit(7)
+'
+EOF
+
+    local job_id code
+    job_id=$(apptainer_dump_and_restore "$sbatch_file" 10)
+    code=$(apptainer_wait_job_exit_code "$job_id" 180)
+    cancel_slurm_job "$job_id"
+    info_log "Restored job $job_id ended with exit code ${code}"
+    [ "$code" = 7 ]
+}
+
 # Skips the test unless "apptainer exec <flag>" runs on each compute node as the submit user.
 _ns_require_apptainer_flag() {
     apptainer_on_nodes_as_user "apptainer -s exec $1 '${APPTAINER_NS_SIF}' true" ||
@@ -185,7 +234,8 @@ _ns_require_apptainer_flag() {
 }
 
 # T15: a 1-to-1 --userns container in UNPRIVILEGED=1 mode is refused before CRIU starts, as CRIU
-# cannot dump it from outside its user namespace, and the job keeps running.
+# cannot dump it from outside its user namespace, and the job keeps running. The error must be
+# the refusal of the engine ("does not join"): a dump that CRIU fails later does not pass.
 # bats test_tags=dump,apptainer,namespaces
 @test "Apptainer Namespaces: a --userns container is refused and keeps running" {
     case "${CEDANA_SLURM_UNPRIVILEGED:-0}" in 1 | true) ;; *) skip "UNPRIVILEGED=1 mode only" ;; esac
@@ -208,12 +258,12 @@ for i in range(1, 300):
 '
 EOF
     local job_id
-    job_id=$(apptainer_expect_dump_refused "$sbatch_file" 10)
+    job_id=$(apptainer_expect_dump_refused "$sbatch_file" 10 'does not join')
     cancel_slurm_job "$job_id"
 }
 
 # T15: a --fakeroot container with a root engine is refused before CRIU starts, and the job keeps
-# running.
+# running. The error must be the refusal of the engine, as in the test before.
 # bats test_tags=dump,apptainer,namespaces
 @test "Apptainer Namespaces: a --fakeroot container with a root engine is refused and keeps running" {
     case "${CEDANA_SLURM_UNPRIVILEGED:-0}" in 1 | true) skip "root mode only" ;; esac
@@ -236,6 +286,6 @@ for i in range(1, 300):
 '
 EOF
     local job_id
-    job_id=$(apptainer_expect_dump_refused "$sbatch_file" 10)
+    job_id=$(apptainer_expect_dump_refused "$sbatch_file" 10 'does not join')
     cancel_slurm_job "$job_id"
 }
