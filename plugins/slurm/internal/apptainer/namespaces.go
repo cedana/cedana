@@ -215,8 +215,10 @@ func InspectNamespaces(payloadPID, shellPID uint32, rec *LaunchRecord) (*Namespa
 				spec.Hostname = extractHostnameArg(rec.ContainerArgs)
 			}
 			if spec.Hostname == "" {
-				if b, err := os.ReadFile(filepath.Join(procRoot, strconv.FormatUint(uint64(payloadPID), 10), "root/proc/sys/kernel/hostname")); err == nil {
-					spec.Hostname = strings.TrimSpace(string(b))
+				// A new UTS namespace starts with the host name of the node. The engine reads
+				// its own name, and it reads no path below the root of the payload.
+				if h, err := os.Hostname(); err == nil {
+					spec.Hostname = h
 				}
 			}
 			anyIsolated = true

@@ -82,6 +82,27 @@ func TestInspectNamespacesAllModesAndCNIRefusal(t *testing.T) {
 		t.Fatalf("MaskCSV=%q want user,net,ipc,uts,pid,mnt", got)
 	}
 
+	// T17: without --hostname the engine records its own host name. The root of the payload
+	// has a file with another value, which the job can make, and the engine does not read it.
+	fakeName := filepath.Join(payloadDir, "root", "proc", "sys", "kernel", "hostname")
+	if err := os.MkdirAll(filepath.Dir(fakeName), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fakeName, []byte("name-from-the-job\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	engineName, err := os.Hostname()
+	if err != nil || engineName == "" || engineName == "name-from-the-job" {
+		t.Fatalf("os.Hostname() = %q, %v", engineName, err)
+	}
+	ns, err = InspectNamespaces(401, 400, &LaunchRecord{ContainerArgs: []string{"--uts"}})
+	if err != nil {
+		t.Fatalf("--uts without --hostname: %v", err)
+	}
+	if ns == nil || !ns.UTS || ns.Hostname != engineName {
+		t.Fatalf("Hostname = %q, want the host name of the engine %q (NamespaceSpec %+v)", ns.Hostname, engineName, ns)
+	}
+
 	// 3. CNI bridged --net with eth0 refused with FailedPrecondition.
 	cniDev := "Inter-|   Receive | Transmit\n face |bytes packets|bytes packets\n    lo: 0 0 0 0\n  eth0: 100 1 100 1\n"
 	if err := os.WriteFile(filepath.Join(payloadDir, "net", "dev"), []byte(cniDev), 0o644); err != nil {
