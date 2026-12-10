@@ -824,9 +824,7 @@ jobs:
             "spank_cedana.so"
             "cedana-slurm-task"
             "cedana-nsenter"
-            "criu-launch"
-            "holder-pause"
-            "pid-shim"
+            "cedana-apptainer-helper"
             "libcedana-apptainer.so"
           )
           for binary in "${BINARIES[@]}"; do

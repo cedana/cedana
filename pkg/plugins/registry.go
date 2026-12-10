@@ -135,9 +135,7 @@ var Registry = []Plugin{
 			{Name: "cedana-slurm"},
 			{Name: "cedana-slurm-task"},
 			{Name: "cedana-nsenter"},
-			{Name: "criu-launch"},
-			{Name: "holder-pause"},
-			{Name: "pid-shim"},
+			{Name: "cedana-apptainer-helper"},
 		},
 	},
 	{

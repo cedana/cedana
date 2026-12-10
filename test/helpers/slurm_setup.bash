@@ -965,9 +965,7 @@ install_cedana_in_slurm() {
     local helper_bin
     for helper_bin in \
         /usr/local/bin/cedana-nsenter \
-        /usr/local/bin/criu-launch \
-        /usr/local/bin/holder-pause \
-        /usr/local/bin/pid-shim; do
+        /usr/local/bin/cedana-apptainer-helper; do
         if [ -f "$helper_bin" ]; then
             bins+=("$helper_bin")
         fi
