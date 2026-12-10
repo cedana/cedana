@@ -17,8 +17,6 @@ import (
 	criu_client "github.com/cedana/cedana/pkg/criu"
 	"github.com/cedana/cedana/pkg/overlay"
 	"github.com/cedana/cedana/pkg/types"
-	"github.com/cedana/cedana/plugins/slurm/pkg/keys"
-	"github.com/opencontainers/runc/libcontainer/configs"
 	"github.com/spf13/afero"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -108,9 +106,9 @@ func TestPrepareApptainerForDumpStopAndResumeCoordination(t *testing.T) {
 		},
 	}
 
-	var sawNsMap map[configs.NamespaceType]bool
+	var entersMnt bool
 	handler := PrepareApptainerForDump(func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (func() <-chan int, error) {
-		sawNsMap, _ = ctx.Value(keys.APPTAINER_NS_HANDLED_CONTEXT_KEY).(map[configs.NamespaceType]bool)
+		entersMnt = opts.CRIU.EntersNamespace("mnt")
 		if err := cb.InitializeDump(ctx, req.Criu); err != nil {
 			return nil, err
 		}
@@ -124,8 +122,8 @@ func TestPrepareApptainerForDumpStopAndResumeCoordination(t *testing.T) {
 	if _, err := handler(context.Background(), opts, &daemon.DumpResp{State: &daemon.ProcessState{UIDs: []uint32{uid}, GIDs: []uint32{uid}}}, req); err != nil {
 		t.Fatalf("stop-dump success path: %v", err)
 	}
-	if !sawNsMap[configs.NEWNS] {
-		t.Fatalf("context key not set: map=%v", sawNsMap)
+	if !entersMnt {
+		t.Fatal("CRIU launcher does not report entering mnt namespace")
 	}
 	wantSigs := []sigRec{{500, syscall.SIGSTOP}, {500, syscall.SIGKILL}}
 	if !slices.Equal(gotSigs, wantSigs) {

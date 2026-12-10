@@ -7,7 +7,6 @@ import (
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/pkg/types"
-	"github.com/cedana/cedana/plugins/slurm/pkg/keys"
 	"github.com/opencontainers/runc/libcontainer/configs"
 	"github.com/rs/zerolog/log"
 	"golang.org/x/sys/unix"
@@ -114,14 +113,12 @@ func AddRecognizedExternalNamespacesForDump(next types.Dump) types.Dump {
 			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to get CRIU version: %v", err))
 		}
 
-		appNsHandled, _ := ctx.Value(keys.APPTAINER_NS_HANDLED_CONTEXT_KEY).(map[configs.NamespaceType]bool)
-
 		var handled []ExternalNamespace
 
 		for _, ns := range recognized {
 			name := configs.NsName(ns.Type)
-			if appNsHandled[ns.Type] {
-				log.Debug().Str("ns", name).Msg("namespace handled by Apptainer cedana-nsenter; skipping external namespace registration")
+			if opts.CRIU != nil && opts.CRIU.EntersNamespace(name) {
+				log.Debug().Str("ns", name).Msg("namespace entered by CRIU launcher; skipping external namespace registration")
 				continue
 			}
 

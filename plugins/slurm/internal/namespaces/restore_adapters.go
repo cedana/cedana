@@ -8,7 +8,6 @@ import (
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/pkg/types"
-	"github.com/cedana/cedana/plugins/slurm/pkg/keys"
 	"github.com/opencontainers/runc/libcontainer/configs"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc/codes"
@@ -150,13 +149,11 @@ func InheritRecognizedNamespacesForRestore(next types.Restore) types.Restore {
 			opts.InheritFdMap = map[string]int32{}
 		}
 
-		appNsHandled, _ := ctx.Value(keys.APPTAINER_NS_HANDLED_CONTEXT_KEY).(map[configs.NamespaceType]bool)
-
 		for _, ns := range namespaces {
 			t := ns.Type
 			name := configs.NsName(t)
-			if appNsHandled[t] {
-				log.Debug().Str("ns", name).Msg("namespace handled by Apptainer cedana-nsenter; skipping external namespace inherit")
+			if opts.CRIU != nil && opts.CRIU.EntersNamespace(name) {
+				log.Debug().Str("ns", name).Msg("namespace entered by CRIU launcher; skipping external namespace inherit")
 				continue
 			}
 			nsPath := nsPathOf(t, pid)

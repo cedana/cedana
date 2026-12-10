@@ -1,4 +1,4 @@
-package criu
+package apptainer
 
 import (
 	"context"
@@ -13,13 +13,13 @@ import (
 	"testing"
 	"time"
 
-	"buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	criu_client "github.com/cedana/cedana/pkg/criu"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 )
 
-// TestMain lets the test binary act as cedana-nsenter for the wrapped-request tests: the
-// wrapper is os.Args[0], and CEDANA_TEST_FAKE_NSENTER selects the behavior.
+// TestMain lets the test binary act as cedana-nsenter for wrapped-request tests.
 func TestMain(m *testing.M) {
 	if mode := os.Getenv("CEDANA_TEST_FAKE_NSENTER"); mode != "" {
 		os.Exit(fakeNsenter(mode))
@@ -27,7 +27,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// nsenterRecord is what the fake cedana-nsenter saw.
 type nsenterRecord struct {
 	Args        []string
 	Env         map[string]string
@@ -42,9 +41,6 @@ type nsenterRecord struct {
 	ExtraConfig []string
 }
 
-// fakeNsenter answers 1 request as criu swrk does, records it, and then behaves as
-// cedana-nsenter after criu exits: on a restore it starts a child, writes the child's PID
-// to the report descriptor (unless mode is "silent"), waits for it, and exits with its status.
 func fakeNsenter(mode string) int {
 	args := os.Args[1:]
 	sep := slices.Index(args, "--")
@@ -65,7 +61,7 @@ func fakeNsenter(mode string) int {
 	if err != nil {
 		return 4
 	}
-	req := &criu.CriuReq{}
+	req := &criu_proto.CriuReq{}
 	if err := proto.Unmarshal(buf[:n], req); err != nil {
 		return 5
 	}
@@ -89,10 +85,9 @@ func fakeNsenter(mode string) int {
 	}
 
 	t := req.GetType()
-	resp := &criu.CriuResp{Type: &t, Success: proto.Bool(true)}
+	resp := &criu_proto.CriuResp{Type: &t, Success: proto.Bool(true)}
 	var child *os.Process
-	if t == criu.CriuReqType_RESTORE {
-		// With CEDANA_TEST_RELEASE the child lives until the test opens that FIFO for writing.
+	if t == criu_proto.CriuReqType_RESTORE {
 		script := "sleep 0.3; exit 7"
 		if os.Getenv("CEDANA_TEST_RELEASE") != "" {
 			script = `read x < "$CEDANA_TEST_RELEASE"; exit 7`
@@ -102,15 +97,15 @@ func fakeNsenter(mode string) int {
 			return 6
 		}
 		child = p
-		resp.Restore = &criu.CriuRestoreResp{Pid: proto.Int32(int32(p.Pid))}
+		resp.Restore = &criu_proto.CriuRestoreResp{Pid: proto.Int32(int32(p.Pid))}
 	} else {
-		resp.Dump = &criu.CriuDumpResp{}
+		resp.Dump = &criu_proto.CriuDumpResp{}
 	}
 	out, _ := proto.Marshal(resp)
 	if _, _, err := conn.(*net.UnixConn).WriteMsgUnix(out, nil, nil); err != nil {
 		return 7
 	}
-	conn.Close() // criu swrk exits after it answers
+	conn.Close()
 	if child == nil {
 		return 0
 	}
@@ -127,21 +122,21 @@ func fakeNsenter(mode string) int {
 	return st.ExitCode()
 }
 
-func fakeWrapped(t *testing.T, mode string, namespaces ...string) (*Criu, string, string) {
+func fakeWrapped(t *testing.T, mode string, namespaces ...string) (*criu_client.Criu, string, string) {
 	t.Helper()
 	t.Setenv("CEDANA_TEST_FAKE_NSENTER", mode)
 	record := filepath.Join(t.TempDir(), "record.json")
 	t.Setenv("CEDANA_TEST_RECORD", record)
 	ckpt := t.TempDir()
-	c := MakeCriu()
+	c := criu_client.MakeCriu()
 	if len(namespaces) == 0 {
 		namespaces = []string{"mnt"}
 	}
-	c.SetNamespaceWrapper(os.Args[0], 1234, ckpt, "/dev/shm/.cedana-abc", namespaces)
+	c.SetLauncher(newNsenterLauncher(os.Args[0], 1234, ckpt, "/dev/shm/.cedana-abc", namespaces, nil))
 	return c, ckpt, record
 }
 
-func readRecord(t *testing.T, path string) nsenterRecord {
+func readNsenterRecord(t *testing.T, path string) nsenterRecord {
 	t.Helper()
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -154,11 +149,9 @@ func readRecord(t *testing.T, path string) nsenterRecord {
 	return r
 }
 
-func TestNsWrapCommandAndReqTypes(t *testing.T) {
-	c := MakeCriu()
-	c.SetMountNamespaceWrapper("/usr/libexec/cedana/cedana-nsenter", 1234, "/host/ckpt", "/dev/shm/.cedana-abc")
-
-	bin, args := c.nsWrap.swrkCommand(3)
+func TestNsenterLauncherCommandAndReqTypes(t *testing.T) {
+	l := newNsenterLauncher("/usr/libexec/cedana/cedana-nsenter", 1234, "/host/ckpt", "/dev/shm/.cedana-abc", []string{"mnt"}, nil)
+	bin, args := l.swrkCommand(3)
 	if bin != "/usr/libexec/cedana/cedana-nsenter" {
 		t.Fatalf("bin=%q", bin)
 	}
@@ -167,39 +160,37 @@ func TestNsWrapCommandAndReqTypes(t *testing.T) {
 		t.Fatalf("phase1 args=%v want %v", args, wantPhase1)
 	}
 
-	c.SetNamespaceWrapper("/usr/libexec/cedana/cedana-nsenter", 1234, "/host/ckpt", "/dev/shm/.cedana-abc", []string{"user", "net", "ipc", "uts", "pid", "mnt"})
-	c.SetTargetPIDOverride(30)
-	if c.nsWrap.targetPIDOverride != 30 {
-		t.Fatalf("targetPIDOverride=%d want 30", c.nsWrap.targetPIDOverride)
+	nsSpec := &NamespaceSpec{PID: true, ContainerRootPID: 30, Fakeroot: true}
+	l2 := newNsenterLauncher("/usr/libexec/cedana/cedana-nsenter", 1234, "/host/ckpt", "/dev/shm/.cedana-abc", []string{"user", "net", "ipc", "uts", "pid", "mnt"}, nsSpec)
+	if l2.targetPIDOverride != 30 {
+		t.Fatalf("targetPIDOverride=%d want 30", l2.targetPIDOverride)
 	}
-	_, args = c.nsWrap.swrkCommand(4)
+	if !l2.EntersNamespace("mnt") || !l2.EntersNamespace("pid") || !l2.EntersNamespace("user") {
+		t.Fatal("expected launcher to report entered namespaces")
+	}
+	_, args = l2.swrkCommand(4)
 	wantPhase2 := []string{"1234", "/host/ckpt", "/dev/shm/.cedana-abc", "user,net,ipc,uts,pid,mnt", "--", "swrk", "4"}
 	if !slices.Equal(args, wantPhase2) {
 		t.Fatalf("phase2 args=%v want %v", args, wantPhase2)
 	}
-
-	if isWrappedReqType(criu.CriuReqType_VERSION) {
+	if isWrappedReqType(criu_proto.CriuReqType_VERSION) {
 		t.Fatal("VERSION must not be wrapped by cedana-nsenter")
 	}
-	if !isWrappedReqType(criu.CriuReqType_DUMP) || !isWrappedReqType(criu.CriuReqType_RESTORE) {
+	if !isWrappedReqType(criu_proto.CriuReqType_DUMP) || !isWrappedReqType(criu_proto.CriuReqType_RESTORE) {
 		t.Fatal("DUMP and RESTORE must be wrapped")
 	}
 }
 
-// T6 and T24: a wrapped dump gives cedana-nsenter the checkpoint directory and a sealed
-// configuration memfd as descriptors, ImagesDir and ConfigFile name those descriptors, and
-// the images directory gets no configuration file.
 func TestWrappedDumpUsesDescriptors(t *testing.T) {
 	c, ckpt, record := fakeWrapped(t, "dump")
-	opts := &criu.CriuOpts{
+	opts := &criu_proto.CriuOpts{
 		ImagesDir: proto.String(ckpt),
 		External:  []string{"mnt[/scratch]:scratch", "mnt[/has space]:x", "mnt[/scratch]:scratch"},
 	}
 	if _, err := c.Dump(context.Background(), opts, nil); err != nil {
 		t.Fatalf("Dump: %v", err)
 	}
-	r := readRecord(t, record)
-	// The RPC socket is fd 3, so the checkpoint directory is 4 and the configuration 5.
+	r := readNsenterRecord(t, record)
 	if r.Env["CEDANA_NSENTER_CKPT_FD"] != "4" || r.Env["CEDANA_NSENTER_CONF_FD"] != "5" || r.Env["CEDANA_NSENTER_REPORT_FD"] != "" {
 		t.Fatalf("env %v", r.Env)
 	}
@@ -222,82 +213,66 @@ func TestWrappedDumpUsesDescriptors(t *testing.T) {
 	if opts.GetImagesDir() != ckpt {
 		t.Fatalf("the caller's ImagesDir changed to %q", opts.GetImagesDir())
 	}
-	if p := c.TakeWrappedPayload(); p != nil {
-		t.Fatalf("a dump has no payload, got %+v", p)
-	}
 }
 
-// T25: a wrapped restore keeps RstSibling true, reads the host PID from the report pipe,
-// and returns cedana-nsenter, which exits with the status of the payload, before it exits.
 func TestWrappedRestoreReturnsThePayload(t *testing.T) {
 	c, ckpt, record := fakeWrapped(t, "restore")
-	// The payload lives until the test releases it, so "Restore returns before the payload
-	// ends" does not depend on 2 times.
 	release := filepath.Join(t.TempDir(), "release")
 	if err := unix.Mkfifo(release, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("CEDANA_TEST_RELEASE", release)
-	opts := &criu.CriuOpts{ImagesDir: proto.String(ckpt), RstSibling: proto.Bool(true)}
+	opts := &criu_proto.CriuOpts{ImagesDir: proto.String(ckpt), RstSibling: proto.Bool(true)}
 	resp, err := c.Restore(context.Background(), opts, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
-	r := readRecord(t, record)
+	r := readNsenterRecord(t, record)
 	if r.Env["CEDANA_NSENTER_REPORT_FD"] != "6" || !r.RstSibling {
 		t.Fatalf("env %v RstSibling %v", r.Env, r.RstSibling)
 	}
-	p := c.TakeWrappedPayload()
-	if p == nil || p.HostPID != int(resp.GetPid()) || p.Proc == nil {
-		t.Fatalf("payload %+v, response PID %d", p, resp.GetPid())
+	pid, proc := c.RestoredProcess(resp)
+	if int(pid) != int(resp.GetPid()) || proc == nil {
+		t.Fatalf("pid=%d proc=%v response PID %d", pid, proc, resp.GetPid())
 	}
-	if c.TakeWrappedPayload() != nil {
-		t.Fatal("TakeWrappedPayload gives the payload 1 time")
-	}
-	if err := unix.Kill(p.HostPID, 0); err != nil {
+	if err := unix.Kill(int(pid), 0); err != nil {
 		t.Fatalf("the payload ended before Restore returned: %v", err)
 	}
 	w, err := os.OpenFile(release, os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Close() // the read of the payload gets end of file
-	st, err := p.Proc.Wait()
+	w.Close()
+	st, err := proc.Wait()
 	if err != nil || st.ExitCode() != 7 {
 		t.Fatalf("cedana-nsenter exit %v %v, want 7", st, err)
 	}
 }
 
-// T32: the end of the request context after Restore returned does not end cedana-nsenter,
-// which is the parent of the payload.
 func TestWrappedRestoreOutlivesTheRequestContext(t *testing.T) {
 	c, ckpt, _ := fakeWrapped(t, "restore")
-	opts := &criu.CriuOpts{ImagesDir: proto.String(ckpt), RstSibling: proto.Bool(true)}
+	opts := &criu_proto.CriuOpts{ImagesDir: proto.String(ckpt), RstSibling: proto.Bool(true)}
 	ctx, cancel := context.WithCancel(context.Background())
-	if _, err := c.Restore(ctx, opts, nil, nil, nil, nil); err != nil {
+	resp, err := c.Restore(ctx, opts, nil, nil, nil, nil)
+	if err != nil {
 		cancel()
 		t.Fatalf("Restore: %v", err)
 	}
-	p := c.TakeWrappedPayload()
-	if p == nil {
-		cancel()
-		t.Fatal("no payload")
-	}
-	cancel()                          // the restore handler does this when the request ends
-	time.Sleep(50 * time.Millisecond) // a context watcher would kill the wrapper now
-	st, err := p.Proc.Wait()
+	_, proc := c.RestoredProcess(resp)
+	cancel()
+	time.Sleep(50 * time.Millisecond)
+	st, err := proc.Wait()
 	if err != nil || st.ExitCode() != 7 {
-		t.Fatalf("cedana-nsenter ended with %v %v after the request context ended, want exit 7", st, err)
+		t.Fatalf("cedana-nsenter ended with %v %v after context ended, want exit 7", st, err)
 	}
 }
 
-// T32: a request context that ends before cedana-nsenter gave the host PID kills it.
 func TestWrappedRestoreContextEndsBeforeReport(t *testing.T) {
-	orig := WRAPPED_REPORT_TIMEOUT
-	WRAPPED_REPORT_TIMEOUT = 10 * time.Second
-	defer func() { WRAPPED_REPORT_TIMEOUT = orig }()
+	orig := nsenterReportTimeout
+	nsenterReportTimeout = 10 * time.Second
+	defer func() { nsenterReportTimeout = orig }()
 	c, ckpt, _ := fakeWrapped(t, "silent")
-	opts := &criu.CriuOpts{ImagesDir: proto.String(ckpt), RstSibling: proto.Bool(true)}
+	opts := &criu_proto.CriuOpts{ImagesDir: proto.String(ckpt), RstSibling: proto.Bool(true)}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	time.AfterFunc(100*time.Millisecond, cancel)
@@ -309,27 +284,20 @@ func TestWrappedRestoreContextEndsBeforeReport(t *testing.T) {
 	if time.Since(start) > 3*time.Second {
 		t.Fatalf("Restore waited %s after the request ended", time.Since(start))
 	}
-	if c.TakeWrappedPayload() != nil {
-		t.Fatal("a failed restore has no payload")
-	}
-	if !strings.Contains(c.swrkExit, "killed") {
-		t.Fatalf("cedana-nsenter was not killed: %q (%v)", c.swrkExit, err)
+	if !strings.Contains(err.Error(), "killed") && !strings.Contains(err.Error(), "request ended") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
-// T25: a wrapped restore fails when cedana-nsenter gives no host PID in time.
 func TestWrappedRestoreWithoutReportFails(t *testing.T) {
-	orig := WRAPPED_REPORT_TIMEOUT
-	WRAPPED_REPORT_TIMEOUT = 200 * time.Millisecond
-	defer func() { WRAPPED_REPORT_TIMEOUT = orig }()
+	orig := nsenterReportTimeout
+	nsenterReportTimeout = 200 * time.Millisecond
+	defer func() { nsenterReportTimeout = orig }()
 	c, ckpt, _ := fakeWrapped(t, "silent")
-	opts := &criu.CriuOpts{ImagesDir: proto.String(ckpt), RstSibling: proto.Bool(true)}
+	opts := &criu_proto.CriuOpts{ImagesDir: proto.String(ckpt), RstSibling: proto.Bool(true)}
 	_, err := c.Restore(context.Background(), opts, nil, nil, nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "gave no host PID") {
 		t.Fatalf("got %v", err)
-	}
-	if c.TakeWrappedPayload() != nil {
-		t.Fatal("a failed restore has no payload")
 	}
 }
 
@@ -340,7 +308,7 @@ func TestExternalsToConfigFD(t *testing.T) {
 	}
 	conf := os.NewFile(uintptr(fd), "conf")
 	defer conf.Close()
-	opts := &criu.CriuOpts{External: []string{"mnt[/scratch]:scratch", "net[1234]:extNet"}}
+	opts := &criu_proto.CriuOpts{External: []string{"mnt[/scratch]:scratch", "net[1234]:extNet"}}
 	if err := externalsToConfigFD(opts, conf, 9); err != nil {
 		t.Fatal(err)
 	}
@@ -354,27 +322,26 @@ func TestExternalsToConfigFD(t *testing.T) {
 	if string(b) != "external mnt[/scratch]:scratch\nexternal net[1234]:extNet\n" {
 		t.Fatalf("config %q", b)
 	}
-	empty := &criu.CriuOpts{ConfigFile: proto.String("/keep/me")}
+	empty := &criu_proto.CriuOpts{ConfigFile: proto.String("/keep/me")}
 	if err := externalsToConfigFD(empty, conf, 9); err != nil || empty.GetConfigFile() != "/keep/me" {
 		t.Fatalf("no externals: cfg=%q err=%v", empty.GetConfigFile(), err)
 	}
 }
 
-// T11: a wrapped restore with a PID namespace keeps RstSibling true, so CRIU restores the
-// root task as a child of cedana-nsenter, which reports its host PID.
 func TestWrappedPIDNamespaceRestoreKeepsRstSibling(t *testing.T) {
 	c, ckpt, record := fakeWrapped(t, "restore", "pid", "mnt")
-	opts := &criu.CriuOpts{ImagesDir: proto.String(ckpt), RstSibling: proto.Bool(true)}
-	if _, err := c.Restore(context.Background(), opts, nil, nil, nil, nil); err != nil {
+	opts := &criu_proto.CriuOpts{ImagesDir: proto.String(ckpt), RstSibling: proto.Bool(true)}
+	resp, err := c.Restore(context.Background(), opts, nil, nil, nil, nil)
+	if err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
-	r := readRecord(t, record)
+	r := readNsenterRecord(t, record)
 	if !r.RstSibling || !slices.Contains(r.Args, "pid,mnt") {
 		t.Fatalf("RstSibling %v args %v", r.RstSibling, r.Args)
 	}
-	p := c.TakeWrappedPayload()
-	if p == nil || p.HostPID <= 1 {
-		t.Fatalf("payload %+v", p)
+	pid, proc := c.RestoredProcess(resp)
+	if pid <= 1 || proc == nil {
+		t.Fatalf("pid=%d proc=%v", pid, proc)
 	}
-	_, _ = p.Proc.Wait()
+	_, _ = proc.Wait()
 }

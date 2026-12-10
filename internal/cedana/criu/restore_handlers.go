@@ -146,21 +146,12 @@ func Restore(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req
 
 		return nil, status.Errorf(codes.Internal, "failed CRIU restore: %v", err)
 	}
-	resp.PID = uint32(*criuResp.Pid)
-	wrapped := opts.CRIU.TakeWrappedPayload()
-	if wrapped != nil {
-		// The RPC gives the PID in the PID namespace of CRIU. Report the host PID.
-		resp.PID = uint32(wrapped.HostPID)
-	}
+	pid, waitProc := opts.CRIU.RestoredProcess(criuResp)
+	resp.PID = pid
 
 	if !reaper || req.Type == "process" {
 		opts.WG.Go(func() {
-			p, _ := os.FindProcess(int(resp.PID)) // always succeeds on linux
-			if wrapped != nil {
-				// The payload is a child of cedana-nsenter, which exits with its status.
-				p = wrapped.Proc
-			}
-			status, err := p.Wait()
+			status, err := waitProc.Wait()
 			if err != nil {
 				log.Trace().Err(err).Msg("process Wait()")
 			}

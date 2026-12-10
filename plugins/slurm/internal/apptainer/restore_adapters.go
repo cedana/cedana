@@ -17,7 +17,6 @@ import (
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/channel"
 	"github.com/cedana/cedana/pkg/types"
-	"github.com/cedana/cedana/plugins/slurm/pkg/keys"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 	"golang.org/x/sys/unix"
@@ -423,7 +422,7 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 		// The restore engine has the UID of the job in each mode.
 		nsList := spec.Namespaces.MaskListFor(uint32(os.Getuid()), uint32(os.Getuid()))
 		stageBase := fmt.Sprintf("/dev/shm/.cedana-%s", uuid.NewString()[:12])
-		opts.CRIU.SetNamespaceWrapper(nsenterPath, holderPIDInt, req.GetCriu().GetImagesDir(), stageBase, nsList)
+		opts.CRIU.SetLauncher(newNsenterLauncher(nsenterPath, holderPIDInt, req.GetCriu().GetImagesDir(), stageBase, nsList, spec.Namespaces))
 
 		log.Info().
 			Uint32("holder_pid", holder.PID).
@@ -431,8 +430,6 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 			Strs("namespaces", nsList).
 			Str("overlay_stage", stageDir).
 			Msg("Apptainer restore holder ready; configuring cedana-nsenter restore")
-
-		ctx = context.WithValue(ctx, keys.APPTAINER_NS_HANDLED_CONTEXT_KEY, apptainerHandledNamespaceMap(spec.Namespaces))
 
 		innerCode, err := next(ctx, opts, resp, req)
 		if err != nil {

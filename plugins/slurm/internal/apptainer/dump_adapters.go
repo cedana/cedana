@@ -15,9 +15,7 @@ import (
 	"github.com/cedana/cedana/pkg/overlay"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/plugins/slurm/internal/credentials"
-	"github.com/cedana/cedana/plugins/slurm/pkg/keys"
 	"github.com/google/uuid"
-	"github.com/opencontainers/runc/libcontainer/configs"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -29,31 +27,6 @@ var (
 	starterWaitMax  = 5 * time.Second
 	signalProcessFn = syscall.Kill
 )
-
-func apptainerHandledNamespaceMap(ns *NamespaceSpec) map[configs.NamespaceType]bool {
-	m := map[configs.NamespaceType]bool{
-		configs.NEWNS: true,
-	}
-	if ns == nil {
-		return m
-	}
-	if ns.PID {
-		m[configs.NEWPID] = true
-	}
-	if ns.NetLoopback {
-		m[configs.NEWNET] = true
-	}
-	if ns.IPC {
-		m[configs.NEWIPC] = true
-	}
-	if ns.UTS {
-		m[configs.NEWUTS] = true
-	}
-	if ns.Fakeroot || ns.UserNS {
-		m[configs.NEWUSER] = true
-	}
-	return m
-}
 
 func waitProcExit(pid uint32, timeout time.Duration) {
 	if pid == 0 {
@@ -149,15 +122,12 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 			return nil, status.Errorf(codes.Internal, "read the UID of the Apptainer payload %d: %v", pid, err)
 		}
 		nsList := nsSpec.MaskListFor(uint32(os.Getuid()), ownerUID)
-		// Before SetNamespaceWrapper and before the outer shell gets a signal.
+		// Before SetLauncher and before the outer shell gets a signal.
 		if err := refuseUserNamespaceOutside(nsSpec, uint32(os.Getuid()), ownerUID); err != nil {
 			return nil, err
 		}
 
-		opts.CRIU.SetNamespaceWrapper(nsenterPath, targetPID, hostCkptDir, stageBase, nsList)
-		if nsSpec != nil && nsSpec.PID && nsSpec.ContainerRootPID > 0 {
-			opts.CRIU.SetTargetPIDOverride(nsSpec.ContainerRootPID)
-		}
+		opts.CRIU.SetLauncher(newNsenterLauncher(nsenterPath, targetPID, hostCkptDir, stageBase, nsList, nsSpec))
 
 		log.Info().
 			Uint32("payload_pid", pid).
@@ -222,8 +192,6 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 				return nil
 			},
 		})
-
-		ctx = context.WithValue(ctx, keys.APPTAINER_NS_HANDLED_CONTEXT_KEY, apptainerHandledNamespaceMap(nsSpec))
 
 		return next(ctx, opts, resp, req)
 	}

@@ -1,7 +1,6 @@
 package criu
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -11,9 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"strconv"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -21,7 +18,6 @@ import (
 	"buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/rs/zerolog/log"
-	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -42,193 +38,10 @@ type Criu struct {
 	// teardown blocks forever once the restored tasks were killed while it still traced them.
 	failed bool
 
-	// Optional namespace wrapper (e.g. cedana-nsenter) used to run criu swrk inside an
-	// Apptainer container's mount (and optional pid/net/ipc/uts/user) namespaces.
-	nsWrap *nsWrapConfig
-	// The descriptors of the current wrapped request, and the payload of the last wrapped
-	// restore until the caller takes it
-	wrap           *wrapFiles
-	wrappedPayload *WrappedPayload
-	// The state of the wrapper of a RESTORE (wrapRestoring, ...), and the channel that ends
-	// the goroutine that watches the request context for it
-	wrapState atomic.Int32
-	wrapDone  chan struct{}
-}
-
-// States of the wrapper of a RESTORE. The request context decides its end until the
-// restore has the host PID. After that only the payload decides it.
-const (
-	wrapRestoring int32 = iota
-	wrapHasPayload
-	wrapKilled
-)
-
-// endWrapWatch ends the goroutine that watches the request context for a wrapped restore.
-func (c *Criu) endWrapWatch() {
-	if c.wrapDone != nil {
-		close(c.wrapDone)
-		c.wrapDone = nil
-	}
-}
-
-// wrapFiles holds the descriptors that a wrapped request gives to cedana-nsenter after
-// the RPC socket. The numbers are those in cedana-nsenter and in CRIU.
-type wrapFiles struct {
-	ckptDir                  *os.File // O_PATH of hostCkptDir. cedana-nsenter replaces it with the staged tree
-	conf                     *os.File // memfd for the CRIU configuration, sealed before the request
-	reportR                  *os.File // read end of the host PID pipe, RESTORE only
-	reportW                  *os.File
-	ckptFD, confFD, reportFD int
-}
-
-func (c *Criu) openWrapFiles(reqType criu.CriuReqType, swrkFD int) (*wrapFiles, error) {
-	w := &wrapFiles{ckptFD: swrkFD + 1, confFD: swrkFD + 2, reportFD: -1}
-	dirFD, err := unix.Open(c.nsWrap.hostCkptDir, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, fmt.Errorf("open checkpoint directory %s: %w", c.nsWrap.hostCkptDir, err)
-	}
-	w.ckptDir = os.NewFile(uintptr(dirFD), "cedana-ckpt-dir")
-	confFD, err := unix.MemfdCreate("cedana-criu-conf", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
-	if err != nil {
-		w.close()
-		return nil, fmt.Errorf("memfd_create: %w", err)
-	}
-	w.conf = os.NewFile(uintptr(confFD), "cedana-criu-conf")
-	if reqType == criu.CriuReqType_RESTORE {
-		if w.reportR, w.reportW, err = os.Pipe(); err != nil {
-			w.close()
-			return nil, err
-		}
-		w.reportFD = swrkFD + 3
-	}
-	return w, nil
-}
-
-// extra gives the files in the order of their numbers, after the RPC socket.
-func (w *wrapFiles) extra() []*os.File {
-	out := []*os.File{w.ckptDir, w.conf}
-	if w.reportW != nil {
-		out = append(out, w.reportW)
-	}
-	return out
-}
-
-func (w *wrapFiles) env() []string {
-	out := []string{
-		fmt.Sprintf("CEDANA_NSENTER_CKPT_FD=%d", w.ckptFD),
-		fmt.Sprintf("CEDANA_NSENTER_CONF_FD=%d", w.confFD),
-	}
-	if w.reportFD >= 0 {
-		out = append(out, fmt.Sprintf("CEDANA_NSENTER_REPORT_FD=%d", w.reportFD))
-	}
-	return out
-}
-
-// closeChildCopies closes the files that only the child needs, once it has its copies.
-func (w *wrapFiles) closeChildCopies() {
-	if w == nil {
-		return
-	}
-	for _, f := range []**os.File{&w.ckptDir, &w.reportW} {
-		if *f != nil {
-			(*f).Close()
-			*f = nil
-		}
-	}
-}
-
-func (w *wrapFiles) close() {
-	if w == nil {
-		return
-	}
-	w.closeChildCopies()
-	for _, f := range []**os.File{&w.conf, &w.reportR} {
-		if *f != nil {
-			(*f).Close()
-			*f = nil
-		}
-	}
-}
-
-// WrappedPayload is the restored root task of a wrapped restore. Proc is cedana-nsenter,
-// which is the parent of that task and exits with its status.
-type WrappedPayload struct {
-	HostPID int
-	Proc    *os.Process
-}
-
-// TakeWrappedPayload gives the payload of the last wrapped restore 1 time, or nil.
-func (c *Criu) TakeWrappedPayload() *WrappedPayload {
-	p := c.wrappedPayload
-	c.wrappedPayload = nil
-	return p
-}
-
-// WRAPPED_REPORT_TIMEOUT is how long a restore waits for the host PID after the RPC response.
-var WRAPPED_REPORT_TIMEOUT = 10 * time.Second
-
-// readWrappedPayload runs after a successful wrapped RESTORE response. criu swrk exits after
-// it answers, and cedana-nsenter then writes the host PID of the task that CRIU restored as
-// its child.
-func (c *Criu) readWrappedPayload() error {
-	if err := c.wrap.reportR.SetReadDeadline(time.Now().Add(WRAPPED_REPORT_TIMEOUT)); err != nil {
-		return err
-	}
-	line, err := bufio.NewReader(c.wrap.reportR).ReadString('\n')
-	pid, perr := strconv.Atoi(strings.TrimSpace(line))
-	if err != nil || perr != nil || pid <= 1 {
-		c.failed = true
-		c.wrapState.Store(wrapKilled)
-		_ = c.swrkCmd.Process.Kill()
-		return fmt.Errorf("cedana-nsenter gave no host PID of the restored task in %s: %w",
-			WRAPPED_REPORT_TIMEOUT, errors.Join(err, perr))
-	}
-	// From here on the request context does not end the wrapper: it is the parent of the
-	// payload, and it lives until the payload ends.
-	if !c.wrapState.CompareAndSwap(wrapRestoring, wrapHasPayload) {
-		c.failed = true
-		return fmt.Errorf("the request ended before cedana-nsenter gave the host PID")
-	}
-	c.wrappedPayload = &WrappedPayload{HostPID: pid, Proc: c.swrkCmd.Process}
-	return nil
-}
-
-type nsWrapConfig struct {
-	bin               string
-	targetPID         int
-	hostCkptDir       string
-	stageBase         string
-	namespaces        []string
-	targetPIDOverride int32
-}
-
-func (w *nsWrapConfig) nsCSV() string {
-	if len(w.namespaces) == 0 {
-		return "mnt"
-	}
-	return strings.Join(w.namespaces, ",")
-}
-
-func (w *nsWrapConfig) swrkCommand(swrkFD int) (string, []string) {
-	args := []string{
-		strconv.Itoa(w.targetPID),
-		w.hostCkptDir,
-		w.stageBase,
-	}
-	if csv := w.nsCSV(); csv != "" && csv != "mnt" {
-		args = append(args, csv)
-	}
-	args = append(args, "--", "swrk", strconv.Itoa(swrkFD))
-	return w.bin, args
-}
-
-func isWrappedReqType(reqType criu.CriuReqType) bool {
-	switch reqType {
-	case criu.CriuReqType_DUMP, criu.CriuReqType_RESTORE, criu.CriuReqType_PRE_DUMP:
-		return true
-	default:
-		return false
-	}
+	// Optional launcher customizing how criu swrk is spawned and waited on.
+	launcher SwrkLauncher
+	session  SwrkSession
+	restored *RestoredProcess
 }
 
 // SWRK_FAIL_GRACE is how long a failed operation waits for swrk to exit before killing it.
@@ -245,49 +58,6 @@ func MakeCriu() *Criu {
 // if it is in a non standard location
 func (c *Criu) SetCriuPath(path string) {
 	c.swrkPath = path
-}
-
-// SetMountNamespaceWrapper configures criu swrk to run inside targetPID's mount
-// namespace via bin (e.g. /usr/libexec/cedana/cedana-nsenter).
-func (c *Criu) SetMountNamespaceWrapper(bin string, targetPID int, hostCkptDir, stageBase string) {
-	c.SetNamespaceWrapper(bin, targetPID, hostCkptDir, stageBase, []string{"mnt"})
-}
-
-// SetNamespaceWrapper configures criu swrk to run inside targetPID's namespaces
-// (a subset of user,net,ipc,uts,pid,mnt; must include mnt) via bin.
-func (c *Criu) SetNamespaceWrapper(bin string, targetPID int, hostCkptDir, stageBase string, namespaces []string) {
-	var nsCopy []string
-	if len(namespaces) > 0 {
-		nsCopy = append([]string(nil), namespaces...)
-	} else {
-		nsCopy = []string{"mnt"}
-	}
-	var prevOverride int32
-	if c.nsWrap != nil {
-		prevOverride = c.nsWrap.targetPIDOverride
-	}
-	c.nsWrap = &nsWrapConfig{
-		bin:               bin,
-		targetPID:         targetPID,
-		hostCkptDir:       hostCkptDir,
-		stageBase:         stageBase,
-		namespaces:        nsCopy,
-		targetPIDOverride: prevOverride,
-	}
-}
-
-// SetTargetPIDOverride overrides the PID sent to CRIU in the DUMP/PRE_DUMP RPC
-// request (e.g. the container-inner NSpid when cedana-nsenter joins a child PID
-// namespace) without mutating the caller's host-PID CriuOpts.
-func (c *Criu) SetTargetPIDOverride(pid int32) {
-	if c.nsWrap != nil {
-		c.nsWrap.targetPIDOverride = pid
-	}
-}
-
-// ClearNamespaceWrapper disables any previously configured namespace wrapper.
-func (c *Criu) ClearNamespaceWrapper() {
-	c.nsWrap = nil
 }
 
 // Prepare sets up everything for the RPC communication to CRIU
@@ -310,36 +80,14 @@ func (c *Criu) prepareForReq(ctx context.Context, reqType criu.CriuReqType, stdi
 	srv := os.NewFile(uintptr(fds[1]), "criu-xprt-srv")
 	defer srv.Close()
 
-	swrkFD := 3 + len(extraFiles)
-	bin := c.swrkPath
-	args := []string{"swrk", strconv.Itoa(swrkFD)}
-	c.wrap.close()
-	c.wrap = nil
-	if c.nsWrap != nil && isWrappedReqType(reqType) {
-		bin, args = c.nsWrap.swrkCommand(swrkFD)
-		if c.wrap, err = c.openWrapFiles(reqType, swrkFD); err != nil {
-			clnNet.Close()
-			return err
-		}
-	}
-	// The wrapper of a restore becomes the parent of the restored payload and must live as
-	// long as it. A context watcher or a parent-death signal would kill it when the request
-	// ends or when the thread that started it ends, and the payload has a parent-death
-	// signal of its own, so it would die too.
-	wrappedRestore := c.wrap != nil && reqType == criu.CriuReqType_RESTORE
-	var cmd *exec.Cmd
-	if wrappedRestore {
-		cmd = exec.Command(bin, args...)
-	} else {
-		cmd = exec.CommandContext(ctx, bin, args...)
+	cmd, err := c.buildSwrkCmd(ctx, reqType, srv, extraFiles)
+	if err != nil {
+		clnNet.Close()
+		return err
 	}
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	cmd.Env = criuEnv()
-	if c.wrap != nil {
-		cmd.Env = append(cmd.Env, c.wrap.env()...)
-	}
 
 	// Keep what swrk says for the error if it fails, when nobody else is listening. A pipe of
 	// our own, as a writer would have exec copying in a goroutine that outlives Process.Wait.
@@ -350,19 +98,10 @@ func (c *Criu) prepareForReq(ctx context.Context, reqType criu.CriuReqType, stdi
 		c.swrkStderr, stderrW, err = os.Pipe()
 		if err != nil {
 			clnNet.Close()
-			c.wrap.close()
-			c.wrap = nil
+			c.closeSession()
 			return err
 		}
 		cmd.Stderr = stderrW
-	}
-	cmd.ExtraFiles = append(extraFiles, srv)
-	if c.wrap != nil {
-		cmd.ExtraFiles = append(cmd.ExtraFiles, c.wrap.extra()...)
-	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{}
-	if !wrappedRestore {
-		cmd.SysProcAttr.Pdeathsig = syscall.SIGKILL // kill even if server dies suddenly
 	}
 
 	// Pin this goroutine to its OS thread so that Pdeathsig does not
@@ -374,12 +113,10 @@ func (c *Criu) prepareForReq(ctx context.Context, reqType criu.CriuReqType, stdi
 	if stderrW != nil {
 		stderrW.Close() // the child has its copy
 	}
-	c.wrap.closeChildCopies()
 	if err != nil {
 		runtime.UnlockOSThread()
 		clnNet.Close()
-		c.wrap.close()
-		c.wrap = nil
+		c.closeSession()
 		if c.swrkStderr != nil {
 			c.swrkStderr.Close()
 			c.swrkStderr = nil
@@ -389,22 +126,8 @@ func (c *Criu) prepareForReq(ctx context.Context, reqType criu.CriuReqType, stdi
 
 	c.swrkCmd = cmd
 	c.swrkSk = clnNet.(*net.UnixConn)
-
-	// Until the restore has the host PID of the payload, the end of the request ends the
-	// wrapper. After that it does not.
-	c.endWrapWatch()
-	if wrappedRestore {
-		c.wrapState.Store(wrapRestoring)
-		c.wrapDone = make(chan struct{})
-		go func(p *os.Process, done <-chan struct{}) {
-			select {
-			case <-ctx.Done():
-				if c.wrapState.CompareAndSwap(wrapRestoring, wrapKilled) {
-					_ = p.Kill()
-				}
-			case <-done:
-			}
-		}(cmd.Process, c.wrapDone)
+	if c.session != nil {
+		c.session.OnStarted(ctx, cmd.Process)
 	}
 
 	// Read as it comes, or swrk blocks on a full pipe before it can answer
@@ -420,19 +143,13 @@ func (c *Criu) prepareForReq(ctx context.Context, reqType criu.CriuReqType, stdi
 // Cleanup cleans up
 func (c *Criu) Cleanup() error {
 	var errs []error
-	// The watcher of a wrapped restore ends after the wait below, so that the end of the
-	// request still ends a wrapper that gave no payload.
-	defer c.endWrapWatch()
+	defer c.closeSession()
 	if c.swrkCmd != nil {
 		if err := c.swrkSk.Close(); err != nil {
 			errs = append(errs, err)
 		}
 		c.swrkSk = nil
-		if c.wrappedPayload != nil {
-			// cedana-nsenter runs until the payload ends, and the restore handler waits
-			// for it. Its stderr pipe stays open, and the reader goroutine ends at end of file.
-			c.wrap.close()
-			c.wrap = nil
+		if c.restored != nil {
 			c.swrkCmd, c.swrkStderr = nil, nil
 			runtime.UnlockOSThread()
 			return errors.Join(errs...)
@@ -491,8 +208,6 @@ func (c *Criu) Cleanup() error {
 		c.swrkCmd = nil
 		runtime.UnlockOSThread()
 	}
-	c.wrap.close()
-	c.wrap = nil
 	return errors.Join(errs...)
 }
 
@@ -511,7 +226,7 @@ func externalsToConfig(opts *criu.CriuOpts) (string, error) {
 	}
 	defer f.Close()
 
-	buf, err := externalsConfig(opts)
+	buf, err := ExternalsConfig(opts)
 	if err != nil {
 		return f.Name(), err
 	}
@@ -522,32 +237,11 @@ func externalsToConfig(opts *criu.CriuOpts) (string, error) {
 	return f.Name(), nil
 }
 
-// externalsToConfigFD writes the config-safe keys of opts.External into conf, seals it,
-// and points opts.ConfigFile at the descriptor number that CRIU inherits. No directory
-// entry exists for the configuration, so no process can replace it.
-func externalsToConfigFD(opts *criu.CriuOpts, conf *os.File, wireFD int) error {
-	if len(opts.External) == 0 {
-		return nil
-	}
-	buf, err := externalsConfig(opts)
-	if err != nil {
-		return err
-	}
-	if _, err := conf.Write(buf); err != nil {
-		return fmt.Errorf("write CRIU config memfd: %w", err)
-	}
-	seals := unix.F_SEAL_WRITE | unix.F_SEAL_GROW | unix.F_SEAL_SHRINK | unix.F_SEAL_SEAL
-	if _, err := unix.FcntlInt(conf.Fd(), unix.F_ADD_SEALS, seals); err != nil {
-		return fmt.Errorf("seal CRIU config memfd: %w", err)
-	}
-	opts.ConfigFile = proto.String(fmt.Sprintf("/proc/self/fd/%d", wireFD))
-	return nil
-}
-
-// externalsConfig returns the CRIU configuration: the one opts.ConfigFile names, if any,
-// then an "external" line for each config-safe key of opts.External. It leaves the keys
-// that are not config-safe in opts.External.
-func externalsConfig(opts *criu.CriuOpts) ([]byte, error) {
+// ExternalsConfig deduplicates opts.External and returns the CRIU configuration: the one
+// opts.ConfigFile names, if any, then an "external" line for each config-safe key of
+// opts.External. Keys that are not config-safe stay in opts.External.
+func ExternalsConfig(opts *criu.CriuOpts) ([]byte, error) {
+	opts.External = dedupe(opts.External)
 	var buf bytes.Buffer
 	if prev := opts.GetConfigFile(); prev != "" {
 		b, err := os.ReadFile(prev)
@@ -661,29 +355,17 @@ func (c *Criu) doSwrkWithResp(
 	stdout, stderr io.Writer,
 	extraFiles ...*os.File,
 ) (resp *criu.CriuResp, retErr error) {
-	wrapped := c.nsWrap != nil && isWrappedReqType(reqType)
-	wireOpts := opts
-	if wrapped && opts != nil {
-		wireOpts = proto.CloneOf(opts)
-	}
-
 	req := criu.CriuReq{
 		Type: &reqType,
-		Opts: wireOpts,
+		Opts: opts,
 	}
 
 	if nfy != nil {
 		opts.NotifyScripts = proto.Bool(true)
-		if wireOpts != opts && wireOpts != nil {
-			wireOpts.NotifyScripts = proto.Bool(true)
-		}
 	}
 
 	if !utils.IsRootUser() && opts != nil {
 		opts.Unprivileged = proto.Bool(true)
-		if wireOpts != opts && wireOpts != nil {
-			wireOpts.Unprivileged = proto.Bool(true)
-		}
 	}
 
 	if features != nil {
@@ -738,20 +420,9 @@ func (c *Criu) doSwrkWithResp(
 	}
 
 	if opts != nil {
-		if wrapped {
-			// Re-clone after InitializeDump/InitializeRestore so any opts mutations made
-			// by notify callbacks (such as extra External entries) reach the wire request,
-			// while keeping caller's opts.ImagesDir pointing at hostCkptDir.
-			wireOpts = proto.CloneOf(opts)
-			// cedana-nsenter gives CRIU the staged checkpoint tree at this number, so no
-			// path below the job-owned stage base names the images directory.
-			wireOpts.ImagesDir = proto.String(fmt.Sprintf("/proc/self/fd/%d", c.wrap.ckptFD))
-			wireOpts.ImagesDirFd = proto.Int32(-1)
-			if c.nsWrap.targetPIDOverride > 0 && (reqType == criu.CriuReqType_DUMP || reqType == criu.CriuReqType_PRE_DUMP) {
-				wireOpts.Pid = proto.Int32(c.nsWrap.targetPIDOverride)
-			}
-			wireOpts.External = dedupe(wireOpts.External)
-			if err := externalsToConfigFD(wireOpts, c.wrap.conf, c.wrap.confFD); err != nil {
+		if c.session != nil {
+			wireOpts, err := c.session.PrepareOpts(opts)
+			if err != nil {
 				return nil, err
 			}
 			req.Opts = wireOpts
@@ -796,10 +467,13 @@ func (c *Criu) doSwrkWithResp(
 
 		respType := resp.GetType()
 		if respType != criu.CriuReqType_NOTIFY {
-			if wrapped && respType == criu.CriuReqType_RESTORE {
-				if err := c.readWrappedPayload(); err != nil {
+			if c.session != nil {
+				rp, err := c.session.OnResponse(resp)
+				if err != nil {
+					c.failed = true
 					return resp, err
 				}
+				c.restored = rp
 			}
 			break
 		}
