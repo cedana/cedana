@@ -160,7 +160,7 @@ func TestNsenterLauncherCommandAndReqTypes(t *testing.T) {
 		t.Fatalf("phase1 args=%v want %v", args, wantPhase1)
 	}
 
-	nsSpec := &NamespaceSpec{PID: true, ContainerRootPID: 30, Fakeroot: true}
+	nsSpec := &namespaceSpec{PID: true, ContainerRootPID: 30, Fakeroot: true}
 	l2 := newNsenterLauncher("/usr/libexec/cedana/cedana-nsenter", 1234, "/host/ckpt", "/dev/shm/.cedana-abc", []string{"user", "net", "ipc", "uts", "pid", "mnt"}, nsSpec)
 	if l2.targetPIDOverride != 30 {
 		t.Fatalf("targetPIDOverride=%d want 30", l2.targetPIDOverride)

@@ -18,20 +18,20 @@ import (
 )
 
 const (
-	ContainerSpecFile    = "apptainer_container.json"
-	DefaultNsenterPath   = "/usr/libexec/cedana/cedana-nsenter"
-	DefaultCriuBundleDir = "/usr/libexec/cedana/criu-bundle"
-	DefaultRecordDir     = "/tmp"
+	containerSpecFile    = "apptainer_container.json"
+	defaultNsenterPath   = "/usr/libexec/cedana/cedana-nsenter"
+	defaultCriuBundleDir = "/usr/libexec/cedana/criu-bundle"
+	defaultRecordDir     = "/tmp"
 )
 
 var (
 	procRoot  = "/proc"
-	recordDir = DefaultRecordDir
+	recordDir = defaultRecordDir
 )
 
-// LaunchRecord is the JSON metadata written by libcedana-apptainer.so when
+// launchRecord is the JSON metadata written by libcedana-apptainer.so when
 // intercepting execve/execveat of apptainer or singularity.
-type LaunchRecord struct {
+type launchRecord struct {
 	Version         int      `json:"version"`
 	JobID           string   `json:"job_id"`
 	StarterPID      int      `json:"starter_pid"`
@@ -46,9 +46,9 @@ type LaunchRecord struct {
 	PidShimInjected bool     `json:"pid_shim_injected"`
 }
 
-// ContainerSpec is persisted as apptainer_container.json inside the checkpoint
+// containerSpec is persisted as apptainer_container.json inside the checkpoint
 // directory so restore can recreate the matching holder container.
-type ContainerSpec struct {
+type containerSpec struct {
 	Version         int            `json:"version"`
 	Binary          string         `json:"binary"`
 	Subcommand      string         `json:"subcommand"`
@@ -59,13 +59,13 @@ type ContainerSpec struct {
 	Env             []string       `json:"env,omitempty"`
 	GPUEnabled      bool           `json:"gpu_enabled,omitempty"`
 	PidShimInjected bool           `json:"pid_shim_injected,omitempty"`
-	Overlay         *OverlaySpec   `json:"overlay,omitempty"`
-	Namespaces      *NamespaceSpec `json:"namespaces,omitempty"`
+	Overlay         *overlaySpec   `json:"overlay,omitempty"`
+	Namespaces      *namespaceSpec `json:"namespaces,omitempty"`
 }
 
-// SpecFromLaunchRecord builds a ContainerSpec from a LaunchRecord.
-func SpecFromLaunchRecord(rec *LaunchRecord) *ContainerSpec {
-	return &ContainerSpec{
+// specFromLaunchRecord builds a containerSpec from a launchRecord.
+func specFromLaunchRecord(rec *launchRecord) *containerSpec {
+	return &containerSpec{
 		Version:         1,
 		Binary:          rec.Binary,
 		Subcommand:      rec.Subcommand,
@@ -232,7 +232,7 @@ func readRecordNoFollow(p string, ownerUID uint32) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, maxLaunchRecordBytes))
 }
 
-func loadLaunchRecordFile(jobID, starterPID, ownerUID uint32) (*LaunchRecord, bool, error) {
+func loadLaunchRecordFile(jobID, starterPID, ownerUID uint32) (*launchRecord, bool, error) {
 	var candidates []string
 	if jobID > 0 {
 		candidates = append(candidates, filepath.Join(recordDir, fmt.Sprintf("cedana-apptainer-%d-%d.json", jobID, starterPID)))
@@ -248,7 +248,7 @@ func loadLaunchRecordFile(jobID, starterPID, ownerUID uint32) (*LaunchRecord, bo
 			}
 			return nil, true, err
 		}
-		var rec LaunchRecord
+		var rec launchRecord
 		if err := json.Unmarshal(raw, &rec); err != nil {
 			return nil, true, status.Errorf(codes.InvalidArgument, "invalid apptainer launch record %s: %v", p, err)
 		}
@@ -257,13 +257,13 @@ func loadLaunchRecordFile(jobID, starterPID, ownerUID uint32) (*LaunchRecord, bo
 	return nil, false, nil
 }
 
-// LookupLaunchForPayload walks the process ancestry of payloadPID to determine whether
+// lookupLaunchForPayload walks the process ancestry of payloadPID to determine whether
 // it is running inside an Apptainer container.
 //
 // Returns (nil, 0, 0, nil) when payloadPID is not inside an Apptainer container.
 // Otherwise returns (record, starterPID, shellPID, nil) where shellPID is the parent
 // of starterPID (the outer batch script shell).
-func LookupLaunchForPayload(payloadPID, jobID uint32) (*LaunchRecord, uint32, uint32, error) {
+func lookupLaunchForPayload(payloadPID, jobID uint32) (*launchRecord, uint32, uint32, error) {
 	ownerUID, err := readProcRealUID(payloadPID)
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("read uid for pid %d: %w", payloadPID, err)
@@ -305,7 +305,7 @@ func LookupLaunchForPayload(payloadPID, jobID uint32) (*LaunchRecord, uint32, ui
 	return nil, 0, 0, nil
 }
 
-func lookupHolderRecordByMntNs(payloadPID, jobID, ownerUID uint32) (*LaunchRecord, uint32, error) {
+func lookupHolderRecordByMntNs(payloadPID, jobID, ownerUID uint32) (*launchRecord, uint32, error) {
 	payloadMnt := readNsLink(payloadPID, "mnt")
 	if payloadMnt == "" {
 		return nil, 0, nil
@@ -323,13 +323,13 @@ func lookupHolderRecordByMntNs(payloadPID, jobID, ownerUID uint32) (*LaunchRecor
 		if err != nil {
 			continue
 		}
-		var rec LaunchRecord
+		var rec launchRecord
 		if err := json.Unmarshal(raw, &rec); err != nil || rec.StarterPID <= 1 || rec.StarterPID > math.MaxInt32 {
 			continue
 		}
 		starterPID := uint32(int32(rec.StarterPID))
 		// The job user writes the record: the PID in it must be an Apptainer starter, as
-		// in the ancestor walk of LookupLaunchForPayload.
+		// in the ancestor walk of lookupLaunchForPayload.
 		if comm := readProcComm(starterPID); comm != "starter" && comm != "starter-suid" {
 			continue
 		}
@@ -342,9 +342,9 @@ func lookupHolderRecordByMntNs(payloadPID, jobID, ownerUID uint32) (*LaunchRecor
 	return nil, 0, nil
 }
 
-// ValidateLiveContainer checks that the recorded launch command is supported and
+// validateLiveContainer checks that the recorded launch command is supported and
 // the container image path still exists on disk.
-func ValidateLiveContainer(rec *LaunchRecord) error {
+func validateLiveContainer(rec *launchRecord) error {
 	if rec == nil {
 		return status.Error(codes.InvalidArgument, "nil apptainer launch record")
 	}
@@ -364,37 +364,37 @@ func ValidateLiveContainer(rec *LaunchRecord) error {
 	return nil
 }
 
-// SaveSpecToDump writes apptainer_container.json to the dump filesystem.
-func SaveSpecToDump(dump afero.Fs, spec *ContainerSpec) error {
+// saveSpecToDump writes apptainer_container.json to the dump filesystem.
+func saveSpecToDump(dump afero.Fs, spec *containerSpec) error {
 	if dump == nil {
 		return status.Error(codes.Internal, "dump filesystem is nil")
 	}
 	data, err := json.MarshalIndent(spec, "", "  ")
 	if err != nil {
-		return fmt.Errorf("marshal %s: %w", ContainerSpecFile, err)
+		return fmt.Errorf("marshal %s: %w", containerSpecFile, err)
 	}
-	if err := afero.WriteFile(dump, ContainerSpecFile, data, 0o600); err != nil {
-		return fmt.Errorf("write %s: %w", ContainerSpecFile, err)
+	if err := afero.WriteFile(dump, containerSpecFile, data, 0o600); err != nil {
+		return fmt.Errorf("write %s: %w", containerSpecFile, err)
 	}
 	return nil
 }
 
-// LoadSpecFromDump reads apptainer_container.json from the dump filesystem.
+// loadSpecFromDump reads apptainer_container.json from the dump filesystem.
 // Returns (nil, nil) if the checkpoint does not contain Apptainer metadata.
-func LoadSpecFromDump(dump afero.Fs) (*ContainerSpec, error) {
+func loadSpecFromDump(dump afero.Fs) (*containerSpec, error) {
 	if dump == nil {
 		return nil, nil
 	}
-	raw, err := afero.ReadFile(dump, ContainerSpecFile)
+	raw, err := afero.ReadFile(dump, containerSpecFile)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("read %s: %w", ContainerSpecFile, err)
+		return nil, fmt.Errorf("read %s: %w", containerSpecFile, err)
 	}
-	var spec ContainerSpec
+	var spec containerSpec
 	if err := json.Unmarshal(raw, &spec); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", ContainerSpecFile, err)
+		return nil, fmt.Errorf("parse %s: %w", containerSpecFile, err)
 	}
 	return &spec, nil
 }

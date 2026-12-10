@@ -41,7 +41,7 @@ func TestPrepareApptainerForDumpRefusesRealUserNamespace(t *testing.T) {
 	signalled := false
 	signalProcessFn = func(int, syscall.Signal) error { signalled = true; return nil }
 
-	raw, _ := json.Marshal(LaunchRecord{Version: 1, JobID: f[2], StarterPID: starter, Binary: "apptainer",
+	raw, _ := json.Marshal(launchRecord{Version: 1, JobID: f[2], StarterPID: starter, Binary: "apptainer",
 		Subcommand: "exec", ContainerArgs: []string{"--userns"}, ImagePath: f[3], WorkDir: "/tmp"})
 	if err := os.WriteFile(filepath.Join(recordDir, "cedana-apptainer-"+f[2]+"-"+f[1]+".json"), raw, 0o600); err != nil {
 		t.Fatal(err)

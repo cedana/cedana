@@ -28,7 +28,7 @@ func capLines(t *testing.T, path string) map[string]string {
 	return out
 }
 
-// T28: the holder that LaunchHolder starts has CapInh, CapPrm, CapEff, and CapAmb equal to 0,
+// T28: the holder that launchHolder starts has CapInh, CapPrm, CapEff, and CapAmb equal to 0,
 // and the engine has its ambient set after the launch. The test is meaningful when the test
 // process has inheritable and ambient capabilities, as the restore engine has in
 // UNPRIVILEGED=1 mode: run it under setpriv --inh-caps/--ambient-caps as a non-root user.
@@ -72,15 +72,15 @@ while true; do sleep 0.05; done
 	before := threadCaps(t)
 	if strings.Trim(before["CapAmb"], "0") == "" {
 		// Without an ambient capability the holder has none in each case, and the test
-		// would pass for a LaunchHolder that drops nothing.
+		// would pass for a launchHolder that drops nothing.
 		t.Skip("the test process has no ambient capability: run it under setpriv --inh-caps=+sys_ptrace --ambient-caps=+sys_ptrace")
 	}
 
-	h, err := LaunchHolder(context.Background(), &ContainerSpec{
+	h, err := launchHolder(context.Background(), &containerSpec{
 		Version: 1, Binary: fake, Subcommand: "exec", ImagePath: sif, WorkDir: tmp,
 	}, "", 801)
 	if err != nil {
-		t.Fatalf("LaunchHolder: %v", err)
+		t.Fatalf("launchHolder: %v", err)
 	}
 	defer h.Stop()
 
@@ -138,11 +138,11 @@ func TestLaunchHolderRealApptainer(t *testing.T) {
 	if err != nil {
 		t.Skip(err)
 	}
-	h, err := LaunchHolder(context.Background(), &ContainerSpec{
+	h, err := launchHolder(context.Background(), &containerSpec{
 		Version: 1, Binary: bin, Subcommand: "exec", ImagePath: sif, WorkDir: t.TempDir(),
 	}, "", 802)
 	if err != nil {
-		t.Fatalf("LaunchHolder: %v", err)
+		t.Fatalf("launchHolder: %v", err)
 	}
 	defer h.Stop()
 	time.Sleep(2 * time.Second)

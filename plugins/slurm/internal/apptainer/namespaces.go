@@ -14,10 +14,10 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// NamespaceSpec captures optional Apptainer namespace isolation active on the
+// namespaceSpec captures optional Apptainer namespace isolation active on the
 // container payload (Phase 2b: --pid, --containall, --ipc, --uts, --net --network=none,
 // --fakeroot, and unprivileged user namespaces).
-type NamespaceSpec struct {
+type namespaceSpec struct {
 	PID              bool   `json:"pid,omitempty"`
 	ContainerRootPID int32  `json:"container_root_pid,omitempty"`
 	IPC              bool   `json:"ipc,omitempty"`
@@ -33,7 +33,7 @@ type NamespaceSpec struct {
 // user namespace of the payload: a root-mapped --fakeroot container and a caller that has
 // the UID of the job. In each other case cedana-nsenter stays in the initial user
 // namespace and keeps its capabilities there.
-func (n *NamespaceSpec) MaskListFor(callerUID, jobUID uint32) []string {
+func (n *namespaceSpec) MaskListFor(callerUID, jobUID uint32) []string {
 	if n == nil {
 		return []string{"mnt"}
 	}
@@ -61,7 +61,7 @@ func (n *NamespaceSpec) MaskListFor(callerUID, jobUID uint32) []string {
 // cedana-nsenter does not join. CRIU v4.3-cedana.01 cannot dump the tasks of a user
 // namespace from outside it (trial of 2026-12-09). The cases are a 1-to-1 --userns map in
 // each mode and --fakeroot with a root engine. The job continues.
-func refuseUserNamespaceOutside(n *NamespaceSpec, callerUID, jobUID uint32) error {
+func refuseUserNamespaceOutside(n *namespaceSpec, callerUID, jobUID uint32) error {
 	if n == nil || (!n.Fakeroot && !n.UserNS) {
 		return nil
 	}
@@ -78,7 +78,7 @@ func refuseUserNamespaceOutside(n *NamespaceSpec, callerUID, jobUID uint32) erro
 }
 
 // MaskCSV formats MaskListFor as a comma-separated string for cedana-nsenter.
-func (n *NamespaceSpec) MaskCSV(callerUID, jobUID uint32) string {
+func (n *namespaceSpec) MaskCSV(callerUID, jobUID uint32) string {
 	return strings.Join(n.MaskListFor(callerUID, jobUID), ",")
 }
 
@@ -175,12 +175,12 @@ func extractHostnameArg(args []string) string {
 	return ""
 }
 
-// InspectNamespaces detects optional Apptainer namespaces (pid, ipc, uts, net, user/fakeroot)
+// inspectNamespaces detects optional Apptainer namespaces (pid, ipc, uts, net, user/fakeroot)
 // by comparing payloadPID's /proc/<pid>/ns/* links against shellPID's namespaces.
 // Refuses CNI non-loopback --net containers.
 // Returns (nil, nil) when only the mount namespace is isolated (phase-1 behavior).
-func InspectNamespaces(payloadPID, shellPID uint32, rec *LaunchRecord) (*NamespaceSpec, error) {
-	spec := &NamespaceSpec{}
+func inspectNamespaces(payloadPID, shellPID uint32, rec *launchRecord) (*namespaceSpec, error) {
+	spec := &namespaceSpec{}
 	anyIsolated := false
 	refPID := shellPID
 	if refPID == 0 {

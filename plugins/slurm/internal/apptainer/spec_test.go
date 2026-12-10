@@ -52,7 +52,7 @@ func TestLookupLaunchForPayloadAndSpecRoundTrip(t *testing.T) {
 	setupFakeProc(t, procRoot, 104, 103, "python3", uid)
 
 	// Without record -> starter-suid detected with actionable FailedPrecondition.
-	_, _, _, err := LookupLaunchForPayload(104, 555)
+	_, _, _, err := lookupLaunchForPayload(104, 555)
 	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "no Cedana launch record") {
 		t.Fatalf("expected missing-record FailedPrecondition, got %v", err)
 	}
@@ -62,7 +62,7 @@ func TestLookupLaunchForPayloadAndSpecRoundTrip(t *testing.T) {
 	if err := os.WriteFile(sif, []byte("sif"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rec := LaunchRecord{
+	rec := launchRecord{
 		Version:       1,
 		JobID:         "555",
 		StarterPID:    101,
@@ -78,35 +78,35 @@ func TestLookupLaunchForPayloadAndSpecRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gotRec, starterPID, shellPID, err := LookupLaunchForPayload(104, 555)
+	gotRec, starterPID, shellPID, err := lookupLaunchForPayload(104, 555)
 	if err != nil {
-		t.Fatalf("LookupLaunchForPayload: %v", err)
+		t.Fatalf("lookupLaunchForPayload: %v", err)
 	}
 	if starterPID != 101 || shellPID != 100 || gotRec.ImagePath != sif {
 		t.Fatalf("starter=%d shell=%d rec=%+v", starterPID, shellPID, gotRec)
 	}
-	if err := ValidateLiveContainer(gotRec); err != nil {
-		t.Fatalf("ValidateLiveContainer: %v", err)
+	if err := validateLiveContainer(gotRec); err != nil {
+		t.Fatalf("validateLiveContainer: %v", err)
 	}
 
 	// Non-Apptainer process returns (nil, 0, 0, nil).
 	setupFakeProc(t, procRoot, 200, 100, "python3", uid)
-	nonRec, sp, shp, err := LookupLaunchForPayload(200, 555)
+	nonRec, sp, shp, err := lookupLaunchForPayload(200, 555)
 	if err != nil || nonRec != nil || sp != 0 || shp != 0 {
 		t.Fatalf("non-apptainer: rec=%v sp=%d shp=%d err=%v", nonRec, sp, shp, err)
 	}
 
 	// Save & load spec from DumpFs (and verify absent returns nil, nil).
 	dumpFs := afero.NewMemMapFs()
-	loaded, err := LoadSpecFromDump(dumpFs)
+	loaded, err := loadSpecFromDump(dumpFs)
 	if err != nil || loaded != nil {
 		t.Fatalf("absent spec: loaded=%v err=%v", loaded, err)
 	}
-	spec := SpecFromLaunchRecord(gotRec)
-	if err := SaveSpecToDump(dumpFs, spec); err != nil {
+	spec := specFromLaunchRecord(gotRec)
+	if err := saveSpecToDump(dumpFs, spec); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err = LoadSpecFromDump(dumpFs)
+	loaded, err = loadSpecFromDump(dumpFs)
 	if err != nil || loaded == nil || loaded.ImagePath != sif {
 		t.Fatalf("loaded spec=%+v err=%v", loaded, err)
 	}
@@ -127,11 +127,11 @@ func TestLaunchRecordNeedsStarterAndShellSignalRules(t *testing.T) {
 	setupFakeProc(t, procRoot, 301, 300, "cedana-slurm-ta", uid)
 	setupFakeProc(t, procRoot, 302, 301, "bash", uid)
 	setupFakeProc(t, procRoot, 303, 302, "python3", uid)
-	raw, _ := json.Marshal(LaunchRecord{Version: 1, JobID: "900", StarterPID: 302, Subcommand: "exec", ImagePath: "/x.sif"})
+	raw, _ := json.Marshal(launchRecord{Version: 1, JobID: "900", StarterPID: 302, Subcommand: "exec", ImagePath: "/x.sif"})
 	if err := os.WriteFile(filepath.Join(recordDir, "cedana-apptainer-900-302.json"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rec, starter, _, err := LookupLaunchForPayload(303, 900)
+	rec, starter, _, err := lookupLaunchForPayload(303, 900)
 	if err != nil || rec != nil || starter != 0 {
 		t.Fatalf("record for bash: rec=%+v starter=%d err=%v", rec, starter, err)
 	}
@@ -162,7 +162,7 @@ func TestLaunchRecordReadRules(t *testing.T) {
 	uid := uint32(os.Getuid())
 
 	secret := filepath.Join(t.TempDir(), "secret.json")
-	raw, _ := json.Marshal(LaunchRecord{Version: 1, JobID: "900", StarterPID: 500, Subcommand: "exec", ImagePath: "/x.sif"})
+	raw, _ := json.Marshal(launchRecord{Version: 1, JobID: "900", StarterPID: 500, Subcommand: "exec", ImagePath: "/x.sif"})
 	if err := os.WriteFile(secret, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestLaunchRecordReadRules(t *testing.T) {
 	setupFakeProc(t, procRoot, 610, 1, "python3", uid)
 	nsLink(601, "mnt:[4026532999]")
 	nsLink(610, "mnt:[4026532999]")
-	raw, _ = json.Marshal(LaunchRecord{Version: 1, JobID: "900", StarterPID: 600, Subcommand: "exec", ImagePath: "/x.sif"})
+	raw, _ = json.Marshal(launchRecord{Version: 1, JobID: "900", StarterPID: 600, Subcommand: "exec", ImagePath: "/x.sif"})
 	if err := os.WriteFile(filepath.Join(recordDir, "cedana-apptainer-900-600.json"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}

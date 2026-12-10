@@ -22,8 +22,8 @@ import (
 )
 
 var (
-	nsenterPath     = DefaultNsenterPath
-	criuBundleDir   = DefaultCriuBundleDir
+	nsenterPath     = defaultNsenterPath
+	criuBundleDir   = defaultCriuBundleDir
 	starterWaitMax  = 5 * time.Second
 	signalProcessFn = syscall.Kill
 )
@@ -65,7 +65,7 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 		pid := details.GetPID()
 		jobID := details.GetJobID()
 
-		rec, starterPID, shellPID, err := LookupLaunchForPayload(pid, jobID)
+		rec, starterPID, shellPID, err := lookupLaunchForPayload(pid, jobID)
 		if err != nil {
 			return nil, err
 		}
@@ -73,25 +73,25 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 			return next(ctx, opts, resp, req)
 		}
 
-		if err := ValidateLiveContainer(rec); err != nil {
+		if err := validateLiveContainer(rec); err != nil {
 			return nil, err
 		}
 		uid, gid, groups, err := jobCreds(resp.GetState())
 		if err != nil {
 			return nil, err
 		}
-		// In root mode 2 calls use the file-system credentials of the job: InspectOverlay
+		// In root mode 2 calls use the file-system credentials of the job: inspectOverlay
 		// here, which reads paths of the launch record, and DumpUpperDir in PostDumpFunc,
 		// which reads the upper directory and writes the rw-layer files. The other reads
 		// and writes of this adapter run as root.
-		var ovSpec *OverlaySpec
+		var ovSpec *overlaySpec
 		if err := credentials.RunAsJobUser(uid, gid, groups, func() (e error) {
-			ovSpec, e = InspectOverlay(pid, starterPID, rec)
+			ovSpec, e = inspectOverlay(pid, starterPID, rec)
 			return e
 		}); err != nil {
 			return nil, err
 		}
-		nsSpec, err := InspectNamespaces(pid, shellPID, rec)
+		nsSpec, err := inspectNamespaces(pid, shellPID, rec)
 		if err != nil {
 			return nil, err
 		}
@@ -102,12 +102,12 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 				nsenterPath, err)
 		}
 
-		spec := SpecFromLaunchRecord(rec)
+		spec := specFromLaunchRecord(rec)
 		spec.Overlay = ovSpec
 		spec.Namespaces = nsSpec
 
-		if err := SaveSpecToDump(opts.DumpFs, spec); err != nil {
-			return nil, status.Errorf(codes.Internal, "save %s: %v", ContainerSpecFile, err)
+		if err := saveSpecToDump(opts.DumpFs, spec); err != nil {
+			return nil, status.Errorf(codes.Internal, "save %s: %v", containerSpecFile, err)
 		}
 
 		targetPID, ok := pidToInt(pid)
@@ -165,14 +165,14 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 				return credentials.RunAsJobUser(uid, gid, groups, func() error {
 					written, err := overlay.DumpUpperDir(ctx, dumpFs, ovSpec.HostUpperPath, overlay.DumpOpts{
 						SkipMounts: apptainerOverlaySkipMounts,
-						MaxBytes:   MaxOverlaySize(),
+						MaxBytes:   maxOverlaySize(),
 					})
 					if err != nil {
 						return fmt.Errorf("dump apptainer writable overlay upperdir: %w", err)
 					}
 					spec.Overlay.UpperBytes = written
-					if err := SaveSpecToDump(dumpFs, spec); err != nil {
-						return fmt.Errorf("update %s with overlay size: %w", ContainerSpecFile, err)
+					if err := saveSpecToDump(dumpFs, spec); err != nil {
+						return fmt.Errorf("update %s with overlay size: %w", containerSpecFile, err)
 					}
 					return nil
 				})

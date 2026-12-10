@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	OverlayMaxSizeEnv     = "CEDANA_APPTAINER_OVERLAY_MAX_SIZE"
-	OverlayStageDirEnv    = "CEDANA_APPTAINER_OVERLAY_STAGE_DIR"
-	DefaultOverlayMaxSize = uint64(512 << 20) // 512 MiB
+	overlayMaxSizeEnv     = "CEDANA_APPTAINER_OVERLAY_MAX_SIZE"
+	overlayStageDirEnv    = "CEDANA_APPTAINER_OVERLAY_STAGE_DIR"
+	defaultOverlayMaxSize = uint64(512 << 20) // 512 MiB
 )
 
 var apptainerOverlaySkipMounts = []string{
@@ -27,19 +27,19 @@ var apptainerOverlaySkipMounts = []string{
 	"/.cedana-ready",
 }
 
-type OverlayMode string
+type overlayMode string
 
 const (
-	OverlayNone          OverlayMode = ""
-	OverlayWritableTmpfs OverlayMode = "writable-tmpfs"
-	OverlayWritableDir   OverlayMode = "writable-dir"
-	OverlayReadOnly      OverlayMode = "read-only"
+	overlayNone          overlayMode = ""
+	overlayWritableTmpfs overlayMode = "writable-tmpfs"
+	overlayWritableDir   overlayMode = "writable-dir"
+	overlayReadOnly      overlayMode = "read-only"
 )
 
-// OverlaySpec describes the container's overlay configuration captured at dump time
+// overlaySpec describes the container's overlay configuration captured at dump time
 // and restored before launching the holder container.
-type OverlaySpec struct {
-	Mode             OverlayMode `json:"mode"`
+type overlaySpec struct {
+	Mode             overlayMode `json:"mode"`
 	Backend          string      `json:"backend,omitempty"`
 	OriginalArgIndex int         `json:"original_arg_index,omitempty"`
 	ReadOnlyPaths    []string    `json:"read_only_paths,omitempty"`
@@ -50,18 +50,18 @@ type OverlaySpec struct {
 }
 
 // IsWritable reports whether the overlay captures mutable upper-layer state into rw-layer batches.
-func (o *OverlaySpec) IsWritable() bool {
-	return o != nil && (o.Mode == OverlayWritableTmpfs || o.Mode == OverlayWritableDir)
+func (o *overlaySpec) IsWritable() bool {
+	return o != nil && (o.Mode == overlayWritableTmpfs || o.Mode == overlayWritableDir)
 }
 
-// MaxOverlaySize reads CEDANA_APPTAINER_OVERLAY_MAX_SIZE (bytes or K/M/G suffix),
+// maxOverlaySize reads CEDANA_APPTAINER_OVERLAY_MAX_SIZE (bytes or K/M/G suffix),
 // defaulting to 512 MiB when unset or invalid.
-func MaxOverlaySize() uint64 {
-	raw := strings.TrimSpace(os.Getenv(OverlayMaxSizeEnv))
+func maxOverlaySize() uint64 {
+	raw := strings.TrimSpace(os.Getenv(overlayMaxSizeEnv))
 	if raw == "" {
-		return DefaultOverlayMaxSize
+		return defaultOverlayMaxSize
 	}
-	return parseByteSize(raw, DefaultOverlayMaxSize)
+	return parseByteSize(raw, defaultOverlayMaxSize)
 }
 
 func parseByteSize(raw string, fallback uint64) uint64 {
@@ -164,10 +164,10 @@ func hasEnvTruthy(env []string, keys ...string) bool {
 
 const unsupportedWritableMsg = "apptainer --writable and mutable ext3 --overlay images are not checkpointable; use --writable-tmpfs, --overlay <dir>, --overlay <img.ext3>:ro, or --bind"
 
-// InspectOverlay classifies the container's overlay configuration from both the
+// inspectOverlay classifies the container's overlay configuration from both the
 // recorded CLI flags and live /proc/<pid>/mountinfo, locates the host-accessible
-// upperdir for writable modes, and enforces MaxOverlaySize().
-func InspectOverlay(payloadPID, starterPID uint32, rec *LaunchRecord) (*OverlaySpec, error) {
+// upperdir for writable modes, and enforces maxOverlaySize().
+func inspectOverlay(payloadPID, starterPID uint32, rec *launchRecord) (*overlaySpec, error) {
 	if rec == nil {
 		return nil, nil
 	}
@@ -246,8 +246,8 @@ func InspectOverlay(payloadPID, starterPID uint32, rec *LaunchRecord) (*OverlayS
 		if err := checkRecordedUpperDir(upperPath, starterPID, rootMnt); err != nil {
 			return nil, err
 		}
-		spec := &OverlaySpec{
-			Mode:             OverlayWritableDir,
+		spec := &overlaySpec{
+			Mode:             overlayWritableDir,
 			Backend:          detectOverlayBackend(rootMnt.FSType),
 			OriginalArgIndex: writableArgIdx,
 			ReadOnlyPaths:    readOnlyPaths,
@@ -265,8 +265,8 @@ func InspectOverlay(payloadPID, starterPID uint32, rec *LaunchRecord) (*OverlayS
 		if err != nil {
 			return nil, err
 		}
-		spec := &OverlaySpec{
-			Mode:          OverlayWritableTmpfs,
+		spec := &overlaySpec{
+			Mode:          overlayWritableTmpfs,
 			Backend:       backend,
 			ReadOnlyPaths: readOnlyPaths,
 			HostUpperPath: upperPath,
@@ -279,8 +279,8 @@ func InspectOverlay(payloadPID, starterPID uint32, rec *LaunchRecord) (*OverlayS
 
 	// Read-only --overlay <path>:ro only
 	if len(readOnlyPaths) > 0 {
-		return &OverlaySpec{
-			Mode:          OverlayReadOnly,
+		return &overlaySpec{
+			Mode:          overlayReadOnly,
 			ReadOnlyPaths: readOnlyPaths,
 		}, nil
 	}
@@ -290,7 +290,7 @@ func InspectOverlay(payloadPID, starterPID uint32, rec *LaunchRecord) (*OverlayS
 
 // recordPath gives the host path that a path value of the launch record names. Apptainer
 // resolves a relative value against the working directory of the launch, which the record has.
-func recordPath(rec *LaunchRecord, val string) string {
+func recordPath(rec *launchRecord, val string) string {
 	if val == "" || filepath.IsAbs(val) || rec == nil || rec.WorkDir == "" {
 		return val
 	}
@@ -465,16 +465,16 @@ func findFuseOverlayfsUpperArg(starterPID uint32) string {
 	return ""
 }
 
-func enforceOverlaySizeLimit(spec *OverlaySpec) error {
+func enforceOverlaySizeLimit(spec *overlaySpec) error {
 	size, err := overlay.UpperDirContentSize(spec.HostUpperPath, apptainerOverlaySkipMounts)
 	if err != nil {
 		return fmt.Errorf("measure apptainer overlay upperdir %s: %w", spec.HostUpperPath, err)
 	}
-	limit := MaxOverlaySize()
+	limit := maxOverlaySize()
 	if limit > 0 && size > limit {
 		return status.Errorf(codes.FailedPrecondition,
 			"apptainer writable overlay holds %d bytes, exceeding limit %d (set %s or write large outputs to a --bind directory)",
-			size, limit, OverlayMaxSizeEnv)
+			size, limit, overlayMaxSizeEnv)
 	}
 	spec.UpperBytes = size
 	return nil

@@ -62,7 +62,7 @@ func TestPrepareApptainerForDumpStopAndResumeCoordination(t *testing.T) {
 	if err := os.WriteFile(sif, []byte("sif"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rec := LaunchRecord{
+	rec := launchRecord{
 		Version:       1,
 		JobID:         "700",
 		StarterPID:    501,
@@ -129,7 +129,7 @@ func TestPrepareApptainerForDumpStopAndResumeCoordination(t *testing.T) {
 	if !slices.Equal(gotSigs, wantSigs) {
 		t.Fatalf("signals on success=%+v want %+v", gotSigs, wantSigs)
 	}
-	spec, err := LoadSpecFromDump(dumpFs)
+	spec, err := loadSpecFromDump(dumpFs)
 	if err != nil || spec == nil || spec.ImagePath != sif {
 		t.Fatalf("saved spec=%+v err=%v", spec, err)
 	}
@@ -155,16 +155,16 @@ func TestPrepareApptainerForDumpStopAndResumeCoordination(t *testing.T) {
 
 func TestRewriteHolderOverlayArgsAndStageOverlay(t *testing.T) {
 	// Writable tmpfs rewrite.
-	got := RewriteHolderOverlayArgs([]string{"--bind", "/scratch", "--writable-tmpfs", "--contain"}, &OverlaySpec{Mode: OverlayWritableTmpfs}, "/dev/shm/.cedana-ovl-1-abc")
+	got := rewriteHolderOverlayArgs([]string{"--bind", "/scratch", "--writable-tmpfs", "--contain"}, &overlaySpec{Mode: overlayWritableTmpfs}, "/dev/shm/.cedana-ovl-1-abc")
 	want := []string{"--bind", "/scratch", "--contain", "--overlay", "/dev/shm/.cedana-ovl-1-abc"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("writable-tmpfs rewrite=%v want %v", got, want)
 	}
 
 	// Writable dir rewrite preserves :ro overlays and replaces only writable dir.
-	got = RewriteHolderOverlayArgs(
+	got = rewriteHolderOverlayArgs(
 		[]string{"--overlay", "/ro/layer.img:ro", "--overlay", "/orig/dir"},
-		&OverlaySpec{Mode: OverlayWritableDir, OriginalArgIndex: 2},
+		&overlaySpec{Mode: overlayWritableDir, OriginalArgIndex: 2},
 		"/dev/shm/.cedana-ovl-1-def",
 	)
 	want = []string{"--overlay", "/ro/layer.img:ro", "--overlay", "/dev/shm/.cedana-ovl-1-def"}
@@ -172,7 +172,7 @@ func TestRewriteHolderOverlayArgsAndStageOverlay(t *testing.T) {
 		t.Fatalf("writable-dir rewrite=%v want %v", got, want)
 	}
 
-	// StageOverlayForRestore round-trip from dumped upperdir.
+	// stageOverlayForRestore round-trip from dumped upperdir.
 	ctx := context.Background()
 	srcUpper := t.TempDir()
 	if err := os.WriteFile(filepath.Join(srcUpper, "note.txt"), []byte("restored-from-rw-layer"), 0o644); err != nil {
@@ -184,10 +184,10 @@ func TestRewriteHolderOverlayArgsAndStageOverlay(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Setenv(OverlayStageDirEnv, t.TempDir())
-	stageDir, err := StageOverlayForRestore(ctx, dumpFs, &OverlaySpec{Mode: OverlayWritableTmpfs, UpperBytes: written}, 42)
+	t.Setenv(overlayStageDirEnv, t.TempDir())
+	stageDir, err := stageOverlayForRestore(ctx, dumpFs, &overlaySpec{Mode: overlayWritableTmpfs, UpperBytes: written}, 42)
 	if err != nil {
-		t.Fatalf("StageOverlayForRestore: %v", err)
+		t.Fatalf("stageOverlayForRestore: %v", err)
 	}
 	defer os.RemoveAll(stageDir)
 
@@ -199,11 +199,11 @@ func TestRewriteHolderOverlayArgsAndStageOverlay(t *testing.T) {
 		t.Fatalf("missing work dir in stage: %v", err)
 	}
 
-	// Missing rw-layer.manifest must fail StageOverlayForRestore rather than returning an empty upperdir.
+	// Missing rw-layer.manifest must fail stageOverlayForRestore rather than returning an empty upperdir.
 	stageParent := t.TempDir()
-	t.Setenv(OverlayStageDirEnv, stageParent)
+	t.Setenv(overlayStageDirEnv, stageParent)
 	emptyDumpFs := afero.NewMemMapFs()
-	badStage, err := StageOverlayForRestore(ctx, emptyDumpFs, &OverlaySpec{Mode: OverlayWritableTmpfs, UpperBytes: 64}, 99)
+	badStage, err := stageOverlayForRestore(ctx, emptyDumpFs, &overlaySpec{Mode: overlayWritableTmpfs, UpperBytes: 64}, 99)
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("expected FailedPrecondition for missing rw-layer.manifest, got stage=%q err=%v", badStage, err)
 	}
@@ -260,7 +260,7 @@ while true; do sleep 0.05; done
 	}
 
 	dumpFs := afero.NewMemMapFs()
-	spec := &ContainerSpec{
+	spec := &containerSpec{
 		Version:       1,
 		Binary:        fakeApptainer,
 		Subcommand:    "exec",
@@ -268,7 +268,7 @@ while true; do sleep 0.05; done
 		ImagePath:     sif,
 		WorkDir:       tmp,
 	}
-	if err := SaveSpecToDump(dumpFs, spec); err != nil {
+	if err := saveSpecToDump(dumpFs, spec); err != nil {
 		t.Fatal(err)
 	}
 
@@ -350,7 +350,7 @@ func TestLookupLaunchForRestoredHolderByMntNs(t *testing.T) {
 	setFakeNsLinks(t, holderPauseDir, map[string]string{"mnt": "mnt:[7777]"})
 	setFakeNsLinks(t, restoredPayloadDir, map[string]string{"mnt": "mnt:[7777]"})
 
-	rec := LaunchRecord{
+	rec := launchRecord{
 		Version:       1,
 		JobID:         "1234",
 		StarterPID:    901,
@@ -364,9 +364,9 @@ func TestLookupLaunchForRestoredHolderByMntNs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gotRec, starterPID, shellPID, err := LookupLaunchForPayload(903, 1234)
+	gotRec, starterPID, shellPID, err := lookupLaunchForPayload(903, 1234)
 	if err != nil {
-		t.Fatalf("LookupLaunchForPayload restored sibling: %v", err)
+		t.Fatalf("lookupLaunchForPayload restored sibling: %v", err)
 	}
 	if gotRec == nil || starterPID != 901 || shellPID != 0 || gotRec.ImagePath != "/data/app.sif" {
 		t.Fatalf("unexpected lookup result: rec=%+v starter=%d shell=%d", gotRec, starterPID, shellPID)

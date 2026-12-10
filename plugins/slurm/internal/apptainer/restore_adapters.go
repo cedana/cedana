@@ -32,9 +32,9 @@ const (
 	holderShutdownTimeout = 5 * time.Second
 )
 
-// HolderHandle represents a live Apptainer holder container keeping the .sif / overlay
+// holderHandle represents a live Apptainer holder container keeping the .sif / overlay
 // mounts and container namespaces alive while the restored payload runs.
-type HolderHandle struct {
+type holderHandle struct {
 	PID        uint32 // host PID of holder-pause inside the container
 	Cmd        *exec.Cmd
 	StageDir   string
@@ -79,7 +79,7 @@ func startWithoutCapabilities(cmd *exec.Cmd) error {
 
 // Stop terminates holder-pause so Apptainer's starter cleanly unmounts the container
 // FUSE/overlay mounts, and then removes any pre-mount overlay staging directory.
-func (h *HolderHandle) Stop() {
+func (h *holderHandle) Stop() {
 	if h == nil {
 		return
 	}
@@ -206,11 +206,11 @@ func resolveHolderHostPID(starterHostPID int, reportedPID int32, pidIsolated boo
 	return 0, fmt.Errorf("could not locate host PID for holder-pause (starter=%d, inner_pid=%d)", starterHostPID, reportedPID)
 }
 
-// LaunchHolder starts a fresh Apptainer holder container running static holder-pause
+// launchHolder starts a fresh Apptainer holder container running static holder-pause
 // and waits until holder-pause signals readiness through the bound ready directory.
-func LaunchHolder(ctx context.Context, spec *ContainerSpec, stageDir string, jobID uint32) (*HolderHandle, error) {
+func launchHolder(ctx context.Context, spec *containerSpec, stageDir string, jobID uint32) (*holderHandle, error) {
 	if spec == nil {
-		return nil, status.Error(codes.InvalidArgument, "nil ContainerSpec")
+		return nil, status.Error(codes.InvalidArgument, "nil containerSpec")
 	}
 	if _, err := os.Stat(spec.ImagePath); err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition,
@@ -226,7 +226,7 @@ func LaunchHolder(ctx context.Context, spec *ContainerSpec, stageDir string, job
 			"Apptainer holder helper %s is missing (run cedana-slurm setup on this node): %v", holderPause, err)
 	}
 
-	holderOverlayArgs := RewriteHolderOverlayArgs(spec.ContainerArgs, spec.Overlay, stageDir)
+	holderOverlayArgs := rewriteHolderOverlayArgs(spec.ContainerArgs, spec.Overlay, stageDir)
 	holderArgs := append([]string(nil), holderOverlayArgs...)
 	if spec.Namespaces != nil && spec.Namespaces.UTS && spec.Namespaces.Hostname != "" && !hasFlag(holderArgs, "--hostname") {
 		holderArgs = append(holderArgs, "--hostname", spec.Namespaces.Hostname)
@@ -327,7 +327,7 @@ waitReady:
 
 	var recordPath string
 	if jobID > 0 && cmd.Process.Pid > 1 {
-		rec := LaunchRecord{
+		rec := launchRecord{
 			Version:         1,
 			JobID:           strconv.FormatUint(uint64(jobID), 10),
 			StarterPID:      cmd.Process.Pid,
@@ -352,7 +352,7 @@ waitReady:
 		}
 	}
 
-	return &HolderHandle{
+	return &holderHandle{
 		PID:        hostPID,
 		Cmd:        cmd,
 		StageDir:   stageDir,
@@ -369,9 +369,9 @@ waitReady:
 // payload exits.
 func StartHolderForRestore(next types.Restore) types.Restore {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req *daemon.RestoreReq) (code func() <-chan int, err error) {
-		spec, err := LoadSpecFromDump(opts.DumpFs)
+		spec, err := loadSpecFromDump(opts.DumpFs)
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "load %s: %v", ContainerSpecFile, err)
+			return nil, status.Errorf(codes.Internal, "load %s: %v", containerSpecFile, err)
 		}
 		if spec == nil {
 			return next(ctx, opts, resp, req)
@@ -386,13 +386,13 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 		jobID := req.GetDetails().GetSlurm().GetJobID()
 		var stageDir string
 		if spec.Overlay.IsWritable() {
-			stageDir, err = StageOverlayForRestore(ctx, opts.DumpFs, spec.Overlay, jobID)
+			stageDir, err = stageOverlayForRestore(ctx, opts.DumpFs, spec.Overlay, jobID)
 			if err != nil {
 				return nil, err
 			}
 		}
 
-		holder, err := LaunchHolder(ctx, spec, stageDir, jobID)
+		holder, err := launchHolder(ctx, spec, stageDir, jobID)
 		if err != nil {
 			if stageDir != "" {
 				_ = os.RemoveAll(stageDir)

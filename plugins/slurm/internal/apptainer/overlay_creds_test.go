@@ -104,7 +104,7 @@ func TestOverlayDumpUsesJobCredentials(t *testing.T) {
 	write(sif, "sif", 0o644, 0)
 
 	dump := func(overlayDir string) (*criu_client.NotifyCallbackMulti, string, error) {
-		rec := LaunchRecord{Version: 1, JobID: "910", StarterPID: 501, Binary: "/usr/bin/apptainer", Subcommand: "exec",
+		rec := launchRecord{Version: 1, JobID: "910", StarterPID: 501, Binary: "/usr/bin/apptainer", Subcommand: "exec",
 			ContainerArgs: []string{"--overlay", overlayDir}, ImagePath: sif, WorkDir: "/tmp"}
 		raw, _ := json.Marshal(rec)
 		write(filepath.Join(recordDir, "cedana-apptainer-910-501.json"), string(raw), 0o600, int(uid))

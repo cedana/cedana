@@ -40,8 +40,8 @@ func TestInspectNamespacesAllModesAndCNIRefusal(t *testing.T) {
 	setFakeNsLinks(t, shellDir, baseNs)
 	setFakeNsLinks(t, payloadDir, baseNs)
 
-	// 1. Plain phase-1 container (no optional namespaces) -> nil NamespaceSpec, MaskCSV="mnt".
-	ns, err := InspectNamespaces(401, 400, &LaunchRecord{})
+	// 1. Plain phase-1 container (no optional namespaces) -> nil namespaceSpec, MaskCSV="mnt".
+	ns, err := inspectNamespaces(401, 400, &launchRecord{})
 	if err != nil || ns != nil {
 		t.Fatalf("plain container: ns=%+v err=%v", ns, err)
 	}
@@ -71,12 +71,12 @@ func TestInspectNamespacesAllModesAndCNIRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ns, err = InspectNamespaces(401, 400, &LaunchRecord{ContainerArgs: []string{"--uts", "--hostname", "sim-node-1"}})
+	ns, err = inspectNamespaces(401, 400, &launchRecord{ContainerArgs: []string{"--uts", "--hostname", "sim-node-1"}})
 	if err != nil {
 		t.Fatalf("full isolation: %v", err)
 	}
 	if ns == nil || !ns.PID || ns.ContainerRootPID != 30 || !ns.IPC || !ns.UTS || ns.Hostname != "sim-node-1" || !ns.NetLoopback || !ns.Fakeroot {
-		t.Fatalf("unexpected NamespaceSpec: %+v", ns)
+		t.Fatalf("unexpected namespaceSpec: %+v", ns)
 	}
 	if got := ns.MaskCSV(1001, 1001); got != "user,net,ipc,uts,pid,mnt" { // an engine with the UID of the job
 		t.Fatalf("MaskCSV=%q want user,net,ipc,uts,pid,mnt", got)
@@ -95,12 +95,12 @@ func TestInspectNamespacesAllModesAndCNIRefusal(t *testing.T) {
 	if err != nil || engineName == "" || engineName == "name-from-the-job" {
 		t.Fatalf("os.Hostname() = %q, %v", engineName, err)
 	}
-	ns, err = InspectNamespaces(401, 400, &LaunchRecord{ContainerArgs: []string{"--uts"}})
+	ns, err = inspectNamespaces(401, 400, &launchRecord{ContainerArgs: []string{"--uts"}})
 	if err != nil {
 		t.Fatalf("--uts without --hostname: %v", err)
 	}
 	if ns == nil || !ns.UTS || ns.Hostname != engineName {
-		t.Fatalf("Hostname = %q, want the host name of the engine %q (NamespaceSpec %+v)", ns.Hostname, engineName, ns)
+		t.Fatalf("Hostname = %q, want the host name of the engine %q (namespaceSpec %+v)", ns.Hostname, engineName, ns)
 	}
 
 	// 3. CNI bridged --net with eth0 refused with FailedPrecondition.
@@ -108,7 +108,7 @@ func TestInspectNamespacesAllModesAndCNIRefusal(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(payloadDir, "net", "dev"), []byte(cniDev), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err = InspectNamespaces(401, 400, &LaunchRecord{})
+	_, err = inspectNamespaces(401, 400, &launchRecord{})
 	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "eth0") {
 		t.Fatalf("expected CNI eth0 refusal, got %v", err)
 	}
@@ -118,11 +118,11 @@ func TestInspectNamespacesAllModesAndCNIRefusal(t *testing.T) {
 // that has the UID of the job. A root caller and a 1-to-1 user namespace stay outside.
 func TestMaskListForUserNamespace(t *testing.T) {
 	const job = 1001
-	fakeroot := &NamespaceSpec{Fakeroot: true, PID: true}
-	oneToOne := &NamespaceSpec{UserNS: true, PID: true}
+	fakeroot := &namespaceSpec{Fakeroot: true, PID: true}
+	oneToOne := &namespaceSpec{UserNS: true, PID: true}
 	for _, tc := range []struct {
 		name        string
-		ns          *NamespaceSpec
+		ns          *namespaceSpec
 		caller, uid uint32
 		want        string
 	}{
@@ -147,16 +147,16 @@ func TestRefuseUserNamespaceOutside(t *testing.T) {
 	const job = 1001
 	for _, tc := range []struct {
 		name        string
-		ns          *NamespaceSpec
+		ns          *namespaceSpec
 		caller, uid uint32
 		refuse      bool
 		hint        string
 	}{
-		{"1-to-1, job user", &NamespaceSpec{UserNS: true}, job, job, true, "without --userns"},
-		{"1-to-1, root engine", &NamespaceSpec{UserNS: true, PID: true}, 0, job, true, "without --userns"},
-		{"fakeroot, root engine", &NamespaceSpec{Fakeroot: true}, 0, job, true, "slurm.unprivileged=true"},
-		{"fakeroot, job user", &NamespaceSpec{Fakeroot: true, PID: true}, job, job, false, ""},
-		{"no user namespace, root engine", &NamespaceSpec{PID: true, IPC: true}, 0, job, false, ""},
+		{"1-to-1, job user", &namespaceSpec{UserNS: true}, job, job, true, "without --userns"},
+		{"1-to-1, root engine", &namespaceSpec{UserNS: true, PID: true}, 0, job, true, "without --userns"},
+		{"fakeroot, root engine", &namespaceSpec{Fakeroot: true}, 0, job, true, "slurm.unprivileged=true"},
+		{"fakeroot, job user", &namespaceSpec{Fakeroot: true, PID: true}, job, job, false, ""},
+		{"no user namespace, root engine", &namespaceSpec{PID: true, IPC: true}, 0, job, false, ""},
 		{"no spec", nil, 0, job, false, ""},
 	} {
 		err := refuseUserNamespaceOutside(tc.ns, tc.caller, tc.uid)

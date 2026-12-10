@@ -22,7 +22,7 @@ const shmFreeHeadroomBytes = uint64(64 << 20) // 64 MiB safety margin
 // CEDANA_APPTAINER_OVERLAY_STAGE_DIR if explicitly set, else /dev/shm when it has
 // at least 2*upperBytes + 64 MiB free, else os.TempDir().
 func selectOverlayStageBase(upperBytes uint64) string {
-	if custom := strings.TrimSpace(os.Getenv(OverlayStageDirEnv)); custom != "" {
+	if custom := strings.TrimSpace(os.Getenv(overlayStageDirEnv)); custom != "" {
 		return custom
 	}
 	var st unix.Statfs_t
@@ -36,10 +36,10 @@ func selectOverlayStageBase(upperBytes uint64) string {
 	return os.TempDir()
 }
 
-// StageOverlayForRestore creates a private 0700 staging directory (<base>/.cedana-ovl-<job>-<uuid>)
+// stageOverlayForRestore creates a private 0700 staging directory (<base>/.cedana-ovl-<job>-<uuid>)
 // with upper/ and work/ subdirectories and extracts the dumped rw-layer batches into upper/
 // BEFORE Apptainer mounts the container overlay.
-func StageOverlayForRestore(ctx context.Context, dump afero.Fs, spec *OverlaySpec, jobID uint32) (string, error) {
+func stageOverlayForRestore(ctx context.Context, dump afero.Fs, spec *overlaySpec, jobID uint32) (string, error) {
 	if spec == nil || !spec.IsWritable() {
 		return "", nil
 	}
@@ -89,19 +89,19 @@ func StageOverlayForRestore(ctx context.Context, dump afero.Fs, spec *OverlaySpe
 	return stageDir, nil
 }
 
-// RewriteHolderOverlayArgs rewrites the saved Apptainer ContainerArgs for the restore
+// rewriteHolderOverlayArgs rewrites the saved Apptainer ContainerArgs for the restore
 // holder container so Apptainer mounts the pre-populated stageDir as the writable overlay:
-//   - OverlayWritableTmpfs: removes --writable-tmpfs and appends --overlay <stageDir>
-//   - OverlayWritableDir: replaces the original writable --overlay <dir> with --overlay <stageDir>
-//   - OverlayReadOnly / nil: returns ContainerArgs unchanged.
-func RewriteHolderOverlayArgs(origArgs []string, ov *OverlaySpec, stageDir string) []string {
+//   - overlayWritableTmpfs: removes --writable-tmpfs and appends --overlay <stageDir>
+//   - overlayWritableDir: replaces the original writable --overlay <dir> with --overlay <stageDir>
+//   - overlayReadOnly / nil: returns ContainerArgs unchanged.
+func rewriteHolderOverlayArgs(origArgs []string, ov *overlaySpec, stageDir string) []string {
 	if ov == nil || !ov.IsWritable() || stageDir == "" {
 		return append([]string(nil), origArgs...)
 	}
 
 	out := make([]string, 0, len(origArgs)+2)
 	switch ov.Mode {
-	case OverlayWritableTmpfs:
+	case overlayWritableTmpfs:
 		for _, a := range origArgs {
 			if a == "--writable-tmpfs" {
 				continue
@@ -109,7 +109,7 @@ func RewriteHolderOverlayArgs(origArgs []string, ov *OverlaySpec, stageDir strin
 			out = append(out, a)
 		}
 		out = append(out, "--overlay", stageDir)
-	case OverlayWritableDir:
+	case overlayWritableDir:
 		replaced := false
 		for i := 0; i < len(origArgs); i++ {
 			a := origArgs[i]

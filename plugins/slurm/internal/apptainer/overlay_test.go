@@ -45,21 +45,21 @@ func TestInspectOverlayModesAndRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	spec, err := InspectOverlay(301, 300, &LaunchRecord{ContainerArgs: []string{"--writable-tmpfs"}})
+	spec, err := inspectOverlay(301, 300, &launchRecord{ContainerArgs: []string{"--writable-tmpfs"}})
 	if err != nil {
 		t.Fatalf("writable-tmpfs: %v", err)
 	}
-	if spec == nil || spec.Mode != OverlayWritableTmpfs || spec.Backend != "fuse-overlayfs" || spec.UpperBytes != 13 {
+	if spec == nil || spec.Mode != overlayWritableTmpfs || spec.Backend != "fuse-overlayfs" || spec.UpperBytes != 13 {
 		t.Fatalf("unexpected writable-tmpfs spec: %+v", spec)
 	}
 
 	// Enforce CEDANA_APPTAINER_OVERLAY_MAX_SIZE refusal.
-	t.Setenv(OverlayMaxSizeEnv, "8")
-	_, err = InspectOverlay(301, 300, &LaunchRecord{ContainerArgs: []string{"--writable-tmpfs"}})
+	t.Setenv(overlayMaxSizeEnv, "8")
+	_, err = inspectOverlay(301, 300, &launchRecord{ContainerArgs: []string{"--writable-tmpfs"}})
 	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "exceeding limit 8") {
 		t.Fatalf("expected oversize refusal, got %v", err)
 	}
-	t.Setenv(OverlayMaxSizeEnv, "")
+	t.Setenv(overlayMaxSizeEnv, "")
 
 	// T11: a fuse-overlayfs upperdir= that is not on the session tmpfs of starter is refused,
 	// as a process of the job user with the name fuse-overlayfs can give any path.
@@ -73,7 +73,7 @@ func TestInspectOverlayModesAndRefusals(t *testing.T) {
 	if err := os.RemoveAll(upperHost); err != nil { // and no fixed session path either
 		t.Fatal(err)
 	}
-	_, err = InspectOverlay(301, 300, &LaunchRecord{ContainerArgs: []string{"--writable-tmpfs"}})
+	_, err = inspectOverlay(301, 300, &launchRecord{ContainerArgs: []string{"--writable-tmpfs"}})
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("upperdir not on tmpfs: got %v, want FailedPrecondition", err)
 	}
@@ -89,7 +89,7 @@ func TestInspectOverlayModesAndRefusals(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(payloadDir, "mountinfo"), []byte(kernelMountinfo), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	spec, err = InspectOverlay(301, 300, &LaunchRecord{ContainerArgs: []string{"--writable-tmpfs"}})
+	spec, err = inspectOverlay(301, 300, &launchRecord{ContainerArgs: []string{"--writable-tmpfs"}})
 	if err != nil || spec == nil || spec.Backend != "overlay" {
 		t.Fatalf("kernel overlay: spec=%+v err=%v", spec, err)
 	}
@@ -103,8 +103,8 @@ func TestInspectOverlayModesAndRefusals(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(payloadDir, "mountinfo"), []byte(plainMountinfo), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	spec, err = InspectOverlay(301, 300, &LaunchRecord{ContainerArgs: []string{"--overlay", roImg + ":ro"}})
-	if err != nil || spec == nil || spec.Mode != OverlayReadOnly || len(spec.ReadOnlyPaths) != 1 {
+	spec, err = inspectOverlay(301, 300, &launchRecord{ContainerArgs: []string{"--overlay", roImg + ":ro"}})
+	if err != nil || spec == nil || spec.Mode != overlayReadOnly || len(spec.ReadOnlyPaths) != 1 {
 		t.Fatalf("read-only overlay: spec=%+v err=%v", spec, err)
 	}
 
@@ -127,8 +127,8 @@ func TestInspectOverlayModesAndRefusals(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(payloadDir, "mountinfo"), []byte(fuseMountinfo), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	spec, err = InspectOverlay(301, 300, &LaunchRecord{ContainerArgs: []string{"--bind", "/scratch", "--overlay", ovDir}})
-	if err != nil || spec == nil || spec.Mode != OverlayWritableDir || spec.OriginalArgIndex != 2 {
+	spec, err = inspectOverlay(301, 300, &launchRecord{ContainerArgs: []string{"--bind", "/scratch", "--overlay", ovDir}})
+	if err != nil || spec == nil || spec.Mode != overlayWritableDir || spec.OriginalArgIndex != 2 {
 		t.Fatalf("writable dir overlay: spec=%+v err=%v", spec, err)
 	}
 
@@ -137,7 +137,7 @@ func TestInspectOverlayModesAndRefusals(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(otherDir, "upper"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, err = InspectOverlay(301, 300, &LaunchRecord{ContainerArgs: []string{"--overlay", otherDir}})
+	_, err = inspectOverlay(301, 300, &launchRecord{ContainerArgs: []string{"--overlay", otherDir}})
 	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "is not the upper directory of the container") {
 		t.Fatalf("recorded dir that is not live: got %v", err)
 	}
@@ -157,8 +157,8 @@ func TestInspectOverlayModesAndRefusals(t *testing.T) {
 		{"--overlay=" + relImg + ":ro", "--overlay=" + relDir},
 		{"-o" + relImg + ":ro", "-o" + relDir},
 	} {
-		spec, err = InspectOverlay(301, 300, &LaunchRecord{WorkDir: workDir, ContainerArgs: args})
-		if err != nil || spec == nil || spec.Mode != OverlayWritableDir {
+		spec, err = inspectOverlay(301, 300, &launchRecord{WorkDir: workDir, ContainerArgs: args})
+		if err != nil || spec == nil || spec.Mode != overlayWritableDir {
 			t.Fatalf("relative --overlay %v: spec=%+v err=%v", args, spec, err)
 		}
 		if spec.HostUpperPath != filepath.Join(ovDir, "upper") || len(spec.ReadOnlyPaths) != 1 || spec.ReadOnlyPaths[0] != roImg {
@@ -166,7 +166,7 @@ func TestInspectOverlayModesAndRefusals(t *testing.T) {
 		}
 	}
 	// A record without a working directory keeps the value, and the engine does not find it.
-	_, err = InspectOverlay(301, 300, &LaunchRecord{ContainerArgs: []string{"--overlay", relDir}})
+	_, err = inspectOverlay(301, 300, &launchRecord{ContainerArgs: []string{"--overlay", relDir}})
 	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "is not accessible") {
 		t.Fatalf("relative --overlay without a working directory: got %v", err)
 	}
@@ -175,7 +175,7 @@ func TestInspectOverlayModesAndRefusals(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(payloadDir, "mountinfo"), []byte(kernelMountinfo), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err = InspectOverlay(301, 300, &LaunchRecord{ContainerArgs: []string{"--overlay", ovDir}})
+	_, err = inspectOverlay(301, 300, &launchRecord{ContainerArgs: []string{"--overlay", ovDir}})
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("kernel overlay with another upperdir: got %v", err)
 	}
@@ -184,13 +184,13 @@ func TestInspectOverlayModesAndRefusals(t *testing.T) {
 	}
 
 	// 5. Mutable ext3 --overlay <file> refused.
-	_, err = InspectOverlay(301, 300, &LaunchRecord{ContainerArgs: []string{"--overlay", roImg}})
+	_, err = inspectOverlay(301, 300, &launchRecord{ContainerArgs: []string{"--overlay", roImg}})
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("expected mutable ext3 refusal, got %v", err)
 	}
 
 	// 6. --writable flag refused.
-	_, err = InspectOverlay(301, 300, &LaunchRecord{ContainerArgs: []string{"--writable"}})
+	_, err = inspectOverlay(301, 300, &launchRecord{ContainerArgs: []string{"--writable"}})
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("expected --writable refusal, got %v", err)
 	}
@@ -199,7 +199,7 @@ func TestInspectOverlayModesAndRefusals(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(payloadDir, "mountinfo"), []byte("1 2 0:9 / / rw - fuse.fuse2fs fuse2fs rw\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err = InspectOverlay(301, 300, &LaunchRecord{})
+	_, err = inspectOverlay(301, 300, &launchRecord{})
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("expected fuse2fs refusal, got %v", err)
 	}

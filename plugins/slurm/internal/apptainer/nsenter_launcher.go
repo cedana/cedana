@@ -39,7 +39,7 @@ func newNsenterLauncher(
 	targetPID int,
 	hostCkptDir, stageBase string,
 	namespaces []string,
-	nsSpec *NamespaceSpec,
+	nsSpec *namespaceSpec,
 ) *nsenterLauncher {
 	nsCopy := []string{"mnt"}
 	if len(namespaces) > 0 {
