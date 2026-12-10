@@ -126,6 +126,45 @@ apptainer_on_nodes_as_user() {
     done
 }
 
+# Starts a watcher on <host> for the image files of the next dump of job <id>. A dump to remote
+# storage writes its images below the temporary directory of the monitor of the job, and it
+# removes them after the upload, so a look after the dump finds no file. Until
+# apptainer_stop_image_watch, the watcher records each file named <glob> below that directory:
+# a "<uid> <path>" line in <log>, and the path in <log>.match when the file has <text>.
+# <log>.dir gets the directory that the watcher examines.
+apptainer_start_image_watch() {
+    local host="$1" job_id="$2" glob="$3" log="$4" text="${5:-}"
+    docker exec "$host" rm -f "$log" "$log.match" "$log.stop" "$log.dir"
+    docker exec -d "$host" bash -c '
+        job="$1" glob="$2" log="$3" text="$4"
+        mon=$(pgrep -f "cedana-slurm-task monitor --job=${job} " | head -1)
+        if [ -z "$mon" ]; then
+            echo "no monitor of job $job" >"$log.dir"
+            exit 0
+        fi
+        tmp=$(tr "\0" "\n" <"/proc/$mon/environ" | sed -n "s/^TMPDIR=//p" | head -1)
+        dir="/proc/$mon/root${tmp:-/tmp}"
+        echo "$dir" >"$log.dir"
+        end=$((SECONDS + 300))
+        while [ "$SECONDS" -lt "$end" ] && [ ! -e "$log.stop" ]; do
+            find "$dir" -maxdepth 2 -type f -name "$glob" -print0 2>/dev/null |
+                while IFS= read -r -d "" f; do
+                    u=$(stat -c %u "$f" 2>/dev/null) || continue
+                    echo "$u $f" >>"$log"
+                    if [ -n "$text" ] && grep -qF -- "$text" "$f" 2>/dev/null; then
+                        echo "$f" >>"$log.match"
+                    fi
+                done
+            sleep 0.05
+        done
+    ' _ "$job_id" "$glob" "$log" "$text"
+}
+
+# Stops the watcher of <log> on <host> and prints its "<uid> <path>" lines, each pair 1 time.
+apptainer_stop_image_watch() {
+    docker exec "$1" bash -c 'touch "$1.stop"; sleep 0.3; sort -u "$1" 2>/dev/null; true' _ "$2"
+}
+
 # Prints the image files named <glob> that are newer than <marker> on <host>, one per line.
 apptainer_new_image_files() {
     local host="$1" marker="$2" glob="$3"

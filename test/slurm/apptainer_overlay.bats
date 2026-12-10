@@ -208,23 +208,48 @@ EOF
     fi
 }
 
-# SLURM_JOB_CHECK for T13: after the restore, each rw-layer file written since the test began
-# belongs to the job user.
+# Prints "<uid> <path>" for each rw-layer file that the watcher of <log> saw on <host> and for
+# each rw-layer file on <host> that is newer than <marker>. A dump to a local directory keeps
+# its files, and the watcher sees the files of a dump to remote storage.
+_ovl_seen_rw_layers() {
+    local host="$1" log="$2" marker="$3" files
+    files=$(apptainer_new_image_files "$host" "$marker" 'rw-layer-*.img')
+    {
+        apptainer_stop_image_watch "$host" "$log"
+        # shellcheck disable=SC2086
+        docker exec "$host" bash -c 'for f in "$@"; do echo "$(stat -c %u "$f") $f"; done' _ $files
+    } | sort -u
+}
+
+# SLURM_JOB_CHECK for T13: a watcher examines the rw-layer files while the dump runs. After the
+# restore the check fails when the watcher saw no rw-layer file, and when the job user did not
+# own a file at one of the looks. The engine gives each file to the job user at the end of a
+# dump, so only a look during the dump can find a file that root made.
 _ovl_check_owner() {
-    local phase="$1" job_id="$2" host want files bad
-    [ "$phase" = post-restore ] || return 0
-    host="$(_get_batch_host "$job_id")"
-    want=$(docker exec "$host" id -u "$SLURM_SUBMIT_USER")
-    files=$(apptainer_new_image_files "$host" "$OVL_OWNER_MARKER" 'rw-layer-*.img')
-    if [ -z "$files" ]; then
-        info_log "[$phase] no rw-layer file on $host to examine (the checkpoint may be stored elsewhere)"
-        return 0
-    fi
-    bad=$(docker exec "$host" bash -c 'for f in "$@"; do [ "$(stat -c %u "$f")" = "$0" ] || echo "$f $(stat -c %u:%g "$f")"; done' "$want" $files)
-    [ -z "$bad" ] || {
-        error_log "[$phase] rw-layer files not owned by uid $want: $bad"
-        return 1
-    }
+    local phase="$1" job_id="$2" host want seen bad
+    local log="/tmp/cedana-bats-t13-watch-${BATS_RUN_TMPDIR##*/}" state="${BATS_TEST_TMPDIR}/owner_host"
+    case "$phase" in
+    pre-dump)
+        host="$(_get_batch_host "$job_id")"
+        echo "$host" >"$state"
+        apptainer_start_image_watch "$host" "$job_id" 'rw-layer-*.img' "$log"
+        ;;
+    post-restore)
+        host="$(cat "$state")" # the host of the dump
+        want=$(docker exec "$host" id -u "$SLURM_SUBMIT_USER")
+        seen=$(_ovl_seen_rw_layers "$host" "$log" "$OVL_OWNER_MARKER")
+        if [ -z "$seen" ]; then
+            error_log "[$phase] no rw-layer file seen on $host (watched: $(docker exec "$host" cat "$log.dir" 2>/dev/null))"
+            return 1
+        fi
+        bad=$(awk -v u="$want" '$1 != u' <<<"$seen")
+        if [ -n "$bad" ]; then
+            error_log "[$phase] rw-layer files not owned by uid $want: $bad"
+            return 1
+        fi
+        info_log "[$phase] $(wc -l <<<"$seen") rw-layer files seen on $host, each owned by uid $want"
+        ;;
+    esac
 }
 
 # T13: in root mode, a --writable-tmpfs job and a --overlay <dir> job dump and restore, and each
@@ -268,4 +293,76 @@ EOF
         SLURM_JOB_SUBMIT=slurm_submit_script SLURM_JOB_CHECK=_ovl_check_owner \
             test_slurm_job SUBMIT_DUMP_RESTORE "$sbatch_file" 10
     done
+}
+
+# T13: in root mode the engine reads the upper directory with the credentials of the job. The
+# upper directory of the job gets a file of root with mode 0600. The dump fails, or no rw-layer
+# file has the content of that file. The chown at the end of a dump cannot hide a read by root.
+# bats test_tags=dump,apptainer,overlay
+@test "Apptainer Overlay: a root-mode dump does not read a file that the job user cannot read" {
+    case "${CEDANA_SLURM_UNPRIVILEGED:-0}" in 1 | true) skip "root mode only" ;; esac
+    [ -n "${SLURM_SUBMIT_USER:-}" ] || skip "needs a non-root submit user (SLURM_SUBMIT_USER)"
+    local secret="cedana-bats-root-only-${BATS_RUN_TMPDIR##*/}"
+    local marker="/tmp/cedana-bats-t13-rootonly-${BATS_RUN_TMPDIR##*/}"
+    local log="/tmp/cedana-bats-t13-rootonly-watch-${BATS_RUN_TMPDIR##*/}" node
+    for node in $(_slurm_compute_containers); do
+        docker exec "$node" touch "$marker"
+    done
+
+    local sbatch_file="${BATS_TEST_TMPDIR}/apptainer_ovl_rootonly.sbatch"
+    cat >"$sbatch_file" <<EOF
+#!/bin/bash
+#SBATCH --job-name=apptainer-ovl-rootonly
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --time=00:05:00
+#SBATCH --output=apptainer-ovl-rootonly-%j.out
+#SBATCH --error=apptainer-ovl-rootonly-%j.err
+
+OVDIR="${APPTAINER_OVL_DIR}/rootonly_\${SLURM_JOB_ID}"
+mkdir -p "\$OVDIR/upper" "\$OVDIR/work"
+apptainer exec --overlay "\$OVDIR" "${APPTAINER_OVL_SIF}" python3 -u -c '
+import time
+f = open("/opt/rootonly_state.txt", "w+")
+for i in range(1, 300):
+    f.write(f"o={i}\\n"); f.flush()
+    print(f"rootonly_tick={i}", flush=True)
+    time.sleep(1)
+'
+EOF
+
+    local job_id host file action_id dumped=0 seen leaked
+    job_id=$(slurm_submit_script "$sbatch_file")
+    wait_for_slurm_job_state "$job_id" RUNNING 60 "$SLURM_SCRIPT_WORKDIR" "$job_id"
+    sleep 10
+    host="$(_get_batch_host "$job_id")"
+    file="${APPTAINER_OVL_DIR}/rootonly_${job_id}/upper/root-only"
+    docker exec "$host" bash -ceu "echo '$secret' >'$file'; chown root:root '$file'; chmod 0600 '$file'"
+    [ "$(docker exec "$host" stat -c '%u %a' "$file")" = "0 600" ]
+
+    apptainer_start_image_watch "$host" "$job_id" 'rw-layer-*.img' "$log" "$secret"
+    if action_id=$(checkpoint_slurm_job "$job_id") && validate_action_id "$action_id"; then
+        if poll_slurm_action_status "$action_id" checkpoint 120; then
+            dumped=1
+        fi
+    fi
+    seen=$(_ovl_seen_rw_layers "$host" "$log" "$marker")
+    # The files that the watcher saw with the text, and the files that stay after the dump.
+    leaked=$(docker exec "$host" bash -c '
+        cat "$1.match" 2>/dev/null
+        find / -xdev \( -path /proc -o -path /sys -o -path "$3" \) -prune -o -type f -newer "$2" \
+            -name "rw-layer-*.img" -print0 2>/dev/null | xargs -0 -r grep -lF -- "$4"' \
+        _ "$log" "$marker" "${APPTAINER_OVL_DIR}" "$secret" | sort -u || true)
+    cancel_slurm_job "$job_id"
+    docker exec "$host" rm -f "$file"
+
+    if [ -n "$leaked" ]; then
+        error_log "rw-layer files hold the content of a file that the job user cannot read: $leaked"
+        return 1
+    fi
+    if [ "$dumped" = 1 ] && [ -z "$seen" ]; then
+        error_log "The dump of job $job_id passed, but no rw-layer file was seen on $host (watched: $(docker exec "$host" cat "$log.dir" 2>/dev/null))"
+        return 1
+    fi
+    info_log "dump passed=$dumped, $(grep -c . <<<"$seen" || true) rw-layer files seen, none has the content of the file of root"
 }
