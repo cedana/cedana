@@ -68,18 +68,25 @@ func shouldSkipRel(rel string, skips []string) bool {
 	return false
 }
 
-// UpperDirContentSize returns the total regular-file bytes under upperDir without
-// crossing filesystem device boundaries and counting hard-linked inodes once.
-func UpperDirContentSize(upperDir string, skipMounts []string) (uint64, error) {
+// walkUpperDir traverses upperDir without crossing filesystem device boundaries or
+// entering skipMounts, invoking fn for every surviving entry (excluding upperDir itself).
+func walkUpperDir(
+	ctx context.Context,
+	upperDir string,
+	skipMounts []string,
+	fn func(path, rel string, st *syscall.Stat_t) error,
+) error {
 	var rootSt syscall.Stat_t
 	if err := syscall.Lstat(upperDir, &rootSt); err != nil {
-		return 0, fmt.Errorf("stat upperdir %s: %w", upperDir, err)
+		return fmt.Errorf("stat upperdir %s: %w", upperDir, err)
 	}
 	skips := normalizeSkipMounts(skipMounts)
-	seen := make(map[inodeKey]struct{})
-	var total uint64
-
-	err := filepath.WalkDir(upperDir, func(path string, d fs.DirEntry, walkErr error) error {
+	return filepath.WalkDir(upperDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
 		if walkErr != nil {
 			if errors.Is(walkErr, os.ErrNotExist) {
 				return nil
@@ -112,6 +119,16 @@ func UpperDirContentSize(upperDir string, skipMounts []string) (uint64, error) {
 			}
 			return nil
 		}
+		return fn(path, rel, &st)
+	})
+}
+
+// UpperDirContentSize returns the total regular-file bytes under upperDir without
+// crossing filesystem device boundaries and counting hard-linked inodes once.
+func UpperDirContentSize(upperDir string, skipMounts []string) (uint64, error) {
+	seen := make(map[inodeKey]struct{})
+	var total uint64
+	err := walkUpperDir(context.Background(), upperDir, skipMounts, func(_, _ string, st *syscall.Stat_t) error {
 		if (st.Mode & syscall.S_IFMT) == syscall.S_IFREG {
 			k := inodeKey{dev: uint64(st.Dev), ino: st.Ino}
 			if _, ok := seen[k]; !ok {
@@ -131,10 +148,6 @@ func UpperDirContentSize(upperDir string, skipMounts []string) (uint64, error) {
 // using the shared runc_proto.RWFile wire format consumed by RestoreToUpperDirWithOpts.
 // Returns total regular-file bytes written.
 func DumpUpperDir(ctx context.Context, dump afero.Fs, upperDir string, opts DumpOpts) (uint64, error) {
-	var rootSt syscall.Stat_t
-	if err := syscall.Lstat(upperDir, &rootSt); err != nil {
-		return 0, fmt.Errorf("stat upperdir %s: %w", upperDir, err)
-	}
 	batchSize := opts.BatchSize
 	if batchSize <= 0 {
 		batchSize = defaultBatchSize
@@ -143,7 +156,6 @@ func DumpUpperDir(ctx context.Context, dump afero.Fs, upperDir string, opts Dump
 	if chunkSize <= 0 {
 		chunkSize = defaultChunkSize
 	}
-	skips := normalizeSkipMounts(opts.SkipMounts)
 
 	var (
 		batchIdx   int
@@ -190,44 +202,7 @@ func DumpUpperDir(ctx context.Context, dump afero.Fs, upperDir string, opts Dump
 		return nil
 	}
 
-	err := filepath.WalkDir(upperDir, func(path string, d fs.DirEntry, walkErr error) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if walkErr != nil {
-			if errors.Is(walkErr, os.ErrNotExist) {
-				return nil
-			}
-			return walkErr
-		}
-		if path == upperDir {
-			return nil
-		}
-		rel, err := filepath.Rel(upperDir, path)
-		if err != nil {
-			return err
-		}
-		if shouldSkipRel(rel, skips) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-
-		var st syscall.Stat_t
-		if err := syscall.Lstat(path, &st); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil
-			}
-			return err
-		}
-		if st.Dev != rootSt.Dev {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-
+	err := walkUpperDir(ctx, upperDir, opts.SkipMounts, func(path, rel string, st *syscall.Stat_t) error {
 		fileType := st.Mode & syscall.S_IFMT
 		if fileType == syscall.S_IFSOCK {
 			return nil
