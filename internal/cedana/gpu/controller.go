@@ -148,8 +148,28 @@ func (p *pool) Get(id string) *controller {
 	return c.(*controller)
 }
 
-// Finds the GPU controller for the attached PID
+// Finds the GPU controller for the attached PID, or for an ancestor PID when a
+// wrapper launcher (such as a SLURM batch script invoking Apptainer) attached
+// the controller to an outer shell while dump targets the inner payload PID.
 func (p *pool) Find(attachedPID uint32) *controller {
+	if c := p.findExact(attachedPID); c != nil {
+		return c
+	}
+	cur := attachedPID
+	for range 64 {
+		ppid, ok := readParentPID(cur)
+		if !ok || ppid <= 1 || ppid == cur {
+			break
+		}
+		if c := p.findExact(ppid); c != nil {
+			return c
+		}
+		cur = ppid
+	}
+	return nil
+}
+
+func (p *pool) findExact(attachedPID uint32) *controller {
 	var found *controller
 	p.Range(func(key, value any) bool {
 		c := value.(*controller)
@@ -160,6 +180,38 @@ func (p *pool) Find(attachedPID uint32) *controller {
 		return true
 	})
 	return found
+}
+
+// parentPIDFn reads the parent PID of pid from /proc. Overridden in unit tests.
+var parentPIDFn = readProcParentPID
+
+func readParentPID(pid uint32) (uint32, bool) {
+	return parentPIDFn(pid)
+}
+
+func readProcParentPID(pid uint32) (uint32, bool) {
+	if pid == 0 {
+		return 0, false
+	}
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		return 0, false
+	}
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		if !bytes.HasPrefix(line, []byte("PPid:")) {
+			continue
+		}
+		fields := bytes.Fields(line[len("PPid:"):])
+		if len(fields) == 0 {
+			return 0, false
+		}
+		var ppid uint32
+		if _, err := fmt.Sscanf(string(fields[0]), "%d", &ppid); err != nil {
+			return 0, false
+		}
+		return ppid, true
+	}
+	return 0, false
 }
 
 // Returns a list of all GPU controllers grouped by free, busy, and remaining.

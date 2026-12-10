@@ -16,6 +16,9 @@ import (
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/channel"
+	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/pkg/keys"
+	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
@@ -120,8 +123,60 @@ func resolveApptainerBinary(saved string) (string, error) {
 		"apptainer binary %q not found on restore node and neither apptainer nor singularity is on PATH", saved)
 }
 
-func sanitizeHolderEnv(savedEnv []string, gpuEnabled bool) []string {
-	out := make([]string, 0, len(savedEnv)+4)
+type restoreGPUConfig struct {
+	ID            string
+	LogDir        string
+	PluginLibPath string
+}
+
+func resolveRestoreGPU(ctx context.Context, pm plugins.Manager) restoreGPUConfig {
+	var cfg restoreGPUConfig
+	if id, ok := ctx.Value(keys.GPU_ID_CONTEXT_KEY).(string); ok && id != "" {
+		cfg.ID = id
+	} else {
+		cfg.ID = os.Getenv("CEDANA_GPU_ID")
+	}
+	if logDir, ok := ctx.Value(keys.GPU_LOG_DIR_CONTEXT_KEY).(string); ok && logDir != "" {
+		cfg.LogDir = logDir
+	} else if envDir := os.Getenv("CEDANA_GPU_LOG_DIR"); envDir != "" {
+		cfg.LogDir = envDir
+	} else if cfg.ID != "" && config.Global.GPU.LogDir != "" {
+		cfg.LogDir = filepath.Join(config.Global.GPU.LogDir, "cedana-gpu."+cfg.ID)
+	}
+	if pm != nil {
+		if p := pm.Get("gpu"); p != nil && p.IsInstalled() && len(p.LibraryPaths()) > 0 {
+			cfg.PluginLibPath = p.LibraryPaths()[0]
+		}
+	}
+	if cfg.PluginLibPath == "" && cfg.LogDir != "" {
+		if resolved, err := filepath.EvalSymlinks(filepath.Join(cfg.LogDir, "libcuda.so.1")); err == nil {
+			cfg.PluginLibPath = resolved
+		}
+	}
+	return cfg
+}
+
+func hasContainFlag(args []string) bool {
+	for _, a := range args {
+		if a == "--contain" || a == "--containall" || a == "-c" || a == "-C" {
+			return true
+		}
+		if len(a) > 1 && a[0] == '-' && a[1] != '-' {
+			for i := 1; i < len(a); i++ {
+				if a[i] == 'c' || a[i] == 'C' {
+					return true
+				}
+				if a[i] == 'B' || a[i] == 'W' || a[i] == 'H' || a[i] == 'S' || a[i] == 'o' {
+					break
+				}
+			}
+		}
+	}
+	return false
+}
+
+func sanitizeHolderEnv(savedEnv []string, gpuEnabled bool, gpuCfg restoreGPUConfig, hasContain bool) []string {
+	out := make([]string, 0, len(savedEnv)+6)
 	for _, kv := range savedEnv {
 		if strings.HasPrefix(kv, "LD_PRELOAD=") && strings.Contains(kv, "libcedana-apptainer.so") {
 			continue
@@ -134,31 +189,52 @@ func sanitizeHolderEnv(savedEnv []string, gpuEnabled bool) []string {
 		out = append(out, kv)
 	}
 	if gpuEnabled {
-		if id := os.Getenv("CEDANA_GPU_ID"); id != "" {
-			out = append(out, "CEDANA_GPU_ID="+id, "APPTAINERENV_CEDANA_GPU_ID="+id)
+		if gpuCfg.ID != "" {
+			out = append(out, "CEDANA_GPU_ID="+gpuCfg.ID, "APPTAINERENV_CEDANA_GPU_ID="+gpuCfg.ID)
 		}
-		if logDir := os.Getenv("CEDANA_GPU_LOG_DIR"); logDir != "" {
+		if gpuCfg.LogDir != "" {
 			out = append(out,
-				"CEDANA_GPU_LOG_DIR="+logDir,
-				"APPTAINERENV_CEDANA_GPU_LOG_DIR="+logDir,
-				"APPTAINERENV_LD_PRELOAD="+filepath.Join(logDir, "libcuda.so.1"),
+				"CEDANA_GPU_LOG_DIR="+gpuCfg.LogDir,
+				"APPTAINERENV_CEDANA_GPU_LOG_DIR="+gpuCfg.LogDir,
+				"APPTAINERENV_LD_PRELOAD="+filepath.Join(gpuCfg.LogDir, "libcuda.so.1"),
 			)
+		}
+		if hasContain {
+			out = append(out, "APPTAINERENV_CEDANA_GPU_SHM_DIR=/cedana-host-shm")
 		}
 	}
 	return out
 }
 
-func appendRestoreGPUBinds(args []string) []string {
-	logDir := os.Getenv("CEDANA_GPU_LOG_DIR")
-	if logDir == "" {
-		return args
+func appendRestoreGPUBinds(args []string, gpuCfg restoreGPUConfig, hasContain bool) []string {
+	if gpuCfg.LogDir != "" {
+		if info, err := os.Stat(gpuCfg.LogDir); err == nil && info.IsDir() {
+			if gpuCfg.PluginLibPath != "" {
+				linkPath := filepath.Join(gpuCfg.LogDir, "libcuda.so.1")
+				if _, err := os.Lstat(linkPath); os.IsNotExist(err) {
+					_ = os.Symlink(gpuCfg.PluginLibPath, linkPath)
+				}
+			}
+			args = append(args, "-B", gpuCfg.LogDir+":"+gpuCfg.LogDir)
+		}
 	}
-	args = append(args, "-B", logDir+":"+logDir)
-	if resolved, err := filepath.EvalSymlinks(filepath.Join(logDir, "libcuda.so.1")); err == nil {
-		pluginDir := filepath.Dir(resolved)
-		if pluginDir != "" && pluginDir != logDir {
+	pluginPath := gpuCfg.PluginLibPath
+	if pluginPath == "" && gpuCfg.LogDir != "" {
+		if resolved, err := filepath.EvalSymlinks(filepath.Join(gpuCfg.LogDir, "libcuda.so.1")); err == nil {
+			pluginPath = resolved
+		}
+	}
+	if pluginPath != "" {
+		if resolved, err := filepath.EvalSymlinks(pluginPath); err == nil {
+			pluginPath = resolved
+		}
+		pluginDir := filepath.Dir(pluginPath)
+		if pluginDir != "" && pluginDir != gpuCfg.LogDir {
 			args = append(args, "-B", pluginDir+":"+pluginDir+":ro")
 		}
+	}
+	if hasContain {
+		args = append(args, "-B", "/dev/shm:/cedana-host-shm")
 	}
 	return args
 }
@@ -209,6 +285,10 @@ func resolveHolderHostPID(starterHostPID int, reportedPID int32, pidIsolated boo
 // launchHolder starts a fresh Apptainer holder container running static holder-pause
 // and waits until holder-pause signals readiness through the bound ready directory.
 func launchHolder(ctx context.Context, spec *containerSpec, stageDir string, jobID uint32) (*holderHandle, error) {
+	return launchHolderWithGPU(ctx, spec, stageDir, jobID, resolveRestoreGPU(ctx, nil))
+}
+
+func launchHolderWithGPU(ctx context.Context, spec *containerSpec, stageDir string, jobID uint32, gpuCfg restoreGPUConfig) (*holderHandle, error) {
 	if spec == nil {
 		return nil, status.Error(codes.InvalidArgument, "nil containerSpec")
 	}
@@ -231,8 +311,9 @@ func launchHolder(ctx context.Context, spec *containerSpec, stageDir string, job
 	if spec.Namespaces != nil && spec.Namespaces.UTS && spec.Namespaces.Hostname != "" && !hasFlag(holderArgs, "--hostname") {
 		holderArgs = append(holderArgs, "--hostname", spec.Namespaces.Hostname)
 	}
+	hasContain := hasContainFlag(holderArgs)
 	if spec.GPUEnabled {
-		holderArgs = appendRestoreGPUBinds(holderArgs)
+		holderArgs = appendRestoreGPUBinds(holderArgs, gpuCfg, hasContain)
 	}
 
 	// Bind a private 0700 host directory so holder-pause can signal its PID atomically
@@ -265,7 +346,7 @@ func launchHolder(ctx context.Context, spec *containerSpec, stageDir string, job
 			cmd.Dir = spec.WorkDir
 		}
 	}
-	cmd.Env = sanitizeHolderEnv(spec.Env, spec.GPUEnabled)
+	cmd.Env = sanitizeHolderEnv(spec.Env, spec.GPUEnabled, gpuCfg, hasContain)
 	// Run holder in its own session. The restored payload is a child of cedana-nsenter,
 	// which is a child of the engine in the session of the batch task.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -392,7 +473,8 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 			}
 		}
 
-		holder, err := launchHolder(ctx, spec, stageDir, jobID)
+		gpuCfg := resolveRestoreGPU(ctx, opts.Plugins)
+		holder, err := launchHolderWithGPU(ctx, spec, stageDir, jobID, gpuCfg)
 		if err != nil {
 			if stageDir != "" {
 				_ = os.RemoveAll(stageDir)

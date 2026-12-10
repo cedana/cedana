@@ -370,3 +370,43 @@ func TestTryTerminateTerminatesFreeController(t *testing.T) {
 		t.Fatal("TryTerminate of a controller no longer in the pool returned false")
 	}
 }
+
+func TestPoolFindWalksAncestors(t *testing.T) {
+	p := &pool{}
+	shellCtrl := &controller{ID: "shell-gpu", AttachedPID: 100}
+	directCtrl := &controller{ID: "direct-gpu", AttachedPID: 300}
+	p.Store(shellCtrl.ID, shellCtrl)
+	p.Store(directCtrl.ID, directCtrl)
+
+	parents := map[uint32]uint32{
+		200: 100, // starter-suid under outer batch shell
+		201: 200, // Apptainer payload under starter-suid
+		300: 200, // direct match takes precedence over ancestor
+		400: 401, // unrelated chain ending at PID 1
+		401: 1,
+		500: 501, // cycle guard
+		501: 500,
+	}
+	orig := parentPIDFn
+	parentPIDFn = func(pid uint32) (uint32, bool) {
+		ppid, ok := parents[pid]
+		return ppid, ok
+	}
+	t.Cleanup(func() { parentPIDFn = orig })
+
+	if got := p.Find(100); got != shellCtrl {
+		t.Fatalf("Find(100) = %v, want shell-gpu", got)
+	}
+	if got := p.Find(201); got != shellCtrl {
+		t.Fatalf("Find(201) = %v, want shell-gpu via ancestor walk", got)
+	}
+	if got := p.Find(300); got != directCtrl {
+		t.Fatalf("Find(300) = %v, want direct-gpu (exact match precedence)", got)
+	}
+	if got := p.Find(400); got != nil {
+		t.Fatalf("Find(400) = %v, want nil", got)
+	}
+	if got := p.Find(500); got != nil {
+		t.Fatalf("Find(500) = %v, want nil on cycle", got)
+	}
+}
