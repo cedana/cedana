@@ -828,7 +828,6 @@ jobs:
             "holder-pause"
             "pid-shim"
             "libcedana-apptainer.so"
-            "libcedana-root.so"
           )
           for binary in "${BINARIES[@]}"; do
             # Retry: the propagator occasionally refuses a request (e.g. a 401), for no reason

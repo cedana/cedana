@@ -130,7 +130,7 @@ var Registry = []Plugin{
 	{
 		Name:      "slurm/wlm",
 		Type:      EXTERNAL,
-		Libraries: []Binary{{Name: "spank_cedana.so"}, {Name: "libcedana-apptainer.so"}, {Name: "libcedana-root.so"}},
+		Libraries: []Binary{{Name: "spank_cedana.so"}, {Name: "libcedana-apptainer.so"}},
 		Binaries: []Binary{
 			{Name: "cedana-slurm"},
 			{Name: "cedana-slurm-task"},
