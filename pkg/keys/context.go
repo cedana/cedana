@@ -37,6 +37,14 @@ const (
 	// that read a different one fails before the process resumes.
 	GPU_EXPECTED_CHECKSUM_CONTEXT_KEY
 
+	// *gpu.DumpChecksum: lets an adapter wait, in a CRIU post-dump hook, for the checksum of
+	// the GPU dump running beside the CRIU dump.
+	GPU_DUMP_CHECKSUM_CONTEXT_KEY
+
+	// string: what the GPU plugin must report having checked of a signed checkpoint's files
+	// (manifest.Manifest.GPUFiles) for its restore to stand.
+	GPU_EXPECTED_FILES_CONTEXT_KEY
+
 	// *[]int: device minors of the GPUs a run's container is allocated. Set to an empty slice by
 	// the GPU attach adapter and filled by a plugin that knows the allocation (see the runc
 	// plugin's GPU interception). Sent to the GPU controller on attach, which confines the

@@ -197,6 +197,9 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 
 		filesystem := filesystem.DumpFilesystem
 		if streams > 1 {
+			if config.Global.Checkpoint.SigningKey != "" {
+				log.Warn().Msg("streamed checkpoints are not signed, checkpoint.signing_key is ignored for this dump")
+			}
 			filesystem = streamer.DumpFilesystem(streams)
 		}
 
