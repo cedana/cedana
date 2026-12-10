@@ -150,7 +150,6 @@ func InheritRecognizedNamespacesForRestore(next types.Restore) types.Restore {
 			opts.InheritFdMap = map[string]int32{}
 		}
 
-		mntHandled, _ := ctx.Value(keys.MNTNS_HANDLED_CONTEXT_KEY).(bool)
 		appNsHandled, _ := ctx.Value(keys.APPTAINER_NS_HANDLED_CONTEXT_KEY).(map[configs.NamespaceType]bool)
 
 		for _, ns := range namespaces {
@@ -169,10 +168,6 @@ func InheritRecognizedNamespacesForRestore(next types.Restore) types.Restore {
 				// ours. There is nothing to tell it, only this to hold ourselves to.
 				if t != configs.NEWNS {
 					return nil, status.Errorf(codes.FailedPrecondition, "dump has a %s namespace recorded as %s: only possible for mnt", name, ns.Handling)
-				}
-				if mntHandled {
-					log.Debug().Msgf("mount namespace handled by cedana-nsenter; skipping inNamespaceOf restore check")
-					continue
 				}
 				if inside, err := inNamespaceOf(t, pid); err != nil {
 					return nil, status.Errorf(codes.Internal, "failed to compare the job's %s namespace with ours: %v", name, err)

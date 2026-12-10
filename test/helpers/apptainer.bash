@@ -70,9 +70,11 @@ apptainer_dump_and_restore() {
 # Submits <sbatch>, requests a checkpoint after <wait> seconds, and expects the checkpoint to
 # fail while the job keeps running. Prints the job ID; the caller cancels the job.
 # APPTAINER_PRE_DUMP_HOOK names a function that runs as "<fn> <job_id>" before the checkpoint.
+# With <pattern>, the monitor of the job must log a line that has this text. The text tells
+# which check refused the dump.
 apptainer_expect_dump_refused() {
-    local sbatch_file="$1" wait_s="${2:-10}"
-    local job_id action_id state
+    local sbatch_file="$1" wait_s="${2:-10}" pattern="${3:-}"
+    local job_id action_id state host lines=""
 
     job_id=$(slurm_submit_script "$sbatch_file") || return 1
     wait_for_slurm_job_state "$job_id" RUNNING 60 "$SLURM_SCRIPT_WORKDIR" "$job_id" || return 1
@@ -96,6 +98,21 @@ apptainer_expect_dump_refused() {
         _dump_job_failure_info "$job_id" "$SLURM_SCRIPT_WORKDIR" "$job_id"
         cancel_slurm_job "$job_id"
         return 1
+    fi
+    if [ -n "$pattern" ]; then
+        host="$(_get_batch_host "$job_id")"
+        for _ in $(seq 1 10); do
+            lines=$(docker exec "$host" journalctl -t cedana-slurm-task-monitor --no-pager -o cat 2>/dev/null |
+                grep -E "job(_id)?=${job_id}( |$)" || true)
+            grep -qF -- "$pattern" <<<"$lines" && break
+            sleep 1
+        done
+        if ! grep -qF -- "$pattern" <<<"$lines"; then
+            error_log "The monitor of job $job_id on $host did not log '$pattern'. Its last lines:"
+            error_log "$(tail -20 <<<"$lines")"
+            cancel_slurm_job "$job_id"
+            return 1
+        fi
     fi
     echo "$job_id"
 }

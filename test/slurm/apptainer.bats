@@ -275,8 +275,14 @@ EOF
 
 # T31: in UNPRIVILEGED=1 mode a dump of a tree with a task of another UID is refused before CRIU
 # writes memory pages, and the job keeps running. The integration is active, so the job has no
-# NoNewPrivs and its setuid child runs with another effective UID. The monitor's ownedTree or
-# the engine's check after seizure refuses it; either way no pages-*.img may be written.
+# NoNewPrivs and a child can start a setuid program.
+#
+# The monitor examines the tree at each checkpoint request, and it refuses a tree that has a
+# setuid task then. This test is for the check of the engine after CRIU seized the tasks, so the
+# last child of the job script becomes setuid between the 2 checks: it waits until the script
+# has a tracer (CRIU seizes the root of the tree first), and then it starts the setuid program.
+# CRIU seizes the children in the sequence in which they started, so the 300 children that
+# started before give the last child the time for its execve.
 # bats test_tags=dump,apptainer
 @test "Apptainer: a dump of a tree with a setuid task is refused with no pages on disk" {
     case "${CEDANA_SLURM_UNPRIVILEGED:-0}" in 1 | true) ;; *) skip "UNPRIVILEGED=1 mode only" ;; esac
@@ -298,12 +304,22 @@ EOF
 #SBATCH --output=apptainer-t31-%j.out
 #SBATCH --error=apptainer-t31-%j.err
 
-$suid 600 &
+for i in \$(seq 1 300); do sleep 600 & done
+(
+    while :; do
+        # 1 read of the file: its lines move when the state of the script changes.
+        read -r -d '' s </proc/\$\$/status
+        t=\${s#*TracerPid:}
+        t=\${t%%\$'\\n'*}
+        t=\${t//[[:space:]]/}
+        case "\$t" in '' | 0 | *[!0-9]*) ;; *) exec $suid 600 ;; esac
+    done
+) &
 for i in \$(seq 1 300); do echo "t31_tick=\$i"; sleep 1; done
 EOF
 
     local job_id host pages
-    job_id=$(apptainer_expect_dump_refused "$sbatch_file" 10)
+    job_id=$(apptainer_expect_dump_refused "$sbatch_file" 10 'refusing the dump after task seizure')
     host="$(_get_batch_host "$job_id")"
     pages=$(apptainer_new_image_files "$host" "$marker" 'pages-*.img')
     cancel_slurm_job "$job_id"

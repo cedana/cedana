@@ -92,7 +92,12 @@ func fakeNsenter(mode string) int {
 	resp := &criu.CriuResp{Type: &t, Success: proto.Bool(true)}
 	var child *os.Process
 	if t == criu.CriuReqType_RESTORE {
-		p, err := os.StartProcess("/bin/sh", []string{"sh", "-c", "sleep 0.3; exit 7"}, &os.ProcAttr{})
+		// With CEDANA_TEST_RELEASE the child lives until the test opens that FIFO for writing.
+		script := "sleep 0.3; exit 7"
+		if os.Getenv("CEDANA_TEST_RELEASE") != "" {
+			script = `read x < "$CEDANA_TEST_RELEASE"; exit 7`
+		}
+		p, err := os.StartProcess("/bin/sh", []string{"sh", "-c", script}, &os.ProcAttr{})
 		if err != nil {
 			return 6
 		}
@@ -226,8 +231,14 @@ func TestWrappedDumpUsesDescriptors(t *testing.T) {
 // and returns cedana-nsenter, which exits with the status of the payload, before it exits.
 func TestWrappedRestoreReturnsThePayload(t *testing.T) {
 	c, ckpt, record := fakeWrapped(t, "restore")
+	// The payload lives until the test releases it, so "Restore returns before the payload
+	// ends" does not depend on 2 times.
+	release := filepath.Join(t.TempDir(), "release")
+	if err := unix.Mkfifo(release, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CEDANA_TEST_RELEASE", release)
 	opts := &criu.CriuOpts{ImagesDir: proto.String(ckpt), RstSibling: proto.Bool(true)}
-	start := time.Now()
 	resp, err := c.Restore(context.Background(), opts, nil, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("Restore: %v", err)
@@ -243,9 +254,14 @@ func TestWrappedRestoreReturnsThePayload(t *testing.T) {
 	if c.TakeWrappedPayload() != nil {
 		t.Fatal("TakeWrappedPayload gives the payload 1 time")
 	}
-	if time.Since(start) > 250*time.Millisecond {
-		t.Fatalf("Restore waited for the payload (%s)", time.Since(start))
+	if err := unix.Kill(p.HostPID, 0); err != nil {
+		t.Fatalf("the payload ended before Restore returned: %v", err)
 	}
+	w, err := os.OpenFile(release, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Close() // the read of the payload gets end of file
 	st, err := p.Proc.Wait()
 	if err != nil || st.ExitCode() != 7 {
 		t.Fatalf("cedana-nsenter exit %v %v, want 7", st, err)

@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/spf13/afero"
 	"google.golang.org/grpc/codes"
@@ -146,5 +148,77 @@ func TestLaunchRecordNeedsStarterAndShellSignalRules(t *testing.T) {
 	setupFakeProc(t, procRoot, 400, 1, "bash", uid) // not below the task wrapper
 	if shellSignalAllowed(400, uid) || shellSignalAllowed(0, uid) || shellSignalAllowed(1, uid) {
 		t.Fatal("a process outside the job must not be signalled")
+	}
+}
+
+// T36: loadLaunchRecordFile refuses a symbolic link and returns at once for a FIFO at the
+// record path, and lookupHolderRecordByMntNs ignores a record whose starter PID is not an
+// Apptainer starter.
+func TestLaunchRecordReadRules(t *testing.T) {
+	origProc, origRec := procRoot, recordDir
+	defer func() { procRoot, recordDir = origProc, origRec }()
+	procRoot = t.TempDir()
+	recordDir = t.TempDir()
+	uid := uint32(os.Getuid())
+
+	secret := filepath.Join(t.TempDir(), "secret.json")
+	raw, _ := json.Marshal(LaunchRecord{Version: 1, JobID: "900", StarterPID: 500, Subcommand: "exec", ImagePath: "/x.sif"})
+	if err := os.WriteFile(secret, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(recordDir, "cedana-apptainer-900-500.json")); err != nil {
+		t.Fatal(err)
+	}
+	rec, found, err := loadLaunchRecordFile(900, 500, uid)
+	if rec != nil || !found || status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("symbolic link: rec=%+v found=%v err=%v", rec, found, err)
+	}
+
+	fifo := filepath.Join(recordDir, "cedana-apptainer-900-501.json")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := loadLaunchRecordFile(900, 501, uid)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("FIFO: err=%v", err)
+		}
+	case <-time.After(2 * time.Second):
+		// Open the other end so that the blocked reader ends.
+		if w, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
+			w.Close()
+		}
+		t.Fatal("loadLaunchRecordFile blocked on a FIFO")
+	}
+
+	// A holder record: the payload shares the mount namespace of a child of the starter PID.
+	nsLink := func(pid uint32, link string) {
+		t.Helper()
+		p := filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10), "ns", "mnt")
+		_ = os.Remove(p)
+		if err := os.Symlink(link, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setupFakeProc(t, procRoot, 600, 1, "bash", uid)
+	setupFakeProc(t, procRoot, 601, 600, "holder-pause", uid)
+	setupFakeProc(t, procRoot, 610, 1, "python3", uid)
+	nsLink(601, "mnt:[4026532999]")
+	nsLink(610, "mnt:[4026532999]")
+	raw, _ = json.Marshal(LaunchRecord{Version: 1, JobID: "900", StarterPID: 600, Subcommand: "exec", ImagePath: "/x.sif"})
+	if err := os.WriteFile(filepath.Join(recordDir, "cedana-apptainer-900-600.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rec, starter, err := lookupHolderRecordByMntNs(610, 900, uid); rec != nil || starter != 0 || err != nil {
+		t.Fatalf("record for a PID that is not a starter: rec=%+v starter=%d err=%v", rec, starter, err)
+	}
+	setupFakeProc(t, procRoot, 600, 1, "starter", uid)
+	if rec, starter, err := lookupHolderRecordByMntNs(610, 900, uid); rec == nil || starter != 600 || err != nil {
+		t.Fatalf("record for a starter: rec=%+v starter=%d err=%v", rec, starter, err)
 	}
 }

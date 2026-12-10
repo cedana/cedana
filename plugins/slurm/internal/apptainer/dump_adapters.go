@@ -107,8 +107,10 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 		if err != nil {
 			return nil, err
 		}
-		// In root mode each read of a path that the job user controls, and each write into
-		// the images directory, uses the file-system credentials of the job.
+		// In root mode 2 calls use the file-system credentials of the job: InspectOverlay
+		// here, which reads paths of the launch record, and DumpUpperDir in PostDumpFunc,
+		// which reads the upper directory and writes the rw-layer files. The other reads
+		// and writes of this adapter run as root.
 		var ovSpec *OverlaySpec
 		if err := credentials.RunAsJobUser(uid, gid, groups, func() (e error) {
 			ovSpec, e = InspectOverlay(pid, starterPID, rec)
@@ -221,7 +223,6 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 			},
 		})
 
-		ctx = context.WithValue(ctx, keys.MNTNS_HANDLED_CONTEXT_KEY, true)
 		ctx = context.WithValue(ctx, keys.APPTAINER_NS_HANDLED_CONTEXT_KEY, apptainerHandledNamespaceMap(nsSpec))
 
 		return next(ctx, opts, resp, req)

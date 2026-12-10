@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -192,6 +193,34 @@ func readProcRealUID(pid uint32) (uint32, error) {
 	return 0, fmt.Errorf("Uid line missing in /proc/%d/status", pid)
 }
 
+const maxLaunchRecordBytes = 1 << 20
+
+// readRecordNoFollow reads a launch record that the job user owns. It opens the path 1 time,
+// follows no symbolic link, does not block on a FIFO, and examines the open file, so the
+// file that it examines is the file that it reads.
+func readRecordNoFollow(p string, ownerUID uint32) ([]byte, error) {
+	fd, err := syscall.Open(p, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, status.Errorf(codes.PermissionDenied, "launch record %s is not a regular file", p)
+		}
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), p)
+	defer f.Close()
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return nil, err
+	}
+	if (st.Mode & syscall.S_IFMT) != syscall.S_IFREG {
+		return nil, status.Errorf(codes.PermissionDenied, "launch record %s is not a regular file", p)
+	}
+	if st.Uid != ownerUID && ownerUID != 0 {
+		return nil, status.Errorf(codes.PermissionDenied, "launch record %s owned by uid %d, expected %d", p, st.Uid, ownerUID)
+	}
+	return io.ReadAll(io.LimitReader(f, maxLaunchRecordBytes))
+}
+
 func loadLaunchRecordFile(jobID, starterPID, ownerUID uint32) (*LaunchRecord, bool, error) {
 	var candidates []string
 	if jobID > 0 {
@@ -201,21 +230,11 @@ func loadLaunchRecordFile(jobID, starterPID, ownerUID uint32) (*LaunchRecord, bo
 	candidates = append(candidates, filepath.Join(recordDir, fmt.Sprintf("cedana-apptainer-0-%d.json", starterPID)))
 
 	for _, p := range candidates {
-		var st syscall.Stat_t
-		if err := syscall.Lstat(p, &st); err != nil {
+		raw, err := readRecordNoFollow(p, ownerUID)
+		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			return nil, false, err
-		}
-		if (st.Mode & syscall.S_IFMT) != syscall.S_IFREG {
-			return nil, true, status.Errorf(codes.PermissionDenied, "launch record %s is not a regular file", p)
-		}
-		if st.Uid != ownerUID && ownerUID != 0 {
-			return nil, true, status.Errorf(codes.PermissionDenied, "launch record %s owned by uid %d, expected %d", p, st.Uid, ownerUID)
-		}
-		raw, err := os.ReadFile(p)
-		if err != nil {
 			return nil, true, err
 		}
 		var rec LaunchRecord
@@ -263,8 +282,8 @@ func LookupLaunchForPayload(payloadPID, jobID uint32) (*LaunchRecord, uint32, ui
 			ppid)
 	}
 
-	// Restored Apptainer containers run as siblings of the holder starter process under
-	// the cedana restore engine rather than descendants of starter. Match a live job holder
+	// A restored payload is a child of cedana-nsenter, which is a child of the restore
+	// engine: it is not a descendant of the holder's starter. Match a live job holder
 	// launch record whose child (holder-pause) shares payloadPID's mount namespace.
 	if jobID > 0 {
 		if rec, starterPID, err := lookupHolderRecordByMntNs(payloadPID, jobID, ownerUID); err != nil || rec != nil {
@@ -300,14 +319,7 @@ func lookupHolderRecordByMntNs(payloadPID, jobID, ownerUID uint32) (*LaunchRecor
 		}
 	}
 	for _, m := range matches {
-		var st syscall.Stat_t
-		if err := syscall.Lstat(m, &st); err != nil || (st.Mode&syscall.S_IFMT) != syscall.S_IFREG {
-			continue
-		}
-		if st.Uid != ownerUID && ownerUID != 0 {
-			continue
-		}
-		raw, err := os.ReadFile(m)
+		raw, err := readRecordNoFollow(m, ownerUID)
 		if err != nil {
 			continue
 		}
@@ -316,6 +328,11 @@ func lookupHolderRecordByMntNs(payloadPID, jobID, ownerUID uint32) (*LaunchRecor
 			continue
 		}
 		starterPID := uint32(int32(rec.StarterPID))
+		// The job user writes the record: the PID in it must be an Apptainer starter, as
+		// in the ancestor walk of LookupLaunchForPayload.
+		if comm := readProcComm(starterPID); comm != "starter" && comm != "starter-suid" {
+			continue
+		}
 		for _, c := range children[starterPID] {
 			if readNsLink(c, "mnt") == payloadMnt {
 				return &rec, starterPID, nil

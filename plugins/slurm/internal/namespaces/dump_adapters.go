@@ -114,7 +114,6 @@ func AddRecognizedExternalNamespacesForDump(next types.Dump) types.Dump {
 			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to get CRIU version: %v", err))
 		}
 
-		mntHandled, _ := ctx.Value(keys.MNTNS_HANDLED_CONTEXT_KEY).(bool)
 		appNsHandled, _ := ctx.Value(keys.APPTAINER_NS_HANDLED_CONTEXT_KEY).(map[configs.NamespaceType]bool)
 
 		var handled []ExternalNamespace
@@ -136,10 +135,6 @@ func AddRecognizedExternalNamespacesForDump(next types.Dump) types.Dump {
 				addExternalNamespace(req, ns.Type, ns.Inode)
 
 			case HandlingInside:
-				if ns.Type == configs.NEWNS && mntHandled {
-					log.Debug().Msgf("mount namespace handled by cedana-nsenter; skipping inNamespaceOf check")
-					continue
-				}
 				// Nothing to tell CRIU, and nothing to enter: a mount namespace of the job's own
 				// is dumped from inside it, with CRIU in it too. From anywhere else CRIU would
 				// dump the mount namespace, which the restore, inside the new job's, can't put back.

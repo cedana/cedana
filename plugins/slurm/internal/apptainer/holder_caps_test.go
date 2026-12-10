@@ -70,6 +70,11 @@ while true; do sleep 0.05; done
 		t.Fatal(err)
 	}
 	before := threadCaps(t)
+	if strings.Trim(before["CapAmb"], "0") == "" {
+		// Without an ambient capability the holder has none in each case, and the test
+		// would pass for a LaunchHolder that drops nothing.
+		t.Skip("the test process has no ambient capability: run it under setpriv --inh-caps=+sys_ptrace --ambient-caps=+sys_ptrace")
+	}
 
 	h, err := LaunchHolder(context.Background(), &ContainerSpec{
 		Version: 1, Binary: fake, Subcommand: "exec", ImagePath: sif, WorkDir: tmp,

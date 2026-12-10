@@ -46,7 +46,9 @@ type HolderHandle struct {
 // startWithoutCapabilities starts cmd from an OS thread whose inheritable and ambient
 // capability sets are empty. Capability sets are per thread, and the child takes those of
 // the thread that calls fork. The holder and each program that it executes thus get no
-// capability, also when the program has inheritable file capabilities. The thread is not
+// capability from the engine, also when the program has inheritable file capabilities. A
+// setuid file and a file with permitted file capabilities still get capabilities, as they
+// do for each user: starter-suid of Apptainer is such a file. The thread is not
 // used again: the goroutine ends while it is locked, and the Go runtime then ends the
 // thread. cmd must not set Pdeathsig, because the end of the thread would send it.
 func startWithoutCapabilities(cmd *exec.Cmd) error {
@@ -276,8 +278,8 @@ func LaunchHolder(ctx context.Context, spec *ContainerSpec, stageDir string, job
 		}
 	}
 	cmd.Env = sanitizeHolderEnv(spec.Env, spec.GPUEnabled)
-	// Run holder in its own session so cedana-slurm-task monitor sees only the restored
-	// payload as the engine's child in the batch task's session.
+	// Run holder in its own session. The restored payload is a child of cedana-nsenter,
+	// which is a child of the engine in the session of the batch task.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	// Point stdio to /dev/null so Apptainer warnings never alter job_%j.out before CRIU inherits stdio.
 	cmd.Stdin = devNull
@@ -430,7 +432,6 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 			Str("overlay_stage", stageDir).
 			Msg("Apptainer restore holder ready; configuring cedana-nsenter restore")
 
-		ctx = context.WithValue(ctx, keys.MNTNS_HANDLED_CONTEXT_KEY, true)
 		ctx = context.WithValue(ctx, keys.APPTAINER_NS_HANDLED_CONTEXT_KEY, apptainerHandledNamespaceMap(spec.Namespaces))
 
 		innerCode, err := next(ctx, opts, resp, req)

@@ -200,12 +200,3 @@ func chownBelow(dirFD int, name string, uid, gid int) error {
 	}
 	return nil
 }
-
-func ChownAll(path string, uid, gid int) error {
-	return filepath.Walk(path, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return fmt.Errorf("filepath.Walk() failed: %s", err)
-		}
-		return os.Chown(path, uid, gid)
-	})
-}

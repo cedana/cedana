@@ -75,18 +75,34 @@ func TestCheckSeizedTreeRealTaskThatIsNotDumpable(t *testing.T) {
 	}
 }
 
+// testJobIDs gives the UID and GID of the job for the fake /proc trees. A root job has no
+// rule, so a root test (the unit job of CI) uses UID 1001 and gives the fake entries to it.
+func testJobIDs() (uint32, uint32) {
+	if os.Getuid() == 0 {
+		return 1001, 1001
+	}
+	return uint32(os.Getuid()), uint32(os.Getgid())
+}
+
 // fakeTask writes /proc/<pid>/{status,task/<pid>/children} below root.
 func fakeTask(t *testing.T, root string, pid int, uid, capPrm string, children ...int) {
 	t.Helper()
+	jobUID, jobGID := testJobIDs()
 	dir := filepath.Join(root, strconv.Itoa(pid))
 	if err := os.MkdirAll(filepath.Join(dir, "task", strconv.Itoa(pid)), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	g := strconv.Itoa(os.Getgid())
+	g := strconv.Itoa(int(jobGID))
 	st := fmt.Sprintf("Uid:\t%s\t%s\t%s\t%s\nGid:\t%s\t%s\t%s\t%s\nCapPrm:\t%s\nCapEff:\t%s\nCapAmb:\t0000000000000000\n",
 		uid, uid, uid, uid, g, g, g, g, capPrm, capPrm)
 	if err := os.WriteFile(filepath.Join(dir, "status"), []byte(st), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	if os.Getuid() == 0 {
+		// The kernel gives status to the UID of a dumpable task.
+		if err := os.Chown(filepath.Join(dir, "status"), int(jobUID), int(jobGID)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var kids []string
 	for _, c := range children {
@@ -103,10 +119,7 @@ func TestCheckSeizedTreeRules(t *testing.T) {
 	orig := procRoot
 	defer func() { procRoot = orig }()
 	procRoot = t.TempDir()
-	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
-	if uid == 0 {
-		t.Skip("the fake /proc needs a UID that is not 0")
-	}
+	uid, gid := testJobIDs()
 	u := strconv.Itoa(int(uid))
 	none := "0000000000000000"
 
@@ -146,10 +159,7 @@ func TestCheckCredentialsAfterSeizeCallbacks(t *testing.T) {
 	orig := procRoot
 	defer func() { procRoot = orig }()
 	procRoot = t.TempDir()
-	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
-	if uid == 0 {
-		t.Skip("the fake /proc needs a UID that is not 0")
-	}
+	uid, gid := testJobIDs()
 	fakeTask(t, procRoot, 20, strconv.Itoa(int(uid)), "0000000000000000", 21)
 	fakeTask(t, procRoot, 21, strconv.Itoa(int(uid)), "0000000000000000")
 

@@ -58,8 +58,10 @@ var (
 
 		network.LockNetworkBeforeDump,
 
-		// Last, so that its query-ext-files callback runs first: it checks the credentials of
-		// each seized task before CRIU dumps memory.
+		// Last of this plugin, so that its query-ext-files callback runs before those of the
+		// adapters above. The callbacks of the core adapters (GPU, process, barrier) are
+		// included later and run before it. CRIU waits for each reply before it dumps
+		// memory, so the check of each seized task still comes before a memory dump.
 		credentials.CheckCredentialsAfterSeize,
 	}
 

@@ -15,8 +15,10 @@ import (
 // user. It runs in the query-ext-files notification, which CRIU sends after it has seized
 // each task and before it dumps the memory of a task. No task can call execve between the
 // check and the dump, and a refused dump has no image file with memory. It is the last
-// adapter of DumpMiddleware: NotifyCallbackMulti runs the callbacks in reverse order, so
-// the check runs before the query-ext-files callbacks of the other adapters.
+// adapter of DumpMiddleware of this plugin: NotifyCallbackMulti runs the callbacks in
+// reverse order, so the check runs before the query-ext-files callbacks of the other
+// adapters of the plugin. The callbacks of the core adapters, which are included after
+// the plugin, run before the check. CRIU waits for each reply before it dumps memory.
 func CheckCredentialsAfterSeize(next types.Dump) types.Dump {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (func() <-chan int, error) {
 		root := req.GetDetails().GetSlurm().GetPID()
