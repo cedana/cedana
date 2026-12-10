@@ -57,7 +57,7 @@ const (
 	DEFAULT_GPU_IMAGE_ZERO_COPY       = true
 	DEFAULT_GPU_IMAGE_FORCE_FALLBACK  = false
 	DEFAULT_GPU_DEBUG                 = false
-	DEFAULT_GPU_DEDUP_ENABLED         = false
+	DEFAULT_GPU_DEDUP_ENABLED         = true
 	DEFAULT_GPU_TEMPLATES_ENABLED     = false
 	DEFAULT_GPU_RESTORE_NIC           = "auto"
 	DEFAULT_GPU_DELTA_ENABLED         = false
@@ -68,6 +68,7 @@ const (
 	DEFAULT_GPU_DIRECT_IO_BTRFS_NOCOW = true
 	DEFAULT_GPU_MEM_RING_BUF_SIZE     = 8
 	DEFAULT_GPU_SHM_TMPFS             = false
+	DEFAULT_GPU_KEEP_WARM             = false
 
 	DEFAULT_CRIU_LEAVE_RUNNING  = false
 	DEFAULT_CRIU_MANAGE_CGROUPS = "ignore"
@@ -140,6 +141,7 @@ var Global Config = Config{
 		DirectIOBtrfsNocow: DEFAULT_GPU_DIRECT_IO_BTRFS_NOCOW,
 		MemRingBufSize:     DEFAULT_GPU_MEM_RING_BUF_SIZE,
 		ShmTmpfs:           DEFAULT_GPU_SHM_TMPFS,
+		KeepWarm:           DEFAULT_GPU_KEEP_WARM,
 	},
 	CRIU: CRIU{
 		LogLevel:      DEFAULT_CRIU_LOG_LEVEL,

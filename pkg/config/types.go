@@ -68,6 +68,9 @@ type (
 		// InstallDeps sets whether the helper's setup installs missing host packages. When false, it makes no package
 		// changes and only reports them, with the commands that install them (e.g. to run in the node image).
 		InstallDeps bool `json:"install_deps" key:"install_deps" yaml:"install_deps" mapstructure:"install_deps"`
+		// Transport is how the helper receives checkpoint requests: "rmq" (default) from the
+		// propagator's broker, or "poll" over HTTP from an in-cluster spoke
+		Transport string `json:"transport" key:"transport" yaml:"transport" mapstructure:"transport"`
 	}
 
 	Connection struct {
@@ -180,6 +183,10 @@ type (
 		// lets applications that set CEDANA_GPU_HOSTREG_THP restore their registered host memory on
 		// huge pages
 		ShmTmpfs bool `json:"shm_tmpfs" key:"shm_tmpfs" yaml:"shm_tmpfs" mapstructure:"shm_tmpfs"`
+		// KeepWarm has the daemon keep one process holding the CUDA driver initialized, which takes
+		// the driver's first-use cost (seconds on a multi-GPU node) off every restore. The driver's
+		// kernel modules cannot be unloaded while the daemon runs with this on.
+		KeepWarm bool `json:"keep_warm" key:"keep_warm" yaml:"keep_warm" mapstructure:"keep_warm"`
 	}
 
 	Plugins struct {
