@@ -91,7 +91,10 @@ func Sign(dir, name, keyPath, gpuChecksum string) error {
 	}
 	if gpuFiles == "" || gpuFiles != GPUFiles(gpuChecksum) {
 		hashed, gpuFiles = nil, ""
-		stale, _ := filepath.Glob(filepath.Join(dir, PIECES_PREFIX+"*"))
+		stale, err := piecesFiles(dir)
+		if err != nil {
+			return err
+		}
 		for _, path := range stale {
 			if err := os.Remove(path); err != nil {
 				return err

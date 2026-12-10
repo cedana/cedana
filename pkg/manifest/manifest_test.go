@@ -167,7 +167,9 @@ func TestFilesHashedByGPUPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	newDir := func() string {
-		dir := t.TempDir()
+		// A name that is also a pattern: the checkpoint's own files are the only ones touched
+		dir := filepath.Join(t.TempDir(), "ckpt[1]")
+		os.Mkdir(dir, 0o755)
 		os.WriteFile(filepath.Join(dir, "pages-1.img"), []byte("pages"), 0o644)
 		os.WriteFile(filepath.Join(dir, "gpu-mem-0-0"), bytes.Repeat([]byte("gpu"), pieceMaxSize), 0o644)
 		writePieces(t, dir, "gpu-mem-0-0")
@@ -223,7 +225,7 @@ func TestFilesHashedByGPUPlugin(t *testing.T) {
 			if _, err := Verify(dir, key+".pub", true); err == nil || !strings.Contains(err.Error(), "gpu-mem-0-0 was modified") {
 				t.Fatalf("checksum %q: a modified file passed: %v", checksum, err)
 			}
-			if left, _ := filepath.Glob(filepath.Join(dir, PIECES_PREFIX+"*")); len(left) != 0 {
+			if left, _ := piecesFiles(dir); len(left) != 0 {
 				t.Fatalf("checksum %q: hashes nobody vouches for were left for the plugin: %v", checksum, left)
 			}
 		}

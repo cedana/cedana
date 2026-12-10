@@ -62,7 +62,7 @@ func GPUFiles(checksum string) string {
 // SHA-256 of the file they were read from. They must cover that file exactly, in order.
 func readPieces(path string, size int64) ([]piece, [sha256.Size]byte, error) {
 	var sum [sha256.Size]byte
-	// 48 bytes for each 64 KiB of the file
+	// 48 bytes for each 64 KiB of the file. The GPU plugin reads no more than this either.
 	data, err := readNoFollow(path, 1<<30)
 	if err != nil {
 		return nil, sum, err
@@ -93,10 +93,25 @@ func readPieces(path string, size int64) ([]piece, [sha256.Size]byte, error) {
 	return pieces, sum, nil
 }
 
+// piecesFiles lists the files of hashes in dir
+func piecesFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	paths := []string{}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), PIECES_PREFIX) {
+			paths = append(paths, filepath.Join(dir, entry.Name()))
+		}
+	}
+	return paths, nil
+}
+
 // hashedFiles returns the files in dir that have a valid file of hashes beside them, and
 // what the GPU plugin reports (see GPUFiles) when those are exactly the files it hashed.
 func hashedFiles(dir string) (map[string]bool, string, error) {
-	paths, err := filepath.Glob(filepath.Join(dir, PIECES_PREFIX+"*"))
+	paths, err := piecesFiles(dir)
 	if err != nil {
 		return nil, "", err
 	}
