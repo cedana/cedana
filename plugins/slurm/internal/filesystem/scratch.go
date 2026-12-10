@@ -147,10 +147,10 @@ func DumpScratchDirs(next types.Dump) types.Dump {
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to stat scratch directory %s: %v", current, err)
 			}
-			if !info.IsDir() {
-				return nil, status.Errorf(codes.FailedPrecondition, "scratch directory %s is not a directory", current)
-			}
 			// Its restore would refuse the same: fail now, while the job can still run on
+			if err := jobUserDir(info, uid, current); err != nil {
+				return nil, status.Error(codes.FailedPrecondition, err.Error())
+			}
 			if err := noMountsBelow(pid, current); err != nil {
 				return nil, status.Error(codes.FailedPrecondition, err.Error())
 			}
@@ -341,8 +341,8 @@ func checkRestorable(d scratchDir, patterns []string, pid, jobID, uid uint32, ke
 	if err != nil {
 		return err
 	}
-	if st, ok := info.Sys().(*syscall.Stat_t); !info.IsDir() || !ok || st.Uid != uid {
-		return fmt.Errorf("%s is not a directory of the job's user", current)
+	if err := jobUserDir(info, uid, current); err != nil {
+		return err
 	}
 	if err := noMountsBelow(pid, current); err != nil {
 		return err
@@ -376,6 +376,15 @@ func checkRestorable(d scratchDir, patterns []string, pid, jobID, uid uint32, ke
 			return fmt.Errorf("the job restored from the checkpoint knows %s by an earlier path, but job %d has no view of %s (is the scratch_dir= argument on the cedana plugin's line in plugstack.conf?)",
 				current, jobID, parent)
 		}
+	}
+	return nil
+}
+
+// jobUserDir fails unless info, the scratch directory current, is a directory of the job's user,
+// which the restore needs to put the contents back.
+func jobUserDir(info fs.FileInfo, uid uint32, current string) error {
+	if st, ok := info.Sys().(*syscall.Stat_t); !info.IsDir() || !ok || st.Uid != uid {
+		return fmt.Errorf("%s is not a directory of the job's user", current)
 	}
 	return nil
 }
