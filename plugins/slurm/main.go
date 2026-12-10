@@ -8,6 +8,7 @@ import (
 
 	"github.com/cedana/cedana/plugins/slurm/cmd"
 	"github.com/cedana/cedana/plugins/slurm/internal/cgroup"
+	"github.com/cedana/cedana/plugins/slurm/internal/credentials"
 	"github.com/cedana/cedana/plugins/slurm/internal/defaults"
 	"github.com/cedana/cedana/plugins/slurm/internal/filesystem"
 	"github.com/cedana/cedana/plugins/slurm/internal/job"
@@ -54,6 +55,9 @@ var (
 		filesystem.DumpPrivateMounts, // depends on the above
 
 		network.LockNetworkBeforeDump,
+
+		// Last of this plugin so query-ext-files runs before memory dump.
+		credentials.CheckCredentialsAfterSeize,
 	}
 
 	RestoreMiddleware types.Middleware[types.Restore] = types.Middleware[types.Restore]{

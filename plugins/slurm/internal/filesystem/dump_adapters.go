@@ -21,9 +21,12 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// The GPU controller's shared memory (cedana-gpu.<id>, .booking, .misc) is not archived. The
-// restore makes it anew. The controller's log directory cedana-gpu.<id> is archived (CED-2532).
-const gpuControllerPrefix = "cedana-gpu."
+// The GPU controller's shared memory (cedana-gpu.<id>, .booking, .misc) and Cedana's
+// internal Apptainer staging/helper entries (.cedana-*) are not archived; restore recreates them.
+const (
+	gpuControllerPrefix  = "cedana-gpu."
+	cedanaInternalPrefix = ".cedana-"
+)
 
 // isGPUControllerShm tells the GPU controller's shared memory at the top of a private mount
 func isGPUControllerShm(rel string, info fs.FileInfo) bool {
@@ -36,9 +39,20 @@ func isGPUControllerShm(rel string, info fs.FileInfo) bool {
 	return strings.HasSuffix(rel, ".misc")
 }
 
-// notArchived is what to leave out of a private mount: the GPU controller's shared memory, and
-// the engine's own working files. A job in a mount namespace of its own is dumped from inside it,
-// so the engine's working directory (utils.UseOwnTempDir) can be in the job's /tmp. Left out:
+// isInternalMountEntry tells whether rel is a Cedana-managed internal entry at the top of a
+// private mount (GPU controller shm or Apptainer staging directory) that must be skipped.
+// Top-level user files such as ".cedana-notes" are preserved.
+func isInternalMountEntry(rel string, info fs.FileInfo) bool {
+	if info.IsDir() && !strings.Contains(rel, "/") && strings.HasPrefix(rel, cedanaInternalPrefix) {
+		return true
+	}
+	return isGPUControllerShm(rel, info)
+}
+
+// notArchived is what to leave out of a private mount: the GPU controller's shared memory,
+// Cedana's Apptainer internal staging/helper entries (.cedana-*), and the engine's own working
+// files. A job in a mount namespace of its own is dumped from inside it, so the engine's working
+// directory (utils.UseOwnTempDir) can be in the job's /tmp. Left out:
 //   - engineTmp, this dump's working directory, by identity, wherever it is. The walk never offers
 //     the mount itself, so a TMPDIR that is the mount (/tmp when unset) leaves nothing out. May be
 //     nil.
@@ -46,7 +60,7 @@ func isGPUControllerShm(rel string, info fs.FileInfo) bool {
 //     job's own directory named like that is left out too.
 func notArchived(engineTmp fs.FileInfo) skipFunc {
 	return func(rel string, info fs.FileInfo) bool {
-		return isGPUControllerShm(rel, info) ||
+		return isInternalMountEntry(rel, info) ||
 			(engineTmp != nil && os.SameFile(info, engineTmp)) ||
 			(info.IsDir() && !strings.Contains(rel, "/") && strings.HasPrefix(rel, utils.OWN_TEMP_DIR_PREFIX))
 	}
