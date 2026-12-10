@@ -10,9 +10,11 @@ import (
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	"github.com/cedana/cedana/internal/cedana/gpu"
 	"github.com/cedana/cedana/pkg/config"
 	criu_client "github.com/cedana/cedana/pkg/criu"
 	"github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
@@ -104,13 +106,17 @@ func DumpFilesystem(next types.Dump) types.Dump {
 		// to the dump directory
 		opts.DumpFs = afero.NewBasePathFs(afero.NewOsFs(), imagesDirectory)
 
+		// The GPU dump's checksum says which files the plugin hashed itself
+		gpuDump := &gpu.DumpChecksum{}
+		ctx = context.WithValue(ctx, keys.GPU_DUMP_CHECKSUM_CONTEXT_KEY, gpuDump)
+
 		// Signs the checkpoint, once all its files are written (if a signing key is configured)
 		sign := func() error {
 			key := config.Global.Checkpoint.SigningKey
 			if key == "" {
 				return nil
 			}
-			if err := manifest.Sign(imagesDirectory, req.Name, key); err != nil {
+			if err := manifest.Sign(imagesDirectory, req.Name, key, gpuDump.Wait()); err != nil {
 				return fmt.Errorf("failed to sign checkpoint: %w", err)
 			}
 			return nil

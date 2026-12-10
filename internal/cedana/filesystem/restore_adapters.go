@@ -14,6 +14,7 @@ import (
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
@@ -124,8 +125,9 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 				}
 				imagesDirectory = private
 			}
-			signed, err := manifest.Verify(imagesDirectory, config.Global.Checkpoint.TrustedKeys)
+			signed, err := manifest.Verify(imagesDirectory, config.Global.Checkpoint.TrustedKeys, true)
 			if err == nil {
+				ctx = context.WithValue(ctx, keys.GPU_EXPECTED_FILES_CONTEXT_KEY, signed.GPUFiles)
 				log.Info().Str("name", signed.Name).Str("host", signed.Host).Time("created", signed.Created).Msg("checkpoint signature verified")
 			} else if mode == "require" {
 				return nil, status.Errorf(codes.PermissionDenied, "refusing to restore: %v", err)

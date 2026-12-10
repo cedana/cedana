@@ -42,7 +42,7 @@ var checkpointVerifyCmd = &cobra.Command{
 	Short: "Verify a checkpoint directory against the trusted keys (checkpoint.trusted_keys)",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		signed, err := manifest.Verify(args[0], config.Global.Checkpoint.TrustedKeys)
+		signed, err := manifest.Verify(args[0], config.Global.Checkpoint.TrustedKeys, false)
 		if err != nil {
 			return err
 		}

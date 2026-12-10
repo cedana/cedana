@@ -2,6 +2,9 @@
 //
 // The manifest lists every file of the checkpoint with its size and SHA-512 hashes. The
 // signature over the manifest is ML-DSA-65 (FIPS 204), a post-quantum scheme.
+//
+// The GPU plugin hashes its large files itself, as it writes them, and checks them as it
+// reads them (see pieces.go): the manifest then holds the hash of that file's hashes.
 package manifest
 
 import (
@@ -45,6 +48,9 @@ type File struct {
 	Size   int64    `json:"size"`
 	Chunks []string `json:"chunks,omitempty"` // hash of each ChunkSize piece, in order
 	Link   string   `json:"link,omitempty"`   // target, for a symlink
+	// Name of the file (itself in the manifest) holding this one's hashes, when the GPU
+	// plugin took them. Such a file has no Chunks.
+	HashedBy string `json:"hashed_by,omitempty"`
 }
 
 type Manifest struct {
@@ -56,6 +62,9 @@ type Manifest struct {
 	Hash      string          `json:"hash"`
 	ChunkSize int64           `json:"chunk_size"`
 	Files     map[string]File `json:"files"`
+	// What the GPU plugin must report having checked for a restore to rely on the files it
+	// hashed (see GPUFiles). Empty when there are none.
+	GPUFiles string `json:"gpu_files,omitempty"`
 }
 
 type Signature struct {
@@ -65,14 +74,32 @@ type Signature struct {
 }
 
 // Sign writes the manifest of the checkpoint in dir, and its signature made with the key
-// at keyPath, into dir.
-func Sign(dir, name, keyPath string) error {
+// at keyPath, into dir. gpuChecksum is what the GPU plugin returned from its dump, if there
+// was one: the files it reports having hashed are not hashed again.
+func Sign(dir, name, keyPath, gpuChecksum string) error {
 	pk, sk, err := loadPrivateKey(keyPath)
 	if err != nil {
 		return err
 	}
 
-	files, err := hashDir(dir, CHUNK_SIZE)
+	// Hashes that the plugin does not vouch for could have been left here by anyone. They
+	// are removed: the plugin checks a file against whatever hashes it finds beside it, and
+	// would fail a restore over ones that do not describe the file.
+	hashed, gpuFiles, err := hashedFiles(dir)
+	if err != nil {
+		return err
+	}
+	if gpuFiles == "" || gpuFiles != GPUFiles(gpuChecksum) {
+		hashed, gpuFiles = nil, ""
+		stale, _ := filepath.Glob(filepath.Join(dir, PIECES_PREFIX+"*"))
+		for _, path := range stale {
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+		}
+	}
+
+	files, err := hashDir(dir, CHUNK_SIZE, hashed)
 	if err != nil {
 		return err
 	}
@@ -87,6 +114,7 @@ func Sign(dir, name, keyPath string) error {
 		Hash:      HASH,
 		ChunkSize: CHUNK_SIZE,
 		Files:     files,
+		GPUFiles:  gpuFiles,
 	})
 	if err != nil {
 		return err
@@ -127,17 +155,20 @@ func writeNew(path string, data []byte) error {
 
 // Verify checks that the checkpoint in dir is exactly what one of the keys at trustedPath
 // (a public key file, or a directory of them) signed.
-func Verify(dir, trustedPath string) (*Manifest, error) {
+//
+// With gpuChecks, the files the GPU plugin hashed are left for it to check as it restores
+// from them: the caller must then see the plugin report the manifest's GPUFiles.
+func Verify(dir, trustedPath string, gpuChecks bool) (*Manifest, error) {
 	trusted, err := loadTrustedKeys(trustedPath)
 	if err != nil {
 		return nil, err
 	}
 
-	data, err := readNoFollow(filepath.Join(dir, MANIFEST_FILE))
+	data, err := readNoFollow(filepath.Join(dir, MANIFEST_FILE), 64<<20)
 	if err != nil {
 		return nil, fmt.Errorf("checkpoint has no manifest: %w", err)
 	}
-	sigData, err := readNoFollow(filepath.Join(dir, SIGNATURE_FILE))
+	sigData, err := readNoFollow(filepath.Join(dir, SIGNATURE_FILE), 64<<20)
 	if err != nil {
 		return nil, fmt.Errorf("checkpoint has no signature: %w", err)
 	}
@@ -168,7 +199,18 @@ func Verify(dir, trustedPath string) (*Manifest, error) {
 		return nil, fmt.Errorf("unsupported checkpoint manifest (version %d, hash %q)", manifest.Version, manifest.Hash)
 	}
 
-	files, err := hashDir(dir, manifest.ChunkSize)
+	hashed := map[string]bool{}
+	for path, file := range manifest.Files {
+		if file.HashedBy == "" {
+			continue
+		}
+		if _, ok := manifest.Files[file.HashedBy]; !ok || file.HashedBy != PIECES_PREFIX+path || manifest.GPUFiles == "" {
+			return nil, fmt.Errorf("invalid checkpoint manifest: hashes of %s", path)
+		}
+		hashed[path] = true
+	}
+
+	files, err := hashDir(dir, manifest.ChunkSize, hashed)
 	if err != nil {
 		return nil, err
 	}
@@ -177,13 +219,24 @@ func Verify(dir, trustedPath string) (*Manifest, error) {
 		if !ok {
 			return nil, fmt.Errorf("checkpoint file %s is missing", path)
 		}
-		if got.Size != want.Size || got.Link != want.Link || !equal(got.Chunks, want.Chunks) {
+		if got.Size != want.Size || got.Link != want.Link || got.HashedBy != want.HashedBy || !equal(got.Chunks, want.Chunks) {
 			return nil, fmt.Errorf("checkpoint file %s was modified after it was signed", path)
 		}
 	}
 	for path := range files {
 		if _, ok := manifest.Files[path]; !ok {
 			return nil, fmt.Errorf("checkpoint file %s was added after it was signed", path)
+		}
+	}
+
+	// The files holding hashes are now known to be the signed ones
+	for path := range hashed {
+		pieces, _, err := readPieces(filepath.Join(dir, PIECES_PREFIX+path), manifest.Files[path].Size)
+		if err == nil && !gpuChecks {
+			err = checkPieces(filepath.Join(dir, path), pieces)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("checkpoint file %s was modified after it was signed: %w", path, err)
 		}
 	}
 
@@ -211,8 +264,9 @@ func equal(a, b []string) bool {
 }
 
 // hashDir lists every signed file under dir with its hashes. The only link allowed is CRIU's
-// to the parent checkpoint, which is recorded, never followed.
-func hashDir(dir string, chunkSize int64) (map[string]File, error) {
+// to the parent checkpoint, which is recorded, never followed. The files in hashed are listed
+// with the file holding their hashes in place of hashes of their own.
+func hashDir(dir string, chunkSize int64, hashed map[string]bool) (map[string]File, error) {
 	files := map[string]File{}
 	chunks := map[string][]string{}
 
@@ -250,6 +304,10 @@ func hashDir(dir string, chunkSize int64) (map[string]File, error) {
 			files[rel] = File{Link: target}
 		case info.Mode().IsRegular():
 			size := info.Size()
+			if hashed[rel] {
+				files[rel] = File{Size: size, HashedBy: PIECES_PREFIX + rel}
+				return nil
+			}
 			files[rel] = File{Size: size}
 			sums := make([]string, (size+chunkSize-1)/chunkSize)
 			chunks[rel] = sums
@@ -296,13 +354,13 @@ func hashChunk(path string, offset, length int64) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func readNoFollow(path string) ([]byte, error) {
+func readNoFollow(path string, limit int64) ([]byte, error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	return io.ReadAll(io.LimitReader(file, 64<<20))
+	return io.ReadAll(io.LimitReader(file, limit))
 }
 
 ////////////
