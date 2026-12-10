@@ -85,8 +85,9 @@ func fakeCriu() int {
 	return st.ExitCode()
 }
 
-// T26: the restore handler reports the host PID of a wrapped restore and sends the exit
-// status of cedana-nsenter on the exit code channel.
+// T26 and T32: the restore handler reports the host PID of a wrapped restore and sends the
+// exit status of cedana-nsenter on the exit code channel, also when the request context
+// ends after the handler returned.
 func TestRestoreReportsWrappedPayload(t *testing.T) {
 	t.Setenv("CEDANA_TEST_FAKE_CRIU", "1")
 	ckpt := t.TempDir()
@@ -97,7 +98,9 @@ func TestRestoreReportsWrappedPayload(t *testing.T) {
 	resp := &daemon.RestoreResp{}
 	req := &daemon.RestoreReq{Criu: &criu_proto.CriuOpts{ImagesDir: proto.String(ckpt), RstSibling: proto.Bool(true)}}
 
-	code, err := Restore(context.Background(), opts, resp, req)
+	ctx, cancel := context.WithCancel(context.Background())
+	code, err := Restore(ctx, opts, resp, req)
+	cancel() // the server ends the request context when the request is done
 	if err != nil {
 		t.Fatalf("Restore: %v", err)
 	}

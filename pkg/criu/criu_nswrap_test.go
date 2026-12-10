@@ -252,6 +252,55 @@ func TestWrappedRestoreReturnsThePayload(t *testing.T) {
 	}
 }
 
+// T32: the end of the request context after Restore returned does not end cedana-nsenter,
+// which is the parent of the payload.
+func TestWrappedRestoreOutlivesTheRequestContext(t *testing.T) {
+	c, ckpt, _ := fakeWrapped(t, "restore")
+	opts := &criu.CriuOpts{ImagesDir: proto.String(ckpt), RstSibling: proto.Bool(true)}
+	ctx, cancel := context.WithCancel(context.Background())
+	if _, err := c.Restore(ctx, opts, nil, nil, nil, nil); err != nil {
+		cancel()
+		t.Fatalf("Restore: %v", err)
+	}
+	p := c.TakeWrappedPayload()
+	if p == nil {
+		cancel()
+		t.Fatal("no payload")
+	}
+	cancel()                          // the restore handler does this when the request ends
+	time.Sleep(50 * time.Millisecond) // a context watcher would kill the wrapper now
+	st, err := p.Proc.Wait()
+	if err != nil || st.ExitCode() != 7 {
+		t.Fatalf("cedana-nsenter ended with %v %v after the request context ended, want exit 7", st, err)
+	}
+}
+
+// T32: a request context that ends before cedana-nsenter gave the host PID kills it.
+func TestWrappedRestoreContextEndsBeforeReport(t *testing.T) {
+	orig := WRAPPED_REPORT_TIMEOUT
+	WRAPPED_REPORT_TIMEOUT = 10 * time.Second
+	defer func() { WRAPPED_REPORT_TIMEOUT = orig }()
+	c, ckpt, _ := fakeWrapped(t, "silent")
+	opts := &criu.CriuOpts{ImagesDir: proto.String(ckpt), RstSibling: proto.Bool(true)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	time.AfterFunc(100*time.Millisecond, cancel)
+	start := time.Now()
+	_, err := c.Restore(ctx, opts, nil, nil, nil, nil)
+	if err == nil {
+		t.Fatal("Restore passed without a host PID")
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Fatalf("Restore waited %s after the request ended", time.Since(start))
+	}
+	if c.TakeWrappedPayload() != nil {
+		t.Fatal("a failed restore has no payload")
+	}
+	if !strings.Contains(c.swrkExit, "killed") {
+		t.Fatalf("cedana-nsenter was not killed: %q (%v)", c.swrkExit, err)
+	}
+}
+
 // T25: a wrapped restore fails when cedana-nsenter gives no host PID in time.
 func TestWrappedRestoreWithoutReportFails(t *testing.T) {
 	orig := WRAPPED_REPORT_TIMEOUT

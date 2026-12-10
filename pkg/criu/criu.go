@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -48,6 +49,26 @@ type Criu struct {
 	// restore until the caller takes it
 	wrap           *wrapFiles
 	wrappedPayload *WrappedPayload
+	// The state of the wrapper of a RESTORE (wrapRestoring, ...), and the channel that ends
+	// the goroutine that watches the request context for it
+	wrapState atomic.Int32
+	wrapDone  chan struct{}
+}
+
+// States of the wrapper of a RESTORE. The request context decides its end until the
+// restore has the host PID. After that only the payload decides it.
+const (
+	wrapRestoring int32 = iota
+	wrapHasPayload
+	wrapKilled
+)
+
+// endWrapWatch ends the goroutine that watches the request context for a wrapped restore.
+func (c *Criu) endWrapWatch() {
+	if c.wrapDone != nil {
+		close(c.wrapDone)
+		c.wrapDone = nil
+	}
 }
 
 // wrapFiles holds the descriptors that a wrapped request gives to cedana-nsenter after
@@ -157,9 +178,16 @@ func (c *Criu) readWrappedPayload() error {
 	pid, perr := strconv.Atoi(strings.TrimSpace(line))
 	if err != nil || perr != nil || pid <= 1 {
 		c.failed = true
+		c.wrapState.Store(wrapKilled)
 		_ = c.swrkCmd.Process.Kill()
 		return fmt.Errorf("cedana-nsenter gave no host PID of the restored task in %s: %w",
 			WRAPPED_REPORT_TIMEOUT, errors.Join(err, perr))
+	}
+	// From here on the request context does not end the wrapper: it is the parent of the
+	// payload, and it lives until the payload ends.
+	if !c.wrapState.CompareAndSwap(wrapRestoring, wrapHasPayload) {
+		c.failed = true
+		return fmt.Errorf("the request ended before cedana-nsenter gave the host PID")
 	}
 	c.wrappedPayload = &WrappedPayload{HostPID: pid, Proc: c.swrkCmd.Process}
 	return nil
@@ -294,7 +322,17 @@ func (c *Criu) prepareForReq(ctx context.Context, reqType criu.CriuReqType, stdi
 			return err
 		}
 	}
-	cmd := exec.CommandContext(ctx, bin, args...)
+	// The wrapper of a restore becomes the parent of the restored payload and must live as
+	// long as it. A context watcher or a parent-death signal would kill it when the request
+	// ends or when the thread that started it ends, and the payload has a parent-death
+	// signal of its own, so it would die too.
+	wrappedRestore := c.wrap != nil && reqType == criu.CriuReqType_RESTORE
+	var cmd *exec.Cmd
+	if wrappedRestore {
+		cmd = exec.Command(bin, args...)
+	} else {
+		cmd = exec.CommandContext(ctx, bin, args...)
+	}
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
@@ -322,8 +360,9 @@ func (c *Criu) prepareForReq(ctx context.Context, reqType criu.CriuReqType, stdi
 	if c.wrap != nil {
 		cmd.ExtraFiles = append(cmd.ExtraFiles, c.wrap.extra()...)
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Pdeathsig: syscall.SIGKILL, // kill even if server dies suddenly
+	cmd.SysProcAttr = &syscall.SysProcAttr{}
+	if !wrappedRestore {
+		cmd.SysProcAttr.Pdeathsig = syscall.SIGKILL // kill even if server dies suddenly
 	}
 
 	// Pin this goroutine to its OS thread so that Pdeathsig does not
@@ -351,6 +390,23 @@ func (c *Criu) prepareForReq(ctx context.Context, reqType criu.CriuReqType, stdi
 	c.swrkCmd = cmd
 	c.swrkSk = clnNet.(*net.UnixConn)
 
+	// Until the restore has the host PID of the payload, the end of the request ends the
+	// wrapper. After that it does not.
+	c.endWrapWatch()
+	if wrappedRestore {
+		c.wrapState.Store(wrapRestoring)
+		c.wrapDone = make(chan struct{})
+		go func(p *os.Process, done <-chan struct{}) {
+			select {
+			case <-ctx.Done():
+				if c.wrapState.CompareAndSwap(wrapRestoring, wrapKilled) {
+					_ = p.Kill()
+				}
+			case <-done:
+			}
+		}(cmd.Process, c.wrapDone)
+	}
+
 	// Read as it comes, or swrk blocks on a full pipe before it can answer
 	if c.swrkStderr != nil {
 		r := c.swrkStderr
@@ -364,6 +420,9 @@ func (c *Criu) prepareForReq(ctx context.Context, reqType criu.CriuReqType, stdi
 // Cleanup cleans up
 func (c *Criu) Cleanup() error {
 	var errs []error
+	// The watcher of a wrapped restore ends after the wait below, so that the end of the
+	// request still ends a wrapper that gave no payload.
+	defer c.endWrapWatch()
 	if c.swrkCmd != nil {
 		if err := c.swrkSk.Close(); err != nil {
 			errs = append(errs, err)
