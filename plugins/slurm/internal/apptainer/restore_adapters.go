@@ -182,20 +182,9 @@ func resolveHolderHostPID(starterHostPID int, reportedPID int32, pidIsolated boo
 		return uint32(reportedPID), nil
 	}
 	// Walk /proc descendants of starterHostPID to find the task whose inner NSpid == reportedPID.
-	ents, err := os.ReadDir(procRoot)
+	children, err := readProcChildren()
 	if err != nil {
 		return 0, err
-	}
-	children := make(map[uint32][]uint32)
-	for _, e := range ents {
-		p32, err := strconv.ParseInt(e.Name(), 10, 32)
-		if err != nil || p32 <= 0 {
-			continue
-		}
-		p := uint32(int32(p32))
-		if ppid, ok := readProcPPID(p); ok {
-			children[ppid] = append(children[ppid], p)
-		}
 	}
 	starterPID := uint32(int32(starterHostPID))
 	queue := []uint32{starterPID}

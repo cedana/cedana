@@ -343,16 +343,23 @@ func hasKernelUpperDir(rootMnt mountinfoEntry) bool {
 	return false
 }
 
+func overlayUpperOpt(rootMnt mountinfoEntry) string {
+	for _, opt := range strings.Split(rootMnt.SuperOpts, ",") {
+		if p, ok := strings.CutPrefix(opt, "upperdir="); ok && p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
 func locateSessionUpperDir(starterPID uint32, rootMnt mountinfoEntry) (string, string, error) {
 	starterRoot := filepath.Join(procRoot, strconv.FormatUint(uint64(starterPID), 10), "root")
 
 	if rootMnt.FSType == "overlay" {
-		for _, opt := range strings.Split(rootMnt.SuperOpts, ",") {
-			if p, ok := strings.CutPrefix(opt, "upperdir="); ok && p != "" {
-				hostPath := filepath.Join(starterRoot, p)
-				if info, err := os.Stat(hostPath); err == nil && info.IsDir() {
-					return hostPath, "overlay", nil
-				}
+		if p := overlayUpperOpt(rootMnt); p != "" {
+			hostPath := filepath.Join(starterRoot, p)
+			if info, err := os.Stat(hostPath); err == nil && info.IsDir() {
+				return hostPath, "overlay", nil
 			}
 		}
 	}
@@ -386,13 +393,9 @@ func locateSessionUpperDir(starterPID uint32, rootMnt mountinfoEntry) (string, s
 // upperdir= option of the mount. For fuse-overlayfs the kernel has no record, and the
 // source is the command line of the fuse-overlayfs child of starter.
 func liveUpperDir(starterPID uint32, rootMnt mountinfoEntry) (string, bool) {
-	p := ""
+	var p string
 	if rootMnt.FSType == "overlay" {
-		for _, opt := range strings.Split(rootMnt.SuperOpts, ",") {
-			if v, ok := strings.CutPrefix(opt, "upperdir="); ok {
-				p = v
-			}
-		}
+		p = overlayUpperOpt(rootMnt)
 	} else {
 		p = findFuseOverlayfsUpperArg(starterPID)
 	}
@@ -439,24 +442,15 @@ func onTmpfs(pid uint32, p string) bool {
 }
 
 func findFuseOverlayfsUpperArg(starterPID uint32) string {
-	ents, err := os.ReadDir(procRoot)
+	children, err := readProcChildren()
 	if err != nil {
 		return ""
 	}
-	for _, ent := range ents {
-		pid32, err := strconv.ParseInt(ent.Name(), 10, 32)
-		if err != nil || pid32 <= 0 {
-			continue
-		}
-		pid := uint32(int32(pid32))
-		ppid, ok := readProcPPID(pid)
-		if !ok || ppid != starterPID {
-			continue
-		}
+	for _, pid := range children[starterPID] {
 		if readProcComm(pid) != "fuse-overlayfs" {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(procRoot, ent.Name(), "cmdline"))
+		raw, err := os.ReadFile(filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10), "cmdline"))
 		if err != nil {
 			continue
 		}

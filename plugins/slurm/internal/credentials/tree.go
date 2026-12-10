@@ -17,8 +17,11 @@ var procRoot = "/proc"
 
 const maxSeizedTasks = 65536
 
-// nsGetOwnerUID is NS_GET_OWNER_UID, _IO(0xb7, 0x4) in linux/nsfs.h.
-const nsGetOwnerUID = 0xb704
+const (
+	nsGetParent    = 0xb702 // NS_GET_PARENT, _IO(0xb7, 0x2) in linux/nsfs.h
+	nsGetOwnerUID  = 0xb704 // NS_GET_OWNER_UID, _IO(0xb7, 0x4) in linux/nsfs.h
+	maxUserNsDepth = 4
+)
 
 // checkSeizedTree walks root and each descendant. It has the rules of ownedTree in
 // cedana-slurm without NoNewPrivs. A capability is permitted only in a user namespace
@@ -77,25 +80,52 @@ func checkSeizedTree(root, uid, gid uint32) error {
 	return nil
 }
 
-// inUserNSOwnedBy reports whether pid is in a user namespace other than that of the engine
-// whose owner is uid. Capabilities there give no power in the initial user namespace.
+// inUserNSOwnedBy reports whether pid lives in a descendant user namespace of the engine's
+// user namespace (within maxUserNsDepth hops) whose top-level child below the engine's user
+// namespace is owned by uid. Capabilities there give no power in the engine's user namespace.
 func inUserNSOwnedBy(pid, uid uint32) bool {
-	path := filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10), "ns", "user")
-	mine, err1 := os.Readlink(filepath.Join(procRoot, "self", "ns", "user"))
-	theirs, err2 := os.Readlink(path)
-	if err1 != nil || err2 != nil || mine == theirs {
+	var selfSt, targetSt syscall.Stat_t
+	if err := syscall.Stat(filepath.Join(procRoot, "self", "ns", "user"), &selfSt); err != nil {
 		return false
 	}
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	targetPath := filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10), "ns", "user")
+	if err := syscall.Stat(targetPath, &targetSt); err != nil {
+		return false
+	}
+	if selfSt.Dev == targetSt.Dev && selfSt.Ino == targetSt.Ino {
+		return false
+	}
+	curFD, err := unix.Open(targetPath, unix.O_RDONLY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return false
 	}
-	defer unix.Close(fd)
-	var owner uint32
-	if _, _, e := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), nsGetOwnerUID, uintptr(unsafe.Pointer(&owner))); e != 0 {
-		return false
+	defer func() {
+		if curFD >= 0 {
+			_ = unix.Close(curFD)
+		}
+	}()
+	for range maxUserNsDepth {
+		parentFD, _, e := unix.Syscall(unix.SYS_IOCTL, uintptr(curFD), nsGetParent, 0)
+		if e != 0 {
+			return false
+		}
+		var parentSt syscall.Stat_t
+		if err := syscall.Fstat(int(parentFD), &parentSt); err != nil {
+			_ = unix.Close(int(parentFD))
+			return false
+		}
+		if parentSt.Dev == selfSt.Dev && parentSt.Ino == selfSt.Ino {
+			_ = unix.Close(int(parentFD))
+			var owner uint32
+			if _, _, e := unix.Syscall(unix.SYS_IOCTL, uintptr(curFD), nsGetOwnerUID, uintptr(unsafe.Pointer(&owner))); e != 0 {
+				return false
+			}
+			return owner == uid
+		}
+		_ = unix.Close(curFD)
+		curFD = int(parentFD)
 	}
-	return owner == uid
+	return false
 }
 
 // childrenOf reads each /proc/<pid>/task/<tid>/children file.

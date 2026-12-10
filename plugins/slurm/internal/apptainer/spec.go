@@ -174,23 +174,34 @@ func shellSignalAllowed(shellPID, jobUID uint32) bool {
 }
 
 func readProcRealUID(pid uint32) (uint32, error) {
-	b, err := os.ReadFile(filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10), "status"))
+	uids, err := readProcUIDs(pid)
 	if err != nil {
 		return 0, err
 	}
-	for _, line := range strings.Split(string(b), "\n") {
-		if strings.HasPrefix(line, "Uid:") {
-			f := strings.Fields(line)
-			if len(f) >= 2 {
-				u, err := strconv.ParseUint(f[1], 10, 32)
-				if err != nil {
-					return 0, err
-				}
-				return uint32(u), nil
-			}
+	if len(uids) == 0 {
+		return 0, fmt.Errorf("Uid line missing in /proc/%d/status", pid)
+	}
+	return uids[0], nil
+}
+
+// readProcChildren scans procRoot once and returns a parent-PID -> child-PIDs map.
+func readProcChildren() (map[uint32][]uint32, error) {
+	ents, err := os.ReadDir(procRoot)
+	if err != nil {
+		return nil, err
+	}
+	children := make(map[uint32][]uint32)
+	for _, e := range ents {
+		p32, err := strconv.ParseInt(e.Name(), 10, 32)
+		if err != nil || p32 <= 0 {
+			continue
+		}
+		p := uint32(int32(p32))
+		if ppid, ok := readProcPPID(p); ok {
+			children[ppid] = append(children[ppid], p)
 		}
 	}
-	return 0, fmt.Errorf("Uid line missing in /proc/%d/status", pid)
+	return children, nil
 }
 
 const maxLaunchRecordBytes = 1 << 20
@@ -303,20 +314,9 @@ func lookupHolderRecordByMntNs(payloadPID, jobID, ownerUID uint32) (*LaunchRecor
 	if len(matches) == 0 {
 		return nil, 0, nil
 	}
-	ents, err := os.ReadDir(procRoot)
+	children, err := readProcChildren()
 	if err != nil {
 		return nil, 0, nil
-	}
-	children := make(map[uint32][]uint32)
-	for _, e := range ents {
-		p32, err := strconv.ParseInt(e.Name(), 10, 32)
-		if err != nil || p32 <= 0 {
-			continue
-		}
-		p := uint32(int32(p32))
-		if ppid, ok := readProcPPID(p); ok {
-			children[ppid] = append(children[ppid], p)
-		}
 	}
 	for _, m := range matches {
 		raw, err := readRecordNoFollow(m, ownerUID)
