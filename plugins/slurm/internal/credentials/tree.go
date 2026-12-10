@@ -62,8 +62,10 @@ func checkSeizedTree(root, uid, gid uint32) error {
 				}
 			}
 		}
+		// The kernel gives the files of a task that is not dumpable to root. It does not do
+		// so for the directory /proc/<pid> itself, so the owner of a file is the one to read.
 		var st syscall.Stat_t
-		if err := syscall.Stat(dir, &st); err != nil || st.Uid != uid {
+		if err := syscall.Stat(filepath.Join(dir, "status"), &st); err != nil || st.Uid != uid {
 			return fmt.Errorf("pid %d is not dumpable", p)
 		}
 		kids, err := childrenOf(p)

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -15,7 +16,64 @@ import (
 	slurmpb "buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/slurm"
 	criu_client "github.com/cedana/cedana/pkg/criu"
 	"github.com/cedana/cedana/pkg/types"
+	"golang.org/x/sys/unix"
 )
+
+// notDumpableEnv makes the test binary a task for T33: with "1" it is not dumpable.
+const notDumpableEnv = "CEDANA_TEST_NOT_DUMPABLE"
+
+func TestMain(m *testing.M) {
+	if v := os.Getenv(notDumpableEnv); v != "" {
+		if v == "1" {
+			if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+				os.Exit(3)
+			}
+		}
+		os.Stdout.WriteString("ready\n")
+		time.Sleep(time.Minute)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// T33: checkSeizedTree refuses a real task of the job UID that called
+// prctl(PR_SET_DUMPABLE, 0), and accepts the same task when it is dumpable. The kernel gives
+// /proc/<pid>/status of the first task to root and keeps the owner of the directory.
+func TestCheckSeizedTreeRealTaskThatIsNotDumpable(t *testing.T) {
+	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
+	asJobUser := uid == 0
+	if asJobUser {
+		uid, gid = 1001, 1001 // a root job has no rule: the task gets the UID of a job user
+	}
+	start := func(notDumpable string) uint32 {
+		t.Helper()
+		cmd := exec.Command(os.Args[0])
+		cmd.Env = append(os.Environ(), notDumpableEnv+"="+notDumpable)
+		if asJobUser {
+			cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: gid}}
+		}
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start the test binary as UID %d: %v", uid, err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		line := make([]byte, 6)
+		if n, _ := out.Read(line); string(line[:n]) != "ready\n" {
+			t.Fatalf("the task did not start: %q", line[:n])
+		}
+		return uint32(cmd.Process.Pid)
+	}
+	if err := checkSeizedTree(start("0"), uid, gid); err != nil {
+		t.Fatalf("a dumpable task of the job user: %v", err)
+	}
+	err := checkSeizedTree(start("1"), uid, gid)
+	if err == nil || !strings.Contains(err.Error(), "is not dumpable") {
+		t.Fatalf("a task that is not dumpable: err = %v, want a refusal", err)
+	}
+}
 
 // fakeTask writes /proc/<pid>/{status,task/<pid>/children} below root.
 func fakeTask(t *testing.T, root string, pid int, uid, capPrm string, children ...int) {
