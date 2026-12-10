@@ -141,6 +141,36 @@ func TestInspectOverlayModesAndRefusals(t *testing.T) {
 	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "is not the upper directory of the container") {
 		t.Fatalf("recorded dir that is not live: got %v", err)
 	}
+	// T15: Apptainer resolves a relative --overlay value against the working directory of the
+	// launch. The working directory of the engine (here: of the test) is another directory.
+	workDir := filepath.Dir(ovDir) // t.TempDir() gives directories with 1 parent
+	relDir, err := filepath.Rel(workDir, ovDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relImg, err := filepath.Rel(workDir, roImg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"--overlay", relImg + ":ro", "--overlay", relDir + "/"},
+		{"--overlay=" + relImg + ":ro", "--overlay=" + relDir},
+		{"-o" + relImg + ":ro", "-o" + relDir},
+	} {
+		spec, err = InspectOverlay(301, 300, &LaunchRecord{WorkDir: workDir, ContainerArgs: args})
+		if err != nil || spec == nil || spec.Mode != OverlayWritableDir {
+			t.Fatalf("relative --overlay %v: spec=%+v err=%v", args, spec, err)
+		}
+		if spec.HostUpperPath != filepath.Join(ovDir, "upper") || len(spec.ReadOnlyPaths) != 1 || spec.ReadOnlyPaths[0] != roImg {
+			t.Fatalf("relative --overlay %v: upper %q, read-only %v, want %q and [%q]", args, spec.HostUpperPath, spec.ReadOnlyPaths, filepath.Join(ovDir, "upper"), roImg)
+		}
+	}
+	// A record without a working directory keeps the value, and the engine does not find it.
+	_, err = InspectOverlay(301, 300, &LaunchRecord{ContainerArgs: []string{"--overlay", relDir}})
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "is not accessible") {
+		t.Fatalf("relative --overlay without a working directory: got %v", err)
+	}
+
 	// The same for a kernel overlay root mount whose upperdir= names another directory.
 	if err := os.WriteFile(filepath.Join(payloadDir, "mountinfo"), []byte(kernelMountinfo), 0o644); err != nil {
 		t.Fatal(err)

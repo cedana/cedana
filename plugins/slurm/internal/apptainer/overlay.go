@@ -199,19 +199,19 @@ func InspectOverlay(payloadPID, starterPID uint32, rec *LaunchRecord) (*OverlayS
 		case a == "--overlay" || a == "-o":
 			if i+1 < len(args) {
 				val := args[i+1]
-				if err := classifyOverlayArg(val, i, &readOnlyPaths, &writableDirPath, &writableArgIdx); err != nil {
+				if err := classifyOverlayArg(recordPath(rec, val), i, &readOnlyPaths, &writableDirPath, &writableArgIdx); err != nil {
 					return nil, err
 				}
 				i++
 			}
 		case strings.HasPrefix(a, "--overlay="):
 			val := strings.TrimPrefix(a, "--overlay=")
-			if err := classifyOverlayArg(val, i, &readOnlyPaths, &writableDirPath, &writableArgIdx); err != nil {
+			if err := classifyOverlayArg(recordPath(rec, val), i, &readOnlyPaths, &writableDirPath, &writableArgIdx); err != nil {
 				return nil, err
 			}
 		case strings.HasPrefix(a, "-o") && len(a) > 2:
 			val := a[2:]
-			if err := classifyOverlayArg(val, i, &readOnlyPaths, &writableDirPath, &writableArgIdx); err != nil {
+			if err := classifyOverlayArg(recordPath(rec, val), i, &readOnlyPaths, &writableDirPath, &writableArgIdx); err != nil {
 				return nil, err
 			}
 		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && len(a) > 2:
@@ -286,6 +286,15 @@ func InspectOverlay(payloadPID, starterPID uint32, rec *LaunchRecord) (*OverlayS
 	}
 
 	return nil, nil
+}
+
+// recordPath gives the host path that a path value of the launch record names. Apptainer
+// resolves a relative value against the working directory of the launch, which the record has.
+func recordPath(rec *LaunchRecord, val string) string {
+	if val == "" || filepath.IsAbs(val) || rec == nil || rec.WorkDir == "" {
+		return val
+	}
+	return filepath.Join(rec.WorkDir, val)
 }
 
 func classifyOverlayArg(val string, argIdx int, roPaths *[]string, writableDir *string, writableIdx *int) error {
