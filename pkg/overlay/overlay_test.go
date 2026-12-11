@@ -301,3 +301,60 @@ func TestRestoreReadOnlyDirectoryWithChildren(t *testing.T) {
 		}
 	}
 }
+
+// An unprivileged restore cannot set trusted.overlay.opaque. With the FUSE fallback it sets
+// a user.* marker that fuse-overlayfs reads; with StrictOverlayMarkers and no fallback (a
+// kernel overlay, which ignores user.* markers) it fails rather than letting lower-layer
+// entries reappear; with neither it warns, as before.
+func TestRestoreOpaqueMarkerModes(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can set trusted.* xattrs; the fallback needs an unprivileged restore")
+	}
+	ctx := context.Background()
+	dumpFs := afero.NewMemMapFs()
+	bf, err := dumpFs.Create("rw-layer-0.img")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bw := bufio.NewWriter(bf)
+	if err := writeDelimitedProto(bw, &runc_proto.RWFile{
+		Path:   "etc/conf.d",
+		Mode:   syscall.S_IFDIR | 0o755,
+		Uid:    uint32(os.Getuid()),
+		Gid:    uint32(os.Getgid()),
+		Xattrs: map[string]string{opaqueXattr: base64.StdEncoding.EncodeToString([]byte("y"))},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bw.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	bf.Close()
+	if err := afero.WriteFile(dumpFs, DumpRWLayerManifestKey, []byte(`{"total_batches":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Kernel overlay: no fallback, strict -> refused.
+	if _, err := RestoreToUpperDirWithOpts(ctx, dumpFs, t.TempDir(), RestoreOpts{StrictOverlayMarkers: true}); err == nil {
+		t.Fatal("strict restore without the fallback dropped the opaque marker silently")
+	}
+
+	// Default (runc root restores): a warning, no error.
+	if _, err := RestoreToUpperDirWithOpts(ctx, dumpFs, t.TempDir(), RestoreOpts{}); err != nil {
+		t.Fatalf("default restore: %v", err)
+	}
+
+	// fuse-overlayfs: the user.* marker is set, when the filesystem takes user.* xattrs.
+	dst := t.TempDir()
+	if err := unix.Setxattr(dst, "user.cedana.probe", []byte("1"), 0); err != nil {
+		t.Skipf("the test filesystem rejects user.* xattrs: %v", err)
+	}
+	if _, err := RestoreToUpperDirWithOpts(ctx, dumpFs, dst, RestoreOpts{FuseWhiteoutFallback: true, StrictOverlayMarkers: true}); err != nil {
+		t.Fatalf("fuse fallback restore: %v", err)
+	}
+	buf := make([]byte, 8)
+	n, err := unix.Lgetxattr(filepath.Join(dst, "etc", "conf.d"), "user.fuseoverlayfs.opaque", buf)
+	if err != nil || string(buf[:n]) != "y" {
+		t.Fatalf("user.fuseoverlayfs.opaque=%q err=%v, want y", buf[:n], err)
+	}
+}

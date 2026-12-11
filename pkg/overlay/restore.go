@@ -279,8 +279,17 @@ func restoreFromManifest(ctx context.Context, dump afero.Fs, upperDir string, ma
 					continue
 				}
 				if err := unix.Lsetxattr(fullPath, name, value, 0); err != nil {
-					if tryOpaqueXattrFallback(fullPath, name, value, err, opts) {
+					if handled, ferr := tryOpaqueXattrFallback(fullPath, name, value, err, opts); handled {
+						if ferr != nil && opts.StrictOverlayMarkers {
+							return ferr
+						}
+						if ferr != nil {
+							log.Warn().Err(ferr).Str("path", fullPath).Msg("failed to set opaque marker")
+						}
 						continue
+					}
+					if name == opaqueXattr && opts.StrictOverlayMarkers {
+						return fmt.Errorf("failed to set %s on %s: %v", name, fullPath, err)
 					}
 					log.Warn().Err(err).Str("xattr", name).Str("path", fullPath).Msg("failed to set xattr")
 				}

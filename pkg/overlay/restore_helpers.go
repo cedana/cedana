@@ -22,8 +22,13 @@ type RestoreOpts struct {
 	// FuseWhiteoutFallback allows unprivileged restores on filesystems where
 	// mknod(S_IFCHR, 0, 0) or trusted.overlay.opaque returns EPERM (such as
 	// overlay2 or nodev mounts) to fall back to .wh.<name> whiteout files and
-	// user.overlay.opaque / user.fuseoverlayfs.opaque xattrs.
+	// user.overlay.opaque / user.fuseoverlayfs.opaque xattrs. Only fuse-overlayfs
+	// reads those: a kernel overlay mounted without userxattr ignores them.
 	FuseWhiteoutFallback bool
+	// StrictOverlayMarkers fails the restore when an opaque-directory marker cannot be
+	// set, instead of logging it: without the marker, the lower layer's entries of that
+	// directory reappear in the mounted overlay.
+	StrictOverlayMarkers bool
 }
 
 // RestoreToUpperDirWithOpts is RestoreToUpperDir with configurable restore options.
@@ -71,11 +76,20 @@ func restoreHardlink(reader *bufio.Reader, upperDir, fullPath, targetRel string)
 	return nil
 }
 
-func tryOpaqueXattrFallback(fullPath, name string, value []byte, setErr error, opts RestoreOpts) bool {
-	if name != "trusted.overlay.opaque" || !opts.FuseWhiteoutFallback || !errors.Is(setErr, syscall.EPERM) {
-		return false
+// tryOpaqueXattrFallback sets the user.* opaque markers that fuse-overlayfs reads when
+// trusted.overlay.opaque returns EPERM. It returns an error when neither can be set (such as
+// on a tmpfs that rejects user.* xattrs, before Linux 6.6).
+func tryOpaqueXattrFallback(fullPath, name string, value []byte, setErr error, opts RestoreOpts) (handled bool, err error) {
+	if name != opaqueXattr || !opts.FuseWhiteoutFallback || !errors.Is(setErr, syscall.EPERM) {
+		return false, nil
 	}
-	_ = unix.Lsetxattr(fullPath, "user.overlay.opaque", value, 0)
-	_ = unix.Lsetxattr(fullPath, "user.fuseoverlayfs.opaque", value, 0)
-	return true
+	errOverlay := unix.Lsetxattr(fullPath, "user.overlay.opaque", value, 0)
+	errFuse := unix.Lsetxattr(fullPath, "user.fuseoverlayfs.opaque", value, 0)
+	if errOverlay != nil && errFuse != nil {
+		return true, fmt.Errorf("failed to set an opaque marker on %s: %s: %v; user.overlay.opaque: %v; user.fuseoverlayfs.opaque: %v",
+			fullPath, opaqueXattr, setErr, errOverlay, errFuse)
+	}
+	return true, nil
 }
+
+const opaqueXattr = "trusted.overlay.opaque"

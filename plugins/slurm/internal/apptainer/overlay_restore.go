@@ -75,9 +75,7 @@ func stageOverlayForRestore(ctx context.Context, dump afero.Fs, spec *overlaySpe
 		return "", status.Errorf(codes.Internal, "create overlay work dir %s: %v", workDir, err)
 	}
 
-	restored, err := overlay.RestoreToUpperDirWithOpts(ctx, dump, upperDir, overlay.RestoreOpts{
-		FuseWhiteoutFallback: spec.Backend != "overlay",
-	})
+	restored, err := overlay.RestoreToUpperDirWithOpts(ctx, dump, upperDir, restoreOptsFor(spec))
 	if err != nil {
 		return "", status.Errorf(codes.Internal, "restore apptainer writable overlay into %s: %v", upperDir, err)
 	}
@@ -88,6 +86,18 @@ func stageOverlayForRestore(ctx context.Context, dump afero.Fs, spec *overlaySpe
 
 	cleanup = false
 	return stageDir, nil
+}
+
+// restoreOptsFor returns the overlay restore options for the backend that will mount the
+// upper dir. The restore engine has the job's UID, so trusted.* xattrs return EPERM: only
+// fuse-overlayfs reads the user.* opaque markers and .wh.<name> whiteout files of the
+// fallback, and a marker that cannot be set fails the restore rather than letting lower-layer
+// entries reappear.
+func restoreOptsFor(spec *overlaySpec) overlay.RestoreOpts {
+	return overlay.RestoreOpts{
+		FuseWhiteoutFallback: spec.Backend != "overlay",
+		StrictOverlayMarkers: true,
+	}
 }
 
 // rewriteHolderOverlayArgs rewrites the saved Apptainer ContainerArgs for the restore
@@ -170,9 +180,7 @@ func restoreOverlayIntoHostDir(ctx context.Context, dump afero.Fs, spec *overlay
 		return nil, status.Errorf(codes.Internal, "create overlay work dir %s: %v", workDir, err)
 	}
 
-	restored, err := overlay.RestoreToUpperDirWithOpts(ctx, dump, upperDir, overlay.RestoreOpts{
-		FuseWhiteoutFallback: spec.Backend != "overlay",
-	})
+	restored, err := overlay.RestoreToUpperDirWithOpts(ctx, dump, upperDir, restoreOptsFor(spec))
 	if err != nil {
 		rollback()
 		return nil, status.Errorf(codes.Internal, "restore apptainer writable overlay into %s: %v", upperDir, err)
