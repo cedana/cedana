@@ -158,18 +158,8 @@ func resolveRestoreGPU(ctx context.Context, pm plugins.Manager) restoreGPUConfig
 
 func hasContainFlag(args []string) bool {
 	for _, a := range args {
-		if a == "--contain" || a == "--containall" || a == "-c" || a == "-C" {
+		if a == "--contain" || a == "--containall" || hasShortFlag(a, 'c', 'C') {
 			return true
-		}
-		if len(a) > 1 && a[0] == '-' && a[1] != '-' {
-			for i := 1; i < len(a); i++ {
-				if a[i] == 'c' || a[i] == 'C' {
-					return true
-				}
-				if a[i] == 'B' || a[i] == 'W' || a[i] == 'H' || a[i] == 'S' || a[i] == 'o' {
-					break
-				}
-			}
 		}
 	}
 	return false
@@ -200,7 +190,7 @@ func sanitizeHolderEnv(savedEnv []string, gpuEnabled bool, gpuCfg restoreGPUConf
 			)
 		}
 		if hasContain {
-			out = append(out, "APPTAINERENV_CEDANA_GPU_SHM_DIR=/cedana-host-shm")
+			out = append(out, "APPTAINERENV_"+keys.GPU_SHM_DIR_ENV+"="+keys.GPU_HOST_SHM_MOUNT_POINT)
 		}
 	}
 	return out
@@ -218,13 +208,7 @@ func appendRestoreGPUBinds(args []string, gpuCfg restoreGPUConfig, hasContain bo
 			args = append(args, "-B", gpuCfg.LogDir+":"+gpuCfg.LogDir)
 		}
 	}
-	pluginPath := gpuCfg.PluginLibPath
-	if pluginPath == "" && gpuCfg.LogDir != "" {
-		if resolved, err := filepath.EvalSymlinks(filepath.Join(gpuCfg.LogDir, "libcuda.so.1")); err == nil {
-			pluginPath = resolved
-		}
-	}
-	if pluginPath != "" {
+	if pluginPath := gpuCfg.PluginLibPath; pluginPath != "" {
 		if resolved, err := filepath.EvalSymlinks(pluginPath); err == nil {
 			pluginPath = resolved
 		}
@@ -234,7 +218,7 @@ func appendRestoreGPUBinds(args []string, gpuCfg restoreGPUConfig, hasContain bo
 		}
 	}
 	if hasContain {
-		args = append(args, "-B", "/dev/shm:/cedana-host-shm")
+		args = append(args, "-B", "/dev/shm:"+keys.GPU_HOST_SHM_MOUNT_POINT)
 	}
 	return args
 }
@@ -284,10 +268,6 @@ func resolveHolderHostPID(starterHostPID int, reportedPID int32, pidIsolated boo
 
 // launchHolder starts a fresh Apptainer holder container running static holder-pause
 // and waits until holder-pause signals readiness through the bound ready directory.
-func launchHolder(ctx context.Context, spec *containerSpec, stageDir string, jobID uint32) (*holderHandle, error) {
-	return launchHolderWithGPU(ctx, spec, stageDir, jobID, resolveRestoreGPU(ctx, nil))
-}
-
 func launchHolderWithGPU(ctx context.Context, spec *containerSpec, stageDir string, jobID uint32, gpuCfg restoreGPUConfig) (*holderHandle, error) {
 	if spec == nil {
 		return nil, status.Error(codes.InvalidArgument, "nil containerSpec")
@@ -446,7 +426,7 @@ waitReady:
 // (apptainer_container.json in opts.DumpFs). For non-Apptainer checkpoints it is a no-op.
 // For Apptainer checkpoints it stages any writable overlay pre-mount, starts the holder
 // container, sets req.Details.Slurm.PID = holder.PID for private mount extraction,
-// configures opts.CRIU.SetNamespaceWrapper, and keeps the holder alive until the restored
+// configures opts.CRIU.SetLauncher, and keeps the holder alive until the restored
 // payload exits.
 func StartHolderForRestore(next types.Restore) types.Restore {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req *daemon.RestoreReq) (code func() <-chan int, err error) {

@@ -379,8 +379,8 @@ func TestPoolFindWalksAncestors(t *testing.T) {
 	p.Store(directCtrl.ID, directCtrl)
 
 	parents := map[uint32]uint32{
-		200: 100, // starter-suid under outer batch shell
-		201: 200, // Apptainer payload under starter-suid
+		200: 100, // launcher child under outer shell
+		201: 200, // inner payload under launcher child
 		300: 200, // direct match takes precedence over ancestor
 		400: 401, // unrelated chain ending at PID 1
 		401: 1,
