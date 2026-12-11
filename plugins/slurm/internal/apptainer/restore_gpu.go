@@ -44,13 +44,29 @@ func resolveRestoreGPU(ctx context.Context, pm plugins.Manager) restoreGPUConfig
 	return cfg
 }
 
-func hasContainFlag(args []string) bool {
+// hasContainFlag reports whether Apptainer runs the container with --contain or
+// --containall: from a flag, with or without a bool value, or from APPTAINER_CONTAIN or
+// APPTAINER_CONTAINALL (and the SINGULARITY_ forms). A flag wins over its variable.
+func hasContainFlag(args, env []string) bool {
+	contain := hasEnvTruthy(env, "APPTAINER_CONTAIN", "SINGULARITY_CONTAIN")
+	containAll := hasEnvTruthy(env, "APPTAINER_CONTAINALL", "SINGULARITY_CONTAINALL")
 	for _, a := range args {
-		if a == "--contain" || a == "--containall" || hasShortFlag(a, 'c', 'C') {
+		switch {
+		case a == "--contain":
+			contain = true
+		case a == "--containall":
+			containAll = true
+		case strings.HasPrefix(a, "--contain="):
+			v, err := parseBoolFlag(a)
+			contain = err != nil || v // an unparsable value: Apptainer refuses it, and binding is safe
+		case strings.HasPrefix(a, "--containall="):
+			v, err := parseBoolFlag(a)
+			containAll = err != nil || v
+		case hasShortFlag(a, 'c', 'C'):
 			return true
 		}
 	}
-	return false
+	return contain || containAll
 }
 
 func sanitizeHolderEnv(savedEnv []string, gpuEnabled bool, gpuCfg restoreGPUConfig, hasContain bool) []string {

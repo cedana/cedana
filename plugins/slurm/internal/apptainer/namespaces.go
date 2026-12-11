@@ -272,19 +272,32 @@ func extractHostnameArg(args []string) string {
 	return ""
 }
 
+// namespaceRefPID gives a live process that has the namespaces outside the container. For
+// a job's own container that is the outer batch shell, the parent of starter. A restored
+// payload has no shell (shellPID is 0). The parent of its holder's starter is the restore
+// engine, which launched the holder from its own namespaces and waits for the restored job.
+// The dump engine itself is the last fallback.
+func namespaceRefPID(starterPID, shellPID uint32) uint32 {
+	if shellPID != 0 {
+		return shellPID
+	}
+	if ppid, ok := readProcPPID(starterPID); ok && ppid > 1 {
+		return ppid
+	}
+	if self := os.Getpid(); self > 0 && self <= math.MaxInt32 {
+		return uint32(int32(self))
+	}
+	return 0
+}
+
 // inspectNamespaces detects optional Apptainer namespaces (pid, ipc, uts, net, user/fakeroot)
-// by comparing payloadPID's /proc/<pid>/ns/* links against shellPID's namespaces.
+// by comparing payloadPID's /proc/<pid>/ns/* links against those of refPID, a process
+// outside the container (namespaceRefPID).
 // Refuses CNI non-loopback --net containers.
 // Returns (nil, nil) when only the mount namespace is isolated (phase-1 behavior).
-func inspectNamespaces(payloadPID, shellPID uint32, rec *launchRecord) (*namespaceSpec, error) {
+func inspectNamespaces(payloadPID, refPID uint32, rec *launchRecord) (*namespaceSpec, error) {
 	spec := &namespaceSpec{}
 	anyIsolated := false
-	refPID := shellPID
-	if refPID == 0 {
-		if self := os.Getpid(); self > 0 && self <= math.MaxInt32 {
-			refPID = uint32(int32(self))
-		}
-	}
 
 	if ref := readNsLink(refPID, "pid"); ref != "" {
 		if cur := readNsLink(payloadPID, "pid"); cur != "" && cur != ref {
@@ -313,6 +326,11 @@ func inspectNamespaces(payloadPID, shellPID uint32, rec *launchRecord) (*namespa
 			spec.UTS = true
 			if rec != nil {
 				spec.Hostname = extractHostnameArg(rec.ContainerArgs)
+				if spec.Hostname == "" {
+					if v := envValues(rec.Env, "APPTAINER_HOSTNAME", "SINGULARITY_HOSTNAME"); len(v) > 0 {
+						spec.Hostname = v[0]
+					}
+				}
 			}
 			if spec.Hostname == "" {
 				// A new UTS namespace starts with the host name of the node. The engine reads

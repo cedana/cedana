@@ -317,8 +317,9 @@ func parentOf(pid uint32) uint32 {
 	return 0
 }
 
-// unescapeMountinfo decodes the octal escapes (\040 etc.) the kernel uses in mountinfo paths
-func unescapeMountinfo(path string) string {
+// UnescapeMountinfo decodes the octal escapes (\040 etc.) the kernel uses in mountinfo paths
+// and option values
+func UnescapeMountinfo(path string) string {
 	if !strings.Contains(path, `\`) {
 		return path
 	}

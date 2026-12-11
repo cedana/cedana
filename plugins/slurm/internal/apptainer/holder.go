@@ -186,7 +186,7 @@ func launchHolderWithGPU(ctx context.Context, spec *containerSpec, stageDir stri
 	if spec.Namespaces != nil && spec.Namespaces.UTS && spec.Namespaces.Hostname != "" && !hasFlag(holderArgs, "--hostname") {
 		holderArgs = append(holderArgs, "--hostname", spec.Namespaces.Hostname)
 	}
-	hasContain := hasContainFlag(holderArgs)
+	hasContain := hasContainFlag(holderArgs, spec.Env)
 	if spec.GPUEnabled {
 		holderArgs = appendRestoreGPUBinds(holderArgs, gpuCfg, hasContain)
 	}
@@ -221,7 +221,7 @@ func launchHolderWithGPU(ctx context.Context, spec *containerSpec, stageDir stri
 			cmd.Dir = spec.WorkDir
 		}
 	}
-	cmd.Env = sanitizeHolderEnv(spec.Env, spec.GPUEnabled, gpuCfg, hasContain)
+	cmd.Env = rewriteHolderOverlayEnv(sanitizeHolderEnv(spec.Env, spec.GPUEnabled, gpuCfg, hasContain), spec.Overlay, stageDir)
 	// Run holder in its own session. The restored payload is a child of cedana-nsenter,
 	// which is a child of the engine in the session of the batch task.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -284,11 +284,13 @@ waitReady:
 	var recordPath string
 	if jobID > 0 && cmd.Process.Pid > 1 {
 		rec := holderLaunchRecord(spec, stageDir, jobID, cmd.Process.Pid, bin, cmd.Env)
-		if raw, merr := json.MarshalIndent(rec, "", "  "); merr == nil {
-			p := filepath.Join(recordDir, fmt.Sprintf("cedana-apptainer-%d-%d.json", jobID, cmd.Process.Pid))
-			if os.WriteFile(p, raw, 0o600) == nil {
-				recordPath = p
-			}
+		p := filepath.Join(recordDir, fmt.Sprintf("cedana-apptainer-%d-%d.json", jobID, cmd.Process.Pid))
+		if err := writeHolderRecord(p, rec); err != nil {
+			// The restore can go on, but a later checkpoint of this job finds no container.
+			log.Warn().Err(err).Str("record", p).Uint32("job_id", jobID).
+				Msg("failed to write the launch record of the Apptainer restore holder; a later checkpoint of this job will not find the container")
+		} else {
+			recordPath = p
 		}
 	}
 
@@ -327,4 +329,27 @@ func holderLaunchRecord(spec *containerSpec, stageDir string, jobID uint32, star
 		rec.Subcommand = "exec"
 	}
 	return rec
+}
+
+// writeHolderRecord writes rec to p as a new 0600 file. The record directory is world-
+// writable, so p must not exist and must not be a symlink.
+func writeHolderRecord(p string, rec launchRecord) error {
+	raw, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(raw); err != nil {
+		f.Close()
+		_ = os.Remove(p)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(p)
+		return err
+	}
+	return nil
 }

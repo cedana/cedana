@@ -188,8 +188,8 @@ func parseMountinfo(mountinfo io.Reader) ([]mount, error) {
 		mounts = append(mounts, mount{
 			ID:         id,
 			Device:     fields[2],
-			Root:       unescapeMountinfo(fields[3]),
-			Mountpoint: unescapeMountinfo(fields[4]),
+			Root:       UnescapeMountinfo(fields[3]),
+			Mountpoint: UnescapeMountinfo(fields[4]),
 			FSType:     fields[sep+1],
 		})
 	}

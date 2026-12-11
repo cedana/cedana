@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/cedana/cedana/pkg/overlay"
+	"github.com/cedana/cedana/plugins/slurm/internal/namespaces"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -135,7 +137,7 @@ func readProcMountinfo(pid uint32) ([]mountinfoEntry, error) {
 			superOpts = fields[sep+3]
 		}
 		out = append(out, mountinfoEntry{
-			Mountpoint: fields[4],
+			Mountpoint: namespaces.UnescapeMountinfo(fields[4]),
 			FSType:     fields[sep+1],
 			Options:    fields[5],
 			SuperOpts:  superOpts,
@@ -174,6 +176,42 @@ func hasEnvTruthy(env []string, keys ...string) bool {
 	return false
 }
 
+// envValues returns the distinct non-empty values that env sets for keys, in order of keys.
+// It takes every key rather than the one Apptainer would pick, so that no overlay goes
+// unseen: a writable directory found here is restored, and an unsupported one refused.
+func envValues(env []string, keys ...string) []string {
+	var out []string
+	for _, want := range keys {
+		for _, kv := range env {
+			if k, v, ok := strings.Cut(kv, "="); ok && k == want && strings.TrimSpace(v) != "" && !slices.Contains(out, v) {
+				out = append(out, v)
+			}
+		}
+	}
+	return out
+}
+
+// splitOverlayValue splits an --overlay value on commas: Apptainer takes a list there.
+func splitOverlayValue(val string) []string {
+	var out []string
+	for _, v := range strings.Split(val, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// parseBoolFlag parses the value of a --flag=<bool> argument as Apptainer does.
+func parseBoolFlag(arg string) (bool, error) {
+	_, raw, _ := strings.Cut(arg, "=")
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, status.Errorf(codes.FailedPrecondition, "apptainer argument %q has no valid bool value", arg)
+	}
+	return v, nil
+}
+
 const unsupportedWritableMsg = "apptainer --writable and mutable ext3 --overlay images are not checkpointable; use --writable-tmpfs, --overlay <dir>, --overlay <img.ext3>:ro, or --bind"
 
 // inspectOverlay classifies the container's overlay configuration from both the
@@ -192,13 +230,25 @@ func inspectOverlay(payloadPID, starterPID uint32, rec *launchRecord) (*overlayS
 		return nil, status.Error(codes.FailedPrecondition, unsupportedWritableMsg)
 	}
 
+	// Apptainer takes each of these from a flag or from its environment variable, and a
+	// flag wins over the variable. A bool flag can carry a value (--writable-tmpfs=false).
 	var (
 		hasWritableFlag  = hasEnvTruthy(rec.Env, "APPTAINER_WRITABLE", "SINGULARITY_WRITABLE")
 		hasWritableTmpfs = hasEnvTruthy(rec.Env, "APPTAINER_WRITABLE_TMPFS", "SINGULARITY_WRITABLE_TMPFS")
 		readOnlyPaths    []string
 		writableDirPath  string
 		writableArgIdx   = -1
+		overlayArgSeen   bool
 	)
+	classify := func(val string, idx int) error {
+		overlayArgSeen = true
+		for _, v := range splitOverlayValue(val) {
+			if err := classifyOverlayArg(recordPath(rec, v), idx, &readOnlyPaths, &writableDirPath, &writableArgIdx); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 
 	args := rec.ContainerArgs
 	for i := 0; i < len(args); i++ {
@@ -206,28 +256,47 @@ func inspectOverlay(payloadPID, starterPID uint32, rec *launchRecord) (*overlayS
 		switch {
 		case a == "--writable" || a == "-w":
 			hasWritableFlag = true
+		case strings.HasPrefix(a, "--writable="):
+			v, err := parseBoolFlag(a)
+			if err != nil {
+				return nil, err
+			}
+			hasWritableFlag = v
 		case a == "--writable-tmpfs":
 			hasWritableTmpfs = true
+		case strings.HasPrefix(a, "--writable-tmpfs="):
+			v, err := parseBoolFlag(a)
+			if err != nil {
+				return nil, err
+			}
+			hasWritableTmpfs = v
 		case a == "--overlay" || a == "-o":
 			if i+1 < len(args) {
-				val := args[i+1]
-				if err := classifyOverlayArg(recordPath(rec, val), i, &readOnlyPaths, &writableDirPath, &writableArgIdx); err != nil {
+				if err := classify(args[i+1], i); err != nil {
 					return nil, err
 				}
 				i++
 			}
 		case strings.HasPrefix(a, "--overlay="):
-			val := strings.TrimPrefix(a, "--overlay=")
-			if err := classifyOverlayArg(recordPath(rec, val), i, &readOnlyPaths, &writableDirPath, &writableArgIdx); err != nil {
+			if err := classify(strings.TrimPrefix(a, "--overlay="), i); err != nil {
 				return nil, err
 			}
 		case strings.HasPrefix(a, "-o") && len(a) > 2:
-			val := a[2:]
-			if err := classifyOverlayArg(recordPath(rec, val), i, &readOnlyPaths, &writableDirPath, &writableArgIdx); err != nil {
+			if err := classify(a[2:], i); err != nil {
 				return nil, err
 			}
 		case hasShortFlag(a, 'w'):
 			hasWritableFlag = true
+		}
+	}
+	// --overlay also comes from APPTAINER_OVERLAY or APPTAINER_OVERLAYIMAGE (and the
+	// SINGULARITY_ forms) when no --overlay flag is given.
+	if !overlayArgSeen {
+		for _, val := range envValues(rec.Env, "APPTAINER_OVERLAY", "APPTAINER_OVERLAYIMAGE",
+			"SINGULARITY_OVERLAY", "SINGULARITY_OVERLAYIMAGE") {
+			if err := classify(val, -1); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -269,7 +338,7 @@ func inspectOverlay(payloadPID, starterPID uint32, rec *launchRecord) (*overlayS
 	}
 
 	// Ephemeral tmpfs overlay (--writable-tmpfs)
-	if hasWritableTmpfs || hasKernelUpperDir(rootMnt) {
+	if hasWritableTmpfs || rec.OverlayStageDir != "" || hasKernelUpperDir(rootMnt) {
 		upperPath, backend, err := locateTmpfsUpperDir(starterPID, rootMnt, rec)
 		if err != nil {
 			return nil, err
@@ -379,7 +448,8 @@ func hasKernelUpperDir(rootMnt mountinfoEntry) bool {
 func overlayUpperOpt(rootMnt mountinfoEntry) string {
 	for _, opt := range strings.Split(rootMnt.SuperOpts, ",") {
 		if p, ok := strings.CutPrefix(opt, "upperdir="); ok && p != "" {
-			return p
+			// The kernel escapes ' ', '\t', '\n', '\\' and ',' in an option value.
+			return namespaces.UnescapeMountinfo(p)
 		}
 	}
 	return ""

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -121,7 +122,7 @@ func restoreOptsFor(spec *overlaySpec) overlay.RestoreOpts {
 
 // rewriteHolderOverlayArgs rewrites the saved Apptainer ContainerArgs for the restore
 // holder container so Apptainer mounts the pre-populated stageDir as the writable overlay:
-//   - overlayWritableTmpfs: removes --writable-tmpfs and appends --overlay <stageDir>
+//   - overlayWritableTmpfs: removes --writable-tmpfs[=<bool>] and appends --overlay <stageDir>
 //   - every other mode, or no stageDir: returns ContainerArgs unchanged. A writable
 //     --overlay <dir> is restored in place (restoreOverlayIntoHostDir), so the holder
 //     mounts the directory that the user gave.
@@ -131,12 +132,33 @@ func rewriteHolderOverlayArgs(origArgs []string, ov *overlaySpec, stageDir strin
 	}
 	out := make([]string, 0, len(origArgs)+2)
 	for _, a := range origArgs {
-		if a == "--writable-tmpfs" {
+		if a == "--writable-tmpfs" || strings.HasPrefix(a, "--writable-tmpfs=") {
 			continue
 		}
 		out = append(out, a)
 	}
 	return append(out, "--overlay", stageDir)
+}
+
+// writableTmpfsEnvKeys are the environment forms of --writable-tmpfs.
+var writableTmpfsEnvKeys = []string{"APPTAINER_WRITABLE_TMPFS", "SINGULARITY_WRITABLE_TMPFS"}
+
+// rewriteHolderOverlayEnv removes the environment forms of --writable-tmpfs from the env of
+// a holder that mounts its stage directory with --overlay, as rewriteHolderOverlayArgs does
+// for the flag. With both, Apptainer would put the session tmpfs on top, and the stage
+// directory would not be the writable layer of the restored container.
+func rewriteHolderOverlayEnv(env []string, ov *overlaySpec, stageDir string) []string {
+	if ov == nil || ov.Mode != overlayWritableTmpfs || stageDir == "" {
+		return env
+	}
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if k, _, _ := strings.Cut(kv, "="); slices.Contains(writableTmpfsEnvKeys, k) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 // restoreOverlayIntoHostDir writes the checkpoint's upper layer into the user's writable

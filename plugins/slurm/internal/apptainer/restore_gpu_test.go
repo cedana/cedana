@@ -119,19 +119,28 @@ func TestAppendRestoreGPUBindsAndSanitizeEnv(t *testing.T) {
 func TestHasContainFlag(t *testing.T) {
 	cases := []struct {
 		args []string
+		env  []string
 		want bool
 	}{
-		{[]string{"--nv"}, false},
-		{[]string{"--nv", "--contain"}, true},
-		{[]string{"--nv", "--containall"}, true},
-		{[]string{"--nv", "-c"}, true},
-		{[]string{"--nv", "-C"}, true},
-		{[]string{"--nv", "-pc"}, true},
-		{[]string{"--nv", "-B/tmp/c:/c"}, false},
+		{[]string{"--nv"}, nil, false},
+		{[]string{"--nv", "--contain"}, nil, true},
+		{[]string{"--nv", "--containall"}, nil, true},
+		{[]string{"--nv", "-c"}, nil, true},
+		{[]string{"--nv", "-C"}, nil, true},
+		{[]string{"--nv", "-pc"}, nil, true},
+		{[]string{"--nv", "-B/tmp/c:/c"}, nil, false},
+		{[]string{"--contain=true"}, nil, true},
+		{[]string{"--containall=1"}, nil, true},
+		{[]string{"--contain=false"}, nil, false},
+		{nil, []string{"APPTAINER_CONTAIN=1"}, true},
+		{nil, []string{"SINGULARITY_CONTAINALL=true"}, true},
+		{nil, []string{"APPTAINER_CONTAIN=0"}, false},
+		{[]string{"--contain=false"}, []string{"APPTAINER_CONTAIN=1"}, false},
+		{[]string{"--contain=false"}, []string{"APPTAINER_CONTAINALL=1"}, true},
 	}
 	for _, tc := range cases {
-		if got := hasContainFlag(tc.args); got != tc.want {
-			t.Errorf("hasContainFlag(%v) = %v, want %v", tc.args, got, tc.want)
+		if got := hasContainFlag(tc.args, tc.env); got != tc.want {
+			t.Errorf("hasContainFlag(%v, %v) = %v, want %v", tc.args, tc.env, got, tc.want)
 		}
 	}
 }

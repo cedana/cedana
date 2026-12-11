@@ -104,6 +104,15 @@ func TestInspectNamespacesAllModesAndCNIRefusal(t *testing.T) {
 	if ns == nil || !ns.UTS || ns.Hostname != engineName {
 		t.Fatalf("Hostname = %q, want the host name of the engine %q (namespaceSpec %+v)", ns.Hostname, engineName, ns)
 	}
+	// APPTAINER_HOSTNAME is the env form of --hostname; the flag wins over it.
+	ns, err = inspectNamespaces(401, 400, &launchRecord{Env: []string{"APPTAINER_HOSTNAME=from-env"}})
+	if err != nil || ns == nil || ns.Hostname != "from-env" {
+		t.Fatalf("APPTAINER_HOSTNAME: ns=%+v err=%v", ns, err)
+	}
+	ns, err = inspectNamespaces(401, 400, &launchRecord{ContainerArgs: []string{"--hostname=from-flag"}, Env: []string{"SINGULARITY_HOSTNAME=from-env"}})
+	if err != nil || ns == nil || ns.Hostname != "from-flag" {
+		t.Fatalf("--hostname over SINGULARITY_HOSTNAME: ns=%+v err=%v", ns, err)
+	}
 
 	// 3. CNI bridged --net with eth0 refused with FailedPrecondition.
 	cniDev := "Inter-|   Receive | Transmit\n face |bytes packets|bytes packets\n    lo: 0 0 0 0\n  eth0: 100 1 100 1\n"
@@ -239,5 +248,32 @@ func TestSysVIPCObjectsOwnNamespace(t *testing.T) {
 	}
 	if got, err := sysvIPCObjects(uint32(os.Getpid())); err != nil || got != want {
 		t.Fatalf("sysvIPCObjects(self)=%d err=%v, want %d", got, err, want)
+	}
+}
+
+// On a second dump the payload runs in a restore holder and there is no batch shell. The
+// reference namespaces are those of the restore engine, the parent of the holder's starter,
+// and not those of the dump engine.
+func TestNamespaceRefPID(t *testing.T) {
+	origProc := procRoot
+	defer func() { procRoot = origProc }()
+	procRoot = t.TempDir()
+	uid := uint32(os.Getuid())
+	setupFakeProc(t, procRoot, 250, 1, "cedana", uid)
+	setupFakeProc(t, procRoot, 300, 250, "starter-suid", uid)
+	setupFakeProc(t, procRoot, 310, 1, "starter-suid", uid)
+
+	if got := namespaceRefPID(300, 77); got != 77 {
+		t.Fatalf("with a shell: got %d, want 77", got)
+	}
+	if got := namespaceRefPID(300, 0); got != 250 {
+		t.Fatalf("restored: got %d, want the restore engine 250", got)
+	}
+	self := uint32(os.Getpid())
+	if got := namespaceRefPID(310, 0); got != self {
+		t.Fatalf("starter reparented to init: got %d, want the dump engine %d", got, self)
+	}
+	if got := namespaceRefPID(999, 0); got != self {
+		t.Fatalf("starter gone: got %d, want the dump engine %d", got, self)
 	}
 }

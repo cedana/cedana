@@ -101,7 +101,38 @@ for i in range(1, 300):
 EOF
 
     SLURM_JOB_SUBMIT=slurm_submit_script \
-        test_slurm_job SUBMIT_DUMP_RESTORE "$sbatch_file" 10
+        test_slurm_job SUBMIT_DUMP_RESTORE_DUMP_RESTORE "$sbatch_file" 10
+}
+
+# A restored job runs in a holder with --overlay <stage> in place of the session tmpfs. Two
+# cycles check that the second checkpoint still saves the overlay as temporary.
+# bats test_tags=dump,restore,apptainer,overlay
+@test "Apptainer Overlay: Dump/Restore twice with APPTAINER_WRITABLE_TMPFS" {
+    local sbatch_file="${BATS_TEST_TMPDIR}/apptainer_writable_tmpfs_env.sbatch"
+    cat >"$sbatch_file" <<EOF
+#!/bin/bash
+#SBATCH --job-name=apptainer-wtenv
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --time=00:05:00
+#SBATCH --output=apptainer-wtenv-%j.out
+#SBATCH --error=apptainer-wtenv-%j.err
+
+APPTAINER_WRITABLE_TMPFS=1 apptainer exec "${APPTAINER_OVL_SIF}" \
+    python3 -u -c '
+import time
+f = open("/opt/env_state.txt", "w+")
+for i in range(1, 300):
+    f.seek(0); f.write(f"e={i}\n"); f.flush()
+    with open("/opt/env_state.txt") as r:
+        assert r.read().startswith(f"e={i}"), "overlay file lost after restore"
+    print(f"wtenv_tick={i}", flush=True)
+    time.sleep(1)
+'
+EOF
+
+    SLURM_JOB_SUBMIT=slurm_submit_script \
+        test_slurm_job SUBMIT_DUMP_RESTORE_DUMP_RESTORE "$sbatch_file" 10
 }
 
 # bats test_tags=dump,restore,apptainer,overlay
@@ -131,7 +162,7 @@ for i in range(1, 300):
 EOF
 
     SLURM_JOB_SUBMIT=slurm_submit_script \
-        test_slurm_job SUBMIT_DUMP_RESTORE "$sbatch_file" 10
+        test_slurm_job SUBMIT_DUMP_RESTORE_DUMP_RESTORE "$sbatch_file" 10
 }
 
 # Points the launch record of job <id> on its batch host at the directory of another user.

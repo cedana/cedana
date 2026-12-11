@@ -290,3 +290,157 @@ func TestRestoredWritableTmpfsCheckpointsAsTmpfs(t *testing.T) {
 		t.Fatalf("relative stage dir: got %v, want FailedPrecondition", err)
 	}
 }
+
+// fakeFuseOverlayJob sets up a starter (300), payload (301) and fuse-overlayfs (302) in
+// procRoot whose live upper directory is upper/ of the returned directory. starter binds that
+// directory at overlay-images/0, as for --overlay <dir>, or for a holder's stage directory.
+func fakeFuseOverlayJob(t *testing.T) string {
+	t.Helper()
+	uid := uint32(os.Getuid())
+	starterDir := setupFakeProc(t, procRoot, 300, 1, "starter-suid", uid)
+	payloadDir := setupFakeProc(t, procRoot, 301, 300, "python3", uid)
+	fuseDir := setupFakeProc(t, procRoot, 302, 300, "fuse-overlayfs", uid)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "upper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	imgRel := "var/lib/apptainer/mnt/session/overlay-images/0"
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(starterDir, "root", imgRel)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, filepath.Join(starterDir, "root", imgRel)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fuseDir, "cmdline"), []byte("fuse-overlayfs\x00-o\x00upperdir=/"+imgRel+"/upper\x00/merged\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(payloadDir, "mountinfo"), []byte("1914 1730 0:115 / / rw,nosuid,nodev - fuse fuse rw,user_id=1001\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// Apptainer takes --overlay from APPTAINER_OVERLAY too, takes a list of overlays in one
+// value, and takes a value on its bool flags. Each form classifies as its plain flag does.
+func TestInspectOverlayFlagAndEnvForms(t *testing.T) {
+	origProc := procRoot
+	defer func() { procRoot = origProc }()
+	procRoot = t.TempDir()
+	ovDir := fakeFuseOverlayJob(t)
+	roImg := filepath.Join(t.TempDir(), "ro.sqfs")
+	if err := os.WriteFile(roImg, []byte("img"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	writableDir := func(name string, rec *launchRecord, wantRO int) {
+		t.Helper()
+		spec, err := inspectOverlay(301, 300, rec)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if spec == nil || spec.Mode != overlayWritableDir || spec.HostDir != ovDir || len(spec.ReadOnlyPaths) != wantRO {
+			t.Fatalf("%s: spec = %+v, want writable-dir %s with %d read-only paths", name, spec, ovDir, wantRO)
+		}
+	}
+	for _, key := range []string{"APPTAINER_OVERLAY", "APPTAINER_OVERLAYIMAGE", "SINGULARITY_OVERLAY", "SINGULARITY_OVERLAYIMAGE"} {
+		writableDir(key, &launchRecord{Env: []string{key + "=" + ovDir}}, 0)
+	}
+	writableDir("env list", &launchRecord{Env: []string{"APPTAINER_OVERLAY=" + roImg + ":ro," + ovDir}}, 1)
+	writableDir("same dir in two env vars", &launchRecord{Env: []string{"APPTAINER_OVERLAY=" + ovDir, "SINGULARITY_OVERLAY=" + ovDir}}, 0)
+	writableDir("--overlay list", &launchRecord{ContainerArgs: []string{"--overlay", roImg + ":ro," + ovDir}}, 1)
+	writableDir("--overlay= list", &launchRecord{ContainerArgs: []string{"--overlay=" + roImg + ":ro," + ovDir}}, 1)
+
+	// A flag wins over the variable, as in Apptainer.
+	spec, err := inspectOverlay(301, 300, &launchRecord{ContainerArgs: []string{"--overlay", roImg + ":ro"}, Env: []string{"APPTAINER_OVERLAY=" + ovDir}})
+	if err != nil || spec == nil || spec.Mode != overlayReadOnly {
+		t.Fatalf("flag over env: spec=%+v err=%v", spec, err)
+	}
+
+	refused := func(name string, rec *launchRecord) {
+		t.Helper()
+		if _, err := inspectOverlay(301, 300, rec); status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("%s: got %v, want FailedPrecondition", name, err)
+		}
+	}
+	refused("--writable=true", &launchRecord{ContainerArgs: []string{"--writable=true"}})
+	refused("--writable-tmpfs=maybe", &launchRecord{ContainerArgs: []string{"--writable-tmpfs=maybe"}})
+	refused("--writable-tmpfs=true with a writable env overlay", &launchRecord{ContainerArgs: []string{"--writable-tmpfs=true"}, Env: []string{"APPTAINER_OVERLAY=" + ovDir}})
+	refused("env overlay file that is not :ro", &launchRecord{Env: []string{"APPTAINER_OVERLAY=" + roImg}})
+
+	// --writable=false and --writable-tmpfs=false turn the env forms off.
+	spec, err = inspectOverlay(301, 300, &launchRecord{ContainerArgs: []string{"--writable=false", "--writable-tmpfs=false"},
+		Env: []string{"APPTAINER_WRITABLE=1", "APPTAINER_WRITABLE_TMPFS=1"}})
+	if err != nil || spec != nil {
+		t.Fatalf("bool flags set to false: spec=%+v err=%v", spec, err)
+	}
+	// --writable-tmpfs=true is --writable-tmpfs: with no session tmpfs upper to find, the
+	// dump is refused instead of leaving the upper layer out.
+	refused("--writable-tmpfs=true", &launchRecord{ContainerArgs: []string{"--writable-tmpfs=true"}})
+}
+
+// A restore holder of a checkpoint whose --writable-tmpfs came from the environment has
+// neither the flag nor the variable: its overlay_stage_dir alone marks the temporary overlay.
+func TestInspectOverlayStageDirWithoutTmpfsFlag(t *testing.T) {
+	origProc := procRoot
+	defer func() { procRoot = origProc }()
+	procRoot = t.TempDir()
+	stage := fakeFuseOverlayJob(t)
+
+	spec, err := inspectOverlay(301, 300, &launchRecord{OverlayStageDir: stage})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec == nil || spec.Mode != overlayWritableTmpfs || spec.HostUpperPath != filepath.Join(stage, "upper") {
+		t.Fatalf("spec = %+v", spec)
+	}
+}
+
+func TestHolderOverlayEnvAndArgs(t *testing.T) {
+	tmpfs := &overlaySpec{Mode: overlayWritableTmpfs}
+	if got := rewriteHolderOverlayArgs([]string{"--writable-tmpfs=true", "--bind", "/x"}, tmpfs, "/stage"); !slices.Equal(got, []string{"--bind", "/x", "--overlay", "/stage"}) {
+		t.Fatalf("args = %q", got)
+	}
+	env := []string{"A=1", "APPTAINER_WRITABLE_TMPFS=1", "SINGULARITY_WRITABLE_TMPFS=true", "APPTAINER_WRITABLE_TMPFSX=1"}
+	if got := rewriteHolderOverlayEnv(env, tmpfs, "/stage"); !slices.Equal(got, []string{"A=1", "APPTAINER_WRITABLE_TMPFSX=1"}) {
+		t.Fatalf("tmpfs env = %q", got)
+	}
+	for name, tc := range map[string]struct {
+		ov    *overlaySpec
+		stage string
+	}{
+		"no stage":     {tmpfs, ""},
+		"writable dir": {&overlaySpec{Mode: overlayWritableDir}, "/stage"},
+		"no overlay":   {nil, "/stage"},
+	} {
+		if got := rewriteHolderOverlayEnv(env, tc.ov, tc.stage); !slices.Equal(got, env) {
+			t.Fatalf("%s: env = %q, want it unchanged", name, got)
+		}
+	}
+}
+
+func TestReadProcMountinfoUnescapes(t *testing.T) {
+	origProc := procRoot
+	defer func() { procRoot = origProc }()
+	procRoot = t.TempDir()
+	dir := setupFakeProc(t, procRoot, 500, 1, "x", uint32(os.Getuid()))
+	mi := `30 1 0:40 / /scratch/my\040dir rw - tmpfs tmpfs rw
+31 1 0:41 / / rw - overlay overlay rw,lowerdir=/l,upperdir=/s/a\040b\054c/upper,workdir=/s/w
+`
+	if err := os.WriteFile(filepath.Join(dir, "mountinfo"), []byte(mi), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mounts, err := readProcMountinfo(500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mounts[0].Mountpoint != "/scratch/my dir" {
+		t.Fatalf("mountpoint = %q", mounts[0].Mountpoint)
+	}
+	root, _ := rootMount(mounts)
+	if got := overlayUpperOpt(root); got != "/s/a b,c/upper" {
+		t.Fatalf("upperdir = %q", got)
+	}
+	if !onTmpfs(500, "/scratch/my dir/file") {
+		t.Fatal("onTmpfs: path below an escaped mount point is not on tmpfs")
+	}
+}

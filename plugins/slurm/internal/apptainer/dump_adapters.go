@@ -79,25 +79,26 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 			return next(ctx, opts, resp, req)
 		}
 
-		if err := validateLiveContainer(rec); err != nil {
-			return nil, err
-		}
 		uid, gid, groups, err := jobCreds(resp.GetState())
 		if err != nil {
 			return nil, err
 		}
-		// In root mode 2 calls use the file-system credentials of the job: inspectOverlay
-		// here, which reads paths of the launch record, and DumpUpperDir in PostDumpFunc,
-		// which reads the upper directory and writes the rw-layer files. The other reads
-		// and writes of this adapter run as root.
+		// In root mode, every access to a path that the launch record names uses the
+		// file-system credentials of the job: validateLiveContainer and inspectOverlay here,
+		// and in PostDumpFunc DumpUpperDir, which reads the upper directory and writes the
+		// rw-layer files, and saveSpecToDump. The other reads and writes of this adapter
+		// (/proc, the namespace helper and the spec of a non-writable overlay) run as root.
 		var ovSpec *overlaySpec
 		if err := credentials.RunAsJobUser(uid, gid, groups, func() (e error) {
+			if e = validateLiveContainer(rec); e != nil {
+				return e
+			}
 			ovSpec, e = inspectOverlay(pid, starterPID, rec)
 			return e
 		}); err != nil {
 			return nil, err
 		}
-		nsSpec, err := inspectNamespaces(pid, shellPID, rec)
+		nsSpec, err := inspectNamespaces(pid, namespaceRefPID(starterPID, shellPID), rec)
 		if err != nil {
 			return nil, err
 		}
