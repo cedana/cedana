@@ -548,7 +548,11 @@ func TestFirstEnvValue(t *testing.T) {
 		{[]string{"SINGULARITY_OVERLAY=/b", "APPTAINER_OVERLAY=/a"}, "/a", true},
 		{[]string{"APPTAINER_OVERLAYIMAGE=/i", "APPTAINER_OVERLAY=/a"}, "/a", true},
 		{[]string{"SINGULARITY_OVERLAYIMAGE=/si", "APPTAINER_OVERLAYIMAGE=/i"}, "/i", true},
-		{[]string{"APPTAINER_OVERLAY=", "SINGULARITY_OVERLAY=/b"}, "/b", true},
+		// A set but empty APPTAINER_X turns SINGULARITY_X off, and no other key.
+		{[]string{"APPTAINER_OVERLAY=", "SINGULARITY_OVERLAY=/b"}, "", false},
+		{[]string{"APPTAINER_OVERLAY=", "APPTAINER_OVERLAYIMAGE=/i"}, "/i", true},
+		{[]string{"APPTAINER_OVERLAY=", "SINGULARITY_OVERLAY=/b", "SINGULARITY_OVERLAYIMAGE=/si"}, "/si", true},
+		{[]string{"APPTAINER_OVERLAYIMAGE= ", "SINGULARITY_OVERLAYIMAGE=/si", "SINGULARITY_OVERLAY=/b"}, "/b", true},
 		{[]string{"APPTAINER_OVERLAY=/a1", "APPTAINER_OVERLAY=/a2"}, "/a1", true},
 	} {
 		got, ok := firstEnvValue(tc.env, keys...)
@@ -558,6 +562,9 @@ func TestFirstEnvValue(t *testing.T) {
 	}
 	if hasEnvTruthy([]string{"APPTAINER_WRITABLE_TMPFS=0", "SINGULARITY_WRITABLE_TMPFS=1"}, "APPTAINER_WRITABLE_TMPFS", "SINGULARITY_WRITABLE_TMPFS") {
 		t.Error("APPTAINER_WRITABLE_TMPFS=0 did not win over SINGULARITY_WRITABLE_TMPFS=1")
+	}
+	if hasEnvTruthy([]string{"APPTAINER_WRITABLE_TMPFS=", "SINGULARITY_WRITABLE_TMPFS=1"}, "APPTAINER_WRITABLE_TMPFS", "SINGULARITY_WRITABLE_TMPFS") {
+		t.Error("an empty APPTAINER_WRITABLE_TMPFS did not turn SINGULARITY_WRITABLE_TMPFS off")
 	}
 	if !hasEnvTruthy([]string{"SINGULARITY_WRITABLE_TMPFS=true"}, "APPTAINER_WRITABLE_TMPFS", "SINGULARITY_WRITABLE_TMPFS") {
 		t.Error("SINGULARITY_WRITABLE_TMPFS=true alone is not true")

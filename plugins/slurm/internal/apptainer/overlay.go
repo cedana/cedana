@@ -171,18 +171,27 @@ func hasEnvTruthy(env []string, keys ...string) bool {
 }
 
 // firstEnvValue returns the value that Apptainer takes for a flag from its environment
-// variables: that of the first of keys, in order, that env sets to a non-empty value.
-// Apptainer applies one variable per flag (APPTAINER_ before SINGULARITY_, and the flag's
-// own keys in order), and for a key set twice the first entry, as os.Getenv does.
+// variables, as its updateCmdFlagFromEnv does. keys go in Apptainer's order: every
+// APPTAINER_ key, then every SINGULARITY_ key. The first key with a non-blank value wins. A
+// SINGULARITY_<X> is skipped when APPTAINER_<X> is set, even to an empty value. For a key
+// set twice, the first entry counts, as with os.LookupEnv.
 func firstEnvValue(env []string, keys ...string) (string, bool) {
-	for _, want := range keys {
+	lookup := func(key string) (string, bool) {
 		for _, kv := range env {
-			if k, v, ok := strings.Cut(kv, "="); ok && k == want {
-				if strings.TrimSpace(v) != "" {
-					return v, true
-				}
-				break
+			if k, v, ok := strings.Cut(kv, "="); ok && k == key {
+				return v, true
 			}
+		}
+		return "", false
+	}
+	for _, key := range keys {
+		if base, ok := strings.CutPrefix(key, "SINGULARITY_"); ok {
+			if _, set := lookup("APPTAINER_" + base); set {
+				continue
+			}
+		}
+		if v, set := lookup(key); set && strings.TrimSpace(v) != "" {
+			return v, true
 		}
 	}
 	return "", false
