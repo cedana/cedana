@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -160,37 +159,33 @@ func rootMount(entries []mountinfoEntry) (mountinfoEntry, bool) {
 	return found, ok
 }
 
+// hasEnvTruthy reports whether the value that Apptainer takes for a bool flag from keys
+// (firstEnvValue) is true.
 func hasEnvTruthy(env []string, keys ...string) bool {
-	for _, kv := range env {
-		k, v, ok := strings.Cut(kv, "=")
-		if !ok {
-			continue
-		}
-		for _, want := range keys {
-			if k == want {
-				lv := strings.ToLower(strings.TrimSpace(v))
-				if lv != "" && lv != "0" && lv != "false" && lv != "no" {
-					return true
-				}
-			}
-		}
+	v, ok := firstEnvValue(env, keys...)
+	if !ok {
+		return false
 	}
-	return false
+	lv := strings.ToLower(strings.TrimSpace(v))
+	return lv != "0" && lv != "false" && lv != "no"
 }
 
-// envValues returns the distinct non-empty values that env sets for keys, in order of keys.
-// It takes every key rather than the one Apptainer would pick, so that no overlay goes
-// unseen: a writable directory found here is restored, and an unsupported one refused.
-func envValues(env []string, keys ...string) []string {
-	var out []string
+// firstEnvValue returns the value that Apptainer takes for a flag from its environment
+// variables: that of the first of keys, in order, that env sets to a non-empty value.
+// Apptainer applies one variable per flag (APPTAINER_ before SINGULARITY_, and the flag's
+// own keys in order), and for a key set twice the first entry, as os.Getenv does.
+func firstEnvValue(env []string, keys ...string) (string, bool) {
 	for _, want := range keys {
 		for _, kv := range env {
-			if k, v, ok := strings.Cut(kv, "="); ok && k == want && strings.TrimSpace(v) != "" && !slices.Contains(out, v) {
-				out = append(out, v)
+			if k, v, ok := strings.Cut(kv, "="); ok && k == want {
+				if strings.TrimSpace(v) != "" {
+					return v, true
+				}
+				break
 			}
 		}
 	}
-	return out
+	return "", false
 }
 
 // splitOverlayValue splits an --overlay value on commas: Apptainer takes a list there.
@@ -292,10 +287,11 @@ func inspectOverlay(payloadPID, starterPID uint32, rec *launchRecord) (*overlayS
 		}
 	}
 	// --overlay also comes from APPTAINER_OVERLAY or APPTAINER_OVERLAYIMAGE (and the
-	// SINGULARITY_ forms) when no --overlay flag is given.
+	// SINGULARITY_ forms) when no --overlay flag is given. Apptainer takes one of them, and
+	// the holder mounts exactly the overlays recorded here.
 	if !overlayArgSeen {
-		for _, val := range envValues(rec.Env, "APPTAINER_OVERLAY", "APPTAINER_OVERLAYIMAGE",
-			"SINGULARITY_OVERLAY", "SINGULARITY_OVERLAYIMAGE") {
+		if val, ok := firstEnvValue(rec.Env, "APPTAINER_OVERLAY", "APPTAINER_OVERLAYIMAGE",
+			"SINGULARITY_OVERLAY", "SINGULARITY_OVERLAYIMAGE"); ok {
 			if err := classify(val, -1); err != nil {
 				return nil, err
 			}

@@ -327,8 +327,8 @@ func inspectNamespaces(payloadPID, refPID uint32, rec *launchRecord) (*namespace
 			if rec != nil {
 				spec.Hostname = extractHostnameArg(rec.ContainerArgs)
 				if spec.Hostname == "" {
-					if v := envValues(rec.Env, "APPTAINER_HOSTNAME", "SINGULARITY_HOSTNAME"); len(v) > 0 {
-						spec.Hostname = v[0]
+					if v, ok := firstEnvValue(rec.Env, "APPTAINER_HOSTNAME", "SINGULARITY_HOSTNAME"); ok {
+						spec.Hostname = v
 					}
 				}
 			}

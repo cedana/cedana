@@ -534,3 +534,66 @@ func TestRedumpOfHolderWithEnvReadOnlyOverlay(t *testing.T) {
 		t.Fatalf("spec = %+v", spec)
 	}
 }
+
+// Apptainer takes one environment variable per flag: the first that is set, among the
+// APPTAINER_ keys before the SINGULARITY_ ones, and the first entry of a key set twice.
+func TestFirstEnvValue(t *testing.T) {
+	keys := []string{"APPTAINER_OVERLAY", "APPTAINER_OVERLAYIMAGE", "SINGULARITY_OVERLAY", "SINGULARITY_OVERLAYIMAGE"}
+	for _, tc := range []struct {
+		env  []string
+		want string
+		ok   bool
+	}{
+		{nil, "", false},
+		{[]string{"SINGULARITY_OVERLAY=/b", "APPTAINER_OVERLAY=/a"}, "/a", true},
+		{[]string{"APPTAINER_OVERLAYIMAGE=/i", "APPTAINER_OVERLAY=/a"}, "/a", true},
+		{[]string{"SINGULARITY_OVERLAYIMAGE=/si", "APPTAINER_OVERLAYIMAGE=/i"}, "/i", true},
+		{[]string{"APPTAINER_OVERLAY=", "SINGULARITY_OVERLAY=/b"}, "/b", true},
+		{[]string{"APPTAINER_OVERLAY=/a1", "APPTAINER_OVERLAY=/a2"}, "/a1", true},
+	} {
+		got, ok := firstEnvValue(tc.env, keys...)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("firstEnvValue(%q) = %q, %v; want %q, %v", tc.env, got, ok, tc.want, tc.ok)
+		}
+	}
+	if hasEnvTruthy([]string{"APPTAINER_WRITABLE_TMPFS=0", "SINGULARITY_WRITABLE_TMPFS=1"}, "APPTAINER_WRITABLE_TMPFS", "SINGULARITY_WRITABLE_TMPFS") {
+		t.Error("APPTAINER_WRITABLE_TMPFS=0 did not win over SINGULARITY_WRITABLE_TMPFS=1")
+	}
+	if !hasEnvTruthy([]string{"SINGULARITY_WRITABLE_TMPFS=true"}, "APPTAINER_WRITABLE_TMPFS", "SINGULARITY_WRITABLE_TMPFS") {
+		t.Error("SINGULARITY_WRITABLE_TMPFS=true alone is not true")
+	}
+}
+
+// With conflicting overlay variables, the checkpoint records, and the restore holder mounts,
+// only the overlays of the variable that Apptainer applied.
+func TestConflictingOverlayEnvRecordsOnlyApplied(t *testing.T) {
+	origProc := procRoot
+	defer func() { procRoot = origProc }()
+	procRoot = t.TempDir()
+	stage := fakeFuseOverlayJob(t)
+	dir := t.TempDir()
+	var imgs [3]string
+	for i, name := range []string{"a.sqfs", "b.sqfs", "i.sqfs"} {
+		imgs[i] = filepath.Join(dir, name)
+		if err := os.WriteFile(imgs[i], []byte("hsqs...."), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, env := range map[string][]string{
+		"APPTAINER_ and SINGULARITY_": {"SINGULARITY_OVERLAY=" + imgs[1] + ":ro", "APPTAINER_OVERLAY=" + imgs[0] + ":ro"},
+		"OVERLAY and OVERLAYIMAGE":    {"APPTAINER_OVERLAYIMAGE=" + imgs[2] + ":ro", "APPTAINER_OVERLAY=" + imgs[0] + ":ro"},
+	} {
+		rec := &launchRecord{Env: append(env, "APPTAINER_WRITABLE_TMPFS=1"), OverlayStageDir: stage}
+		spec, err := inspectOverlay(301, 300, rec)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if spec.Mode != overlayWritableTmpfs || !slices.Equal(spec.ReadOnlyPaths, []string{imgs[0]}) {
+			t.Fatalf("%s: spec = %+v, want only %s", name, spec, imgs[0])
+		}
+		args := rewriteHolderOverlayArgs(nil, spec, "/new-stage")
+		if !slices.Equal(args, []string{"--overlay", imgs[0] + ":ro", "--overlay", "/new-stage"}) {
+			t.Fatalf("%s: holder args = %q", name, args)
+		}
+	}
+}

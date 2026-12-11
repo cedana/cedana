@@ -109,6 +109,10 @@ func TestInspectNamespacesAllModesAndCNIRefusal(t *testing.T) {
 	if err != nil || ns == nil || ns.Hostname != "from-env" {
 		t.Fatalf("APPTAINER_HOSTNAME: ns=%+v err=%v", ns, err)
 	}
+	ns, err = inspectNamespaces(401, 400, &launchRecord{Env: []string{"SINGULARITY_HOSTNAME=legacy", "APPTAINER_HOSTNAME=current"}})
+	if err != nil || ns == nil || ns.Hostname != "current" {
+		t.Fatalf("APPTAINER_HOSTNAME over SINGULARITY_HOSTNAME: ns=%+v err=%v", ns, err)
+	}
 	ns, err = inspectNamespaces(401, 400, &launchRecord{ContainerArgs: []string{"--hostname=from-flag"}, Env: []string{"SINGULARITY_HOSTNAME=from-env"}})
 	if err != nil || ns == nil || ns.Hostname != "from-flag" {
 		t.Fatalf("--hostname over SINGULARITY_HOSTNAME: ns=%+v err=%v", ns, err)
