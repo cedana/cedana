@@ -11,10 +11,13 @@ import (
 	"os"
 	"time"
 
+	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	propagatorsdk "github.com/cedana/cedana-propagator-sdk/go"
 	"github.com/cedana/cedana/pkg/client"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/rs/zerolog/log"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // Poll serves checkpoint requests that an in-cluster spoke queues for this node, in place of the
@@ -29,6 +32,7 @@ func Poll(ctx context.Context, cedana *client.Client, propagator *propagatorsdk.
 		}
 	}
 	es := &EventStream{cedana: cedana, propagator: propagator, node: node, containerdAddress: containerdAddress, polling: true}
+	go es.pollDeletes(ctx)
 	path := "/v1/checkpoint/requests?node=" + url.QueryEscape(node)
 	for ctx.Err() == nil {
 		var reqs []checkpointReq
@@ -53,6 +57,53 @@ func Poll(ctx context.Context, cedana *client.Client, propagator *propagatorsdk.
 		}
 	}
 	return ctx.Err()
+}
+
+// deleteReq is a checkpoint the spoke no longer needs; deleteResp reports the deletion.
+type deleteReq struct {
+	ActionID       string `json:"action_id"`
+	CheckpointPath string `json:"checkpoint_path"`
+}
+
+type deleteResp struct {
+	ActionID string `json:"action_id"`
+	Node     string `json:"node"`
+	Error    string `json:"error,omitempty"`
+}
+
+// pollDeletes deletes the checkpoints the spoke queues for this node. A separate route from
+// checkpoint requests, so helpers without it never take a delete for a dump.
+func (es *EventStream) pollDeletes(ctx context.Context) {
+	path := "/v1/checkpoint/deletes?node=" + url.QueryEscape(es.node)
+	for ctx.Err() == nil {
+		var reqs []deleteReq
+		body, err := es.do(ctx, http.MethodGet, path, nil)
+		if err == nil {
+			err = json.Unmarshal(body, &reqs)
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Warn().Err(err).Msg("failed to poll for checkpoint deletions")
+				select {
+				case <-ctx.Done():
+				case <-time.After(30 * time.Second):
+				}
+			}
+			continue
+		}
+		for _, req := range reqs {
+			resp := deleteResp{ActionID: req.ActionID, Node: es.node}
+			_, err := es.cedana.DeletePath(ctx, &daemon.DeletePathReq{Path: req.CheckpointPath})
+			if err != nil && status.Code(err) != codes.NotFound { // already gone is deleted
+				resp.Error = status.Convert(err).Message()
+			}
+			log.Info().Str("action_id", req.ActionID).Str("path", req.CheckpointPath).Str("error", resp.Error).Msg("checkpoint deletion")
+			data, _ := json.Marshal(resp)
+			if _, err := es.do(ctx, http.MethodPost, "/v1/checkpoint/deletes", data); err != nil && ctx.Err() == nil {
+				log.Warn().Err(err).Str("action_id", req.ActionID).Msg("failed to report checkpoint deletion")
+			}
+		}
+	}
 }
 
 // Longer than the spoke's long-poll wait, so a stalled connection is retried.

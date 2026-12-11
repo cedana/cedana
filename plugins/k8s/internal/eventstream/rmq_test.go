@@ -98,3 +98,17 @@ func TestCheckpointInfoChecksum(t *testing.T) {
 		}
 	}
 }
+
+func TestDeleteWireShape(t *testing.T) {
+	var req deleteReq
+	if err := json.Unmarshal([]byte(`{"action_id":"a1","checkpoint_path":"csx://obj"}`), &req); err != nil {
+		t.Fatal(err)
+	}
+	if req.ActionID != "a1" || req.CheckpointPath != "csx://obj" {
+		t.Fatalf("request: %+v", req)
+	}
+	b, _ := json.Marshal(deleteResp{ActionID: "a1", Node: "n1"})
+	if string(b) != `{"action_id":"a1","node":"n1"}` {
+		t.Fatalf("response: %s", b)
+	}
+}
