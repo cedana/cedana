@@ -108,6 +108,34 @@ func readInnerNSpid(pid uint32) (int32, error) {
 	return 0, fmt.Errorf("NSpid line missing in /proc/%d/status", pid)
 }
 
+// hostPIDInNamespace returns the host PID of the task whose PID is inner in the PID namespace
+// of refPID: a task in that namespace (not in a namespace nested below it) with that last
+// NSpid field.
+func hostPIDInNamespace(refPID uint32, inner int32) (uint32, error) {
+	ns := readNsLink(refPID, "pid")
+	if ns == "" {
+		return 0, fmt.Errorf("read the PID namespace of pid %d", refPID)
+	}
+	ents, err := os.ReadDir(procRoot)
+	if err != nil {
+		return 0, err
+	}
+	for _, e := range ents {
+		p, err := strconv.ParseUint(e.Name(), 10, 32)
+		if err != nil || p == 0 || p > math.MaxInt32 {
+			continue
+		}
+		pid := uint32(p)
+		if readNsLink(pid, "pid") != ns {
+			continue
+		}
+		if v, err := readInnerNSpid(pid); err == nil && v == inner {
+			return pid, nil
+		}
+	}
+	return 0, fmt.Errorf("no task with pid %d in the PID namespace %s of pid %d", inner, ns, refPID)
+}
+
 func parseNetDevNonLoopback(path string) ([]string, error) {
 	f, err := os.Open(path)
 	if err != nil {

@@ -120,3 +120,40 @@ func TestCriuEnvPutsSystemBinFirst(t *testing.T) {
 		t.Fatalf("got %v, want [%s]", paths, want)
 	}
 }
+
+type fakePIDSession struct {
+	SwrkSession
+	hostPIDs map[int32]int32
+	err      error
+}
+
+func (f *fakePIDSession) HostPID(pid int32) (int32, error) {
+	if f.err != nil {
+		return 0, f.err
+	}
+	return f.hostPIDs[pid], nil
+}
+
+// A launcher that runs criu swrk in another PID namespace translates the PIDs of the notify
+// messages that carry one, before a callback signals or attaches to them.
+func TestNotifyPIDTranslation(t *testing.T) {
+	c := MakeCriu()
+	if got, err := c.notifyPID("post-restore", 3); err != nil || got != 3 {
+		t.Fatalf("no session: pid=%d err=%v, want 3", got, err)
+	}
+
+	c.session = &fakePIDSession{hostPIDs: map[int32]int32{3: 41003}}
+	for _, script := range []string{"post-restore", "setup-namespaces", "skip-namespaces"} {
+		if got, err := c.notifyPID(script, 3); err != nil || got != 41003 {
+			t.Errorf("%s: pid=%d err=%v, want 41003", script, got, err)
+		}
+	}
+	if got, err := c.notifyPID("pre-dump", 3); err != nil || got != 3 {
+		t.Errorf("pre-dump: pid=%d err=%v, want 3 unchanged", got, err)
+	}
+
+	c.session = &fakePIDSession{err: errors.New("gone")}
+	if _, err := c.notifyPID("post-restore", 3); err == nil {
+		t.Fatal("a failed translation must fail the notify, not pass the inner PID on")
+	}
+}

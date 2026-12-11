@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -241,6 +242,23 @@ func (s *nsenterSession) OnResponse(resp *criu_proto.CriuResp) (*criu_client.Res
 		return nil, fmt.Errorf("the request ended before cedana-nsenter gave the host PID")
 	}
 	return &criu_client.RestoredProcess{HostPID: pid, Waiter: s.proc}, nil
+}
+
+// HostPID implements criu_client.SwrkPIDTranslator. With "pid" in the namespace list, criu
+// swrk runs in the PID namespace of the target (the holder at restore): a PID in its notify
+// messages is the task's PID there, which is the last NSpid field.
+func (s *nsenterSession) HostPID(pid int32) (int32, error) {
+	if pid <= 0 || !slices.Contains(s.launcher.namespaces, "pid") {
+		return pid, nil
+	}
+	if s.launcher.targetPID <= 0 || s.launcher.targetPID > math.MaxInt32 {
+		return 0, fmt.Errorf("invalid target PID %d", s.launcher.targetPID)
+	}
+	host, err := hostPIDInNamespace(uint32(s.launcher.targetPID), pid)
+	if err != nil {
+		return 0, err
+	}
+	return int32(host), nil
 }
 
 func (s *nsenterSession) Close() {

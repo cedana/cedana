@@ -51,6 +51,13 @@ type SwrkSession interface {
 	Close()
 }
 
+// SwrkPIDTranslator is implemented by a SwrkSession whose criu swrk runs in another PID
+// namespace than the caller (a launcher that enters "pid"). The PIDs that criu reports in
+// notify messages are in that namespace; HostPID gives the host PID of the same task.
+type SwrkPIDTranslator interface {
+	HostPID(pid int32) (int32, error)
+}
+
 // RestoredProcess identifies the restored root task when a SwrkLauncher reports
 // a host PID and waiter process distinct from the raw CRIU RPC response.
 type RestoredProcess struct {

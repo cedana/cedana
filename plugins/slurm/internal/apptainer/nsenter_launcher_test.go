@@ -345,3 +345,41 @@ func TestWrappedPIDNamespaceRestoreKeepsRstSibling(t *testing.T) {
 	}
 	_, _ = proc.Wait()
 }
+
+// With --pid, criu swrk runs in the holder's PID namespace, so a notify PID is the task's PID
+// there. HostPID gives the host PID of the task in the holder's namespace with that last
+// NSpid field, and leaves the PID alone when the launcher does not enter "pid".
+func TestNsenterSessionHostPID(t *testing.T) {
+	origProc := procRoot
+	defer func() { procRoot = origProc }()
+	procRoot = t.TempDir()
+	uid := uint32(os.Getuid())
+	writeTask := func(pid uint32, nspid string, pidNs string) {
+		t.Helper()
+		dir := setupFakeProc(t, procRoot, pid, 1, "task", uid)
+		st := fmt.Sprintf("Uid:\t%d\t%d\t%d\t%d\nNSpid:\t%s\n", uid, uid, uid, uid, nspid)
+		if err := os.WriteFile(filepath.Join(dir, "status"), []byte(st), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(pidNs, filepath.Join(dir, "ns", "pid")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTask(5000, "5000\t1", "pid:[4026532100]")    // holder-pause, PID 1 in the container
+	writeTask(5003, "5003\t3", "pid:[4026532100]")    // the restored payload, PID 3 there
+	writeTask(7003, "7003\t3", "pid:[4026532200]")    // PID 3 of another container
+	writeTask(5100, "5100\t9\t3", "pid:[4026532300]") // PID 3 of a namespace nested below
+
+	withPID := &nsenterSession{launcher: &nsenterLauncher{targetPID: 5000, namespaces: []string{"mnt", "pid"}}}
+	if got, err := withPID.HostPID(3); err != nil || got != 5003 {
+		t.Fatalf("HostPID(3)=%d err=%v, want 5003", got, err)
+	}
+	if _, err := withPID.HostPID(42); err == nil {
+		t.Fatal("HostPID of a PID with no task in the namespace must fail")
+	}
+	withoutPID := &nsenterSession{launcher: &nsenterLauncher{targetPID: 5000, namespaces: []string{"mnt"}}}
+	if got, err := withoutPID.HostPID(5003); err != nil || got != 5003 {
+		t.Fatalf("without pid ns: HostPID=%d err=%v, want 5003 unchanged", got, err)
+	}
+	var _ criu_client.SwrkPIDTranslator = withPID
+}

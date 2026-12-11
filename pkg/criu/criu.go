@@ -448,6 +448,11 @@ func (c *Criu) doSwrkWithResp(
 		}
 
 		notify := resp.GetNotify()
+		pid, err := c.notifyPID(notify.GetScript(), notify.GetPid())
+		if err != nil {
+			c.failed = true
+			return resp, err
+		}
 
 		// Only query-ext-files expects anything back other than an ack.
 		var replyOpts *criu.CriuOpts
@@ -460,13 +465,13 @@ func (c *Criu) doSwrkWithResp(
 		case "pre-restore":
 			err = nfy.PreRestore(ctx, opts)
 		case "post-restore":
-			err = nfy.PostRestore(ctx, notify.GetPid())
+			err = nfy.PostRestore(ctx, pid)
 		case "network-lock":
 			err = nfy.NetworkLock(ctx)
 		case "network-unlock":
 			err = nfy.NetworkUnlock(ctx)
 		case "setup-namespaces":
-			err = nfy.SetupNamespaces(ctx, notify.GetPid())
+			err = nfy.SetupNamespaces(ctx, pid)
 		case "post-setup-namespaces":
 			err = nfy.PostSetupNamespaces(ctx)
 		case "pre-resume":
@@ -474,7 +479,7 @@ func (c *Criu) doSwrkWithResp(
 		case "post-resume":
 			err = nfy.PostResume(ctx)
 		case "skip-namespaces":
-			err = nfy.SkipNamespaces(ctx, notify.GetPid())
+			err = nfy.SkipNamespaces(ctx, pid)
 		case "query-ext-files":
 			var external []string
 			external, err = nfy.QueryExtFiles(ctx)
@@ -512,6 +517,26 @@ func (c *Criu) doSwrkWithResp(
 	}
 
 	return resp, nil
+}
+
+// notifyPID returns the host PID for the PID that a notify message carries. A callback signals
+// or attaches to that PID (the GPU controller does both), so a PID that criu swrk reports from
+// inside another PID namespace must not reach it untranslated.
+func (c *Criu) notifyPID(script string, pid int32) (int32, error) {
+	switch script {
+	case "post-restore", "setup-namespaces", "skip-namespaces":
+	default:
+		return pid, nil
+	}
+	t, ok := c.session.(SwrkPIDTranslator)
+	if !ok || pid <= 0 {
+		return pid, nil
+	}
+	host, err := t.HostPID(pid)
+	if err != nil {
+		return 0, fmt.Errorf("%s notify: host PID of pid %d in the criu PID namespace: %w", script, pid, err)
+	}
+	return host, nil
 }
 
 // Dump dumps a process
