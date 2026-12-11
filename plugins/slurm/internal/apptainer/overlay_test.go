@@ -128,7 +128,7 @@ func TestInspectOverlayModesAndRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec, err = inspectOverlay(301, 300, &launchRecord{ContainerArgs: []string{"--bind", "/scratch", "--overlay", ovDir}})
-	if err != nil || spec == nil || spec.Mode != overlayWritableDir || spec.OriginalArgIndex != 2 {
+	if err != nil || spec == nil || spec.Mode != overlayWritableDir || spec.OriginalArgIndex != 2 || spec.HostDir != ovDir {
 		t.Fatalf("writable dir overlay: spec=%+v err=%v", spec, err)
 	}
 

@@ -10,6 +10,7 @@ import (
 
 	"github.com/cedana/cedana/pkg/overlay"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 	"github.com/spf13/afero"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
@@ -36,7 +37,7 @@ func selectOverlayStageBase(upperBytes uint64) string {
 	return os.TempDir()
 }
 
-// stageOverlayForRestore creates a private 0700 staging directory (<base>/.cedana-ovl-<job>-<uuid>)
+// stageOverlayForRestore (--writable-tmpfs only) creates a private 0700 staging directory (<base>/.cedana-ovl-<job>-<uuid>)
 // with upper/ and work/ subdirectories and extracts the dumped rw-layer batches into upper/
 // BEFORE Apptainer mounts the container overlay.
 func stageOverlayForRestore(ctx context.Context, dump afero.Fs, spec *overlaySpec, jobID uint32) (string, error) {
@@ -75,7 +76,7 @@ func stageOverlayForRestore(ctx context.Context, dump afero.Fs, spec *overlaySpe
 	}
 
 	restored, err := overlay.RestoreToUpperDirWithOpts(ctx, dump, upperDir, overlay.RestoreOpts{
-		FuseWhiteoutFallback: true,
+		FuseWhiteoutFallback: spec.Backend != "overlay",
 	})
 	if err != nil {
 		return "", status.Errorf(codes.Internal, "restore apptainer writable overlay into %s: %v", upperDir, err)
@@ -92,48 +93,103 @@ func stageOverlayForRestore(ctx context.Context, dump afero.Fs, spec *overlaySpe
 // rewriteHolderOverlayArgs rewrites the saved Apptainer ContainerArgs for the restore
 // holder container so Apptainer mounts the pre-populated stageDir as the writable overlay:
 //   - overlayWritableTmpfs: removes --writable-tmpfs and appends --overlay <stageDir>
-//   - overlayWritableDir: replaces the original writable --overlay <dir> with --overlay <stageDir>
-//   - overlayReadOnly / nil: returns ContainerArgs unchanged.
+//   - every other mode, or no stageDir: returns ContainerArgs unchanged. A writable
+//     --overlay <dir> is restored in place (restoreOverlayIntoHostDir), so the holder
+//     mounts the directory that the user gave.
 func rewriteHolderOverlayArgs(origArgs []string, ov *overlaySpec, stageDir string) []string {
-	if ov == nil || !ov.IsWritable() || stageDir == "" {
+	if ov == nil || ov.Mode != overlayWritableTmpfs || stageDir == "" {
 		return append([]string(nil), origArgs...)
 	}
-
 	out := make([]string, 0, len(origArgs)+2)
-	switch ov.Mode {
-	case overlayWritableTmpfs:
-		for _, a := range origArgs {
-			if a == "--writable-tmpfs" {
-				continue
-			}
-			out = append(out, a)
+	for _, a := range origArgs {
+		if a == "--writable-tmpfs" {
+			continue
 		}
-		out = append(out, "--overlay", stageDir)
-	case overlayWritableDir:
-		replaced := false
-		for i := 0; i < len(origArgs); i++ {
-			a := origArgs[i]
-			if i == ov.OriginalArgIndex {
-				replaced = true
-				if a == "--overlay" || a == "-o" {
-					out = append(out, "--overlay", stageDir)
-					if i+1 < len(origArgs) {
-						i++ // skip original path
-					}
-					continue
-				}
-				if strings.HasPrefix(a, "--overlay=") || strings.HasPrefix(a, "-o") {
-					out = append(out, "--overlay", stageDir)
-					continue
-				}
-			}
-			out = append(out, a)
-		}
-		if !replaced {
-			out = append(out, "--overlay", stageDir)
-		}
-	default:
-		out = append(out, origArgs...)
+		out = append(out, a)
 	}
-	return out
+	return append(out, "--overlay", stageDir)
+}
+
+// restoreOverlayIntoHostDir writes the checkpoint's upper layer into the user's writable
+// --overlay directory, so that the restored payload's writes go to that directory and
+// outlive the job. An existing upper/ is renamed to upper.cedana-prerestore-<id> first and
+// is never deleted unless it is empty: it holds the writes that the original job made after
+// the dump. work/ is kept, because overlayfs clears it at mount.
+//
+// It returns a rollback function that puts the original upper/ back. The caller calls it
+// when the restore fails before the payload runs, after the holder has unmounted the overlay.
+func restoreOverlayIntoHostDir(ctx context.Context, dump afero.Fs, spec *overlaySpec) (func(), error) {
+	dir := spec.HostDir
+	if dir == "" || !filepath.IsAbs(dir) {
+		return nil, status.Errorf(codes.FailedPrecondition,
+			"apptainer writable overlay checkpoint has no absolute host directory (host_dir=%q)", dir)
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return nil, status.Errorf(codes.FailedPrecondition,
+			"apptainer writable --overlay directory %q is not accessible on the restore node: %v", dir, err)
+	}
+	upperDir := filepath.Join(dir, "upper")
+	workDir := filepath.Join(dir, "work")
+
+	upperMode := os.FileMode(0o755)
+	backup := ""
+	hadUpper := false
+	if info, err := os.Lstat(upperDir); err == nil {
+		hadUpper = true
+		if !info.IsDir() {
+			return nil, status.Errorf(codes.FailedPrecondition, "apptainer overlay %s is not a directory", upperDir)
+		}
+		upperMode = info.Mode().Perm()
+		backup = upperDir + ".cedana-prerestore-" + uuid.NewString()[:12]
+		if err := os.Rename(upperDir, backup); err != nil {
+			return nil, status.Errorf(codes.Internal, "move existing overlay upper %s aside: %v", upperDir, err)
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, status.Errorf(codes.Internal, "lstat overlay upper %s: %v", upperDir, err)
+	}
+
+	rollback := func() {
+		_ = os.RemoveAll(upperDir)
+		switch {
+		case backup != "":
+			if err := os.Rename(backup, upperDir); err != nil {
+				log.Error().Err(err).Str("backup", backup).Str("upper", upperDir).
+					Msg("failed to put the original Apptainer overlay upper back; it is kept at the backup path")
+			}
+		case hadUpper: // it was empty and was removed
+			_ = os.Mkdir(upperDir, upperMode)
+		}
+	}
+
+	if err := os.Mkdir(upperDir, upperMode); err != nil {
+		rollback()
+		return nil, status.Errorf(codes.Internal, "create overlay upper dir %s: %v", upperDir, err)
+	}
+	if err := os.Mkdir(workDir, 0o755); err != nil && !os.IsExist(err) {
+		rollback()
+		return nil, status.Errorf(codes.Internal, "create overlay work dir %s: %v", workDir, err)
+	}
+
+	restored, err := overlay.RestoreToUpperDirWithOpts(ctx, dump, upperDir, overlay.RestoreOpts{
+		FuseWhiteoutFallback: spec.Backend != "overlay",
+	})
+	if err != nil {
+		rollback()
+		return nil, status.Errorf(codes.Internal, "restore apptainer writable overlay into %s: %v", upperDir, err)
+	}
+	if !restored {
+		rollback()
+		return nil, status.Errorf(codes.FailedPrecondition,
+			"apptainer writable overlay checkpoint is missing or has unreadable %s", overlay.DumpRWLayerManifestKey)
+	}
+
+	if backup != "" {
+		if err := os.Remove(backup); err == nil {
+			backup = "" // it was empty
+		} else {
+			log.Warn().Str("overlay_dir", dir).Str("kept_upper", backup).
+				Msg("Apptainer overlay restored to the checkpoint; the previous upper layer is kept")
+		}
+	}
+	return rollback, nil
 }

@@ -161,15 +161,11 @@ func TestRewriteHolderOverlayArgsAndStageOverlay(t *testing.T) {
 		t.Fatalf("writable-tmpfs rewrite=%v want %v", got, want)
 	}
 
-	// Writable dir rewrite preserves :ro overlays and replaces only writable dir.
-	got = rewriteHolderOverlayArgs(
-		[]string{"--overlay", "/ro/layer.img:ro", "--overlay", "/orig/dir"},
-		&overlaySpec{Mode: overlayWritableDir, OriginalArgIndex: 2},
-		"/dev/shm/.cedana-ovl-1-def",
-	)
-	want = []string{"--overlay", "/ro/layer.img:ro", "--overlay", "/dev/shm/.cedana-ovl-1-def"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("writable-dir rewrite=%v want %v", got, want)
+	// A writable --overlay <dir> is restored in place: the holder keeps the user's directory.
+	orig := []string{"--overlay", "/ro/layer.img:ro", "--overlay", "/orig/dir"}
+	got = rewriteHolderOverlayArgs(orig, &overlaySpec{Mode: overlayWritableDir, OriginalArgIndex: 2, HostDir: "/orig/dir"}, "")
+	if !slices.Equal(got, orig) {
+		t.Fatalf("writable-dir args=%v want unchanged %v", got, orig)
 	}
 
 	// stageOverlayForRestore round-trip from dumped upperdir.
@@ -370,5 +366,97 @@ func TestLookupLaunchForRestoredHolderByMntNs(t *testing.T) {
 	}
 	if gotRec == nil || starterPID != 901 || shellPID != 0 || gotRec.ImagePath != "/data/app.sif" {
 		t.Fatalf("unexpected lookup result: rec=%+v starter=%d shell=%d", gotRec, starterPID, shellPID)
+	}
+}
+
+// A writable --overlay <dir> is restored into the user's directory, not into a stage dir
+// that the job's end deletes. The upper layer that the original job left is kept aside, and
+// a failed restore puts it back.
+func TestRestoreOverlayIntoHostDir(t *testing.T) {
+	ctx := context.Background()
+	srcUpper := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcUpper, "state.txt"), []byte("tick=10"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dumpFs := afero.NewMemMapFs()
+	if _, err := overlay.DumpUpperDir(ctx, dumpFs, srcUpper, overlay.DumpOpts{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The original job wrote past the dump before it ended.
+	ovDir := t.TempDir()
+	for _, d := range []string{"upper", "work"} {
+		if err := os.Mkdir(filepath.Join(ovDir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ovDir, "upper", "state.txt"), []byte("tick=42"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spec := &overlaySpec{Mode: overlayWritableDir, Backend: "fuse-overlayfs", HostDir: ovDir}
+	if _, err := restoreOverlayIntoHostDir(ctx, dumpFs, spec); err != nil {
+		t.Fatalf("restoreOverlayIntoHostDir: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(ovDir, "upper", "state.txt")); err != nil || string(b) != "tick=10" {
+		t.Fatalf("upper state=%q err=%v, want the checkpoint's tick=10", b, err)
+	}
+	backups, _ := filepath.Glob(filepath.Join(ovDir, "upper.cedana-prerestore-*"))
+	if len(backups) != 1 {
+		t.Fatalf("backups=%v, want the original upper kept", backups)
+	}
+	if b, err := os.ReadFile(filepath.Join(backups[0], "state.txt")); err != nil || string(b) != "tick=42" {
+		t.Fatalf("kept upper state=%q err=%v", b, err)
+	}
+
+	// An empty upper leaves no backup behind.
+	emptyDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(emptyDir, "upper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spec.HostDir = emptyDir
+	if _, err := restoreOverlayIntoHostDir(ctx, dumpFs, spec); err != nil {
+		t.Fatalf("restoreOverlayIntoHostDir (empty upper): %v", err)
+	}
+	if backups, _ := filepath.Glob(filepath.Join(emptyDir, "upper.cedana-prerestore-*")); len(backups) != 0 {
+		t.Fatalf("empty upper left backups %v", backups)
+	}
+	if _, err := os.Stat(filepath.Join(emptyDir, "work")); err != nil {
+		t.Fatalf("work dir not created: %v", err)
+	}
+
+	// A checkpoint with no rw-layer manifest fails and leaves the user's upper as it was.
+	if err := os.RemoveAll(filepath.Join(ovDir, "upper")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(backups[0], filepath.Join(ovDir, "upper")); err != nil {
+		t.Fatal(err)
+	}
+	spec.HostDir = ovDir
+	if _, err := restoreOverlayIntoHostDir(ctx, afero.NewMemMapFs(), spec); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("missing manifest: err=%v, want FailedPrecondition", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(ovDir, "upper", "state.txt")); err != nil || string(b) != "tick=42" {
+		t.Fatalf("upper after failed restore=%q err=%v, want the original tick=42", b, err)
+	}
+	if backups, _ := filepath.Glob(filepath.Join(ovDir, "upper.cedana-prerestore-*")); len(backups) != 0 {
+		t.Fatalf("failed restore left backups %v", backups)
+	}
+
+	// The rollback that the caller runs after a later failure puts the original back too.
+	rollback, err := restoreOverlayIntoHostDir(ctx, dumpFs, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rollback()
+	if b, err := os.ReadFile(filepath.Join(ovDir, "upper", "state.txt")); err != nil || string(b) != "tick=42" {
+		t.Fatalf("upper after rollback=%q err=%v, want the original tick=42", b, err)
+	}
+
+	// A relative or missing host dir is refused.
+	for _, d := range []string{"", "rel/dir", filepath.Join(t.TempDir(), "gone")} {
+		spec.HostDir = d
+		if _, err := restoreOverlayIntoHostDir(ctx, dumpFs, spec); status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("host_dir=%q: err=%v, want FailedPrecondition", d, err)
+		}
 	}
 }

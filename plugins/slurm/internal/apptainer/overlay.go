@@ -44,6 +44,10 @@ type overlaySpec struct {
 	OriginalArgIndex int         `json:"original_arg_index,omitempty"`
 	ReadOnlyPaths    []string    `json:"read_only_paths,omitempty"`
 	UpperBytes       uint64      `json:"upper_bytes,omitempty"`
+	// HostDir is the host path of the writable --overlay directory (overlayWritableDir
+	// only). Restore writes the checkpoint's upper layer back into HostDir/upper, so the
+	// restored payload keeps writing to the directory that the user gave.
+	HostDir string `json:"host_dir,omitempty"`
 
 	// HostUpperPath is the live host-accessible path to upperdir at dump time; never serialized.
 	HostUpperPath string `json:"-"`
@@ -52,6 +56,14 @@ type overlaySpec struct {
 // IsWritable reports whether the overlay captures mutable upper-layer state into rw-layer batches.
 func (o *overlaySpec) IsWritable() bool {
 	return o != nil && (o.Mode == overlayWritableTmpfs || o.Mode == overlayWritableDir)
+}
+
+// GetHostDir returns HostDir, or "" for a nil spec.
+func (o *overlaySpec) GetHostDir() string {
+	if o == nil {
+		return ""
+	}
+	return o.HostDir
 }
 
 // maxOverlaySize reads CEDANA_APPTAINER_OVERLAY_MAX_SIZE (bytes or K/M/G suffix),
@@ -230,6 +242,10 @@ func inspectOverlay(payloadPID, starterPID uint32, rec *launchRecord) (*overlayS
 
 	// Writable directory overlay (--overlay <dir>)
 	if writableDirPath != "" {
+		if !filepath.IsAbs(writableDirPath) {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"apptainer writable --overlay directory %q is relative and the launch record has no work_dir", writableDirPath)
+		}
 		upperPath := filepath.Join(writableDirPath, "upper")
 		if info, err := os.Stat(upperPath); err != nil || !info.IsDir() {
 			return nil, status.Errorf(codes.FailedPrecondition,
@@ -243,6 +259,7 @@ func inspectOverlay(payloadPID, starterPID uint32, rec *launchRecord) (*overlayS
 			Backend:          detectOverlayBackend(rootMnt.FSType),
 			OriginalArgIndex: writableArgIdx,
 			ReadOnlyPaths:    readOnlyPaths,
+			HostDir:          writableDirPath,
 			HostUpperPath:    upperPath,
 		}
 		if err := enforceOverlaySizeLimit(spec); err != nil {

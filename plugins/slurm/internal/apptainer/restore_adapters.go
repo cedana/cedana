@@ -16,7 +16,8 @@ import (
 
 // StartHolderForRestore detects checkpoints created from an Apptainer container
 // (apptainer_container.json in opts.DumpFs). For non-Apptainer checkpoints it is a no-op.
-// For Apptainer checkpoints it stages any writable overlay pre-mount, starts the holder
+// For Apptainer checkpoints it stages a --writable-tmpfs overlay pre-mount, or restores
+// a writable --overlay <dir> in place (the user's directory keeps every later write), starts the holder
 // container, sets req.Details.Slurm.PID = holder.PID for private mount extraction,
 // configures opts.CRIU.SetLauncher, and keeps the holder alive until the restored
 // payload exits.
@@ -38,7 +39,16 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 
 		jobID := req.GetDetails().GetSlurm().GetJobID()
 		var stageDir string
-		if spec.Overlay.IsWritable() {
+		overlayRollback := func() {}
+		switch {
+		case spec.Overlay != nil && spec.Overlay.Mode == overlayWritableDir:
+			// Restored in place: the holder mounts the directory that the user gave.
+			rollback, err := restoreOverlayIntoHostDir(ctx, opts.DumpFs, spec.Overlay)
+			if err != nil {
+				return nil, err
+			}
+			overlayRollback = rollback
+		case spec.Overlay.IsWritable():
 			stageDir, err = stageOverlayForRestore(ctx, opts.DumpFs, spec.Overlay, jobID)
 			if err != nil {
 				return nil, err
@@ -51,12 +61,14 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 			if stageDir != "" {
 				_ = os.RemoveAll(stageDir)
 			}
+			overlayRollback()
 			return nil, err
 		}
 
 		holderPIDInt, ok := pidToInt(holder.PID)
 		if !ok {
 			holder.Stop()
+			overlayRollback()
 			return nil, status.Errorf(codes.Internal, "invalid Apptainer holder PID %d", holder.PID)
 		}
 
@@ -72,11 +84,13 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 			Str("image", spec.ImagePath).
 			Strs("namespaces", nsList).
 			Str("overlay_stage", stageDir).
+			Str("overlay_dir", spec.Overlay.GetHostDir()).
 			Msg("Apptainer restore holder ready; configuring cedana-nsenter restore")
 
 		innerCode, err := next(ctx, opts, resp, req)
 		if err != nil {
 			holder.Stop()
+			overlayRollback()
 			return nil, err
 		}
 
