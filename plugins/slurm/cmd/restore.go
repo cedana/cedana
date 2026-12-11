@@ -38,7 +38,7 @@ var RestoreCmd = &cobra.Command{
 		scratchDir, _ := cmd.Flags().GetString(slurm_flags.ScratchDirFlag.Full)
 
 		req.Details = &daemon.Details{Slurm: &slurmpb.Slurm{
-			JobID:       uint32(jid),
+			JobID:      uint32(jid),
 			ScratchDir: scratchDir,
 		}}
 

@@ -34,11 +34,11 @@ type mount struct {
 }
 
 // scratchViewSource is the source name cedana-slurm's SPANK plugin gives the tmpfs it mounts over the
-// parent of a job's scratch directories (its VIEW_SOURCE), for a job that may be restored from
+// parent of a job's scratch directory (its VIEW_SOURCE), for a job that may be restored from
 // another: the job's view of that parent. The two must stay the same.
 const scratchViewSource = "cedana-scratch"
 
-// isScratchView tells whether m is the job's view of the parent of its scratch directories. It's
+// isScratchView tells whether m is the job's view of the parent of its scratch directory. It's
 // Cedana's, not the job's, so it is never one of the job's private mounts.
 func (m mount) isScratchView() bool {
 	return m.FSType == disposableFSType && m.Source == scratchViewSource
@@ -209,7 +209,7 @@ func sourceOf(fields []string, sep int) string {
 }
 
 // IsScratchView tells whether dir, a path in pid's mount namespace, is the job's view of the
-// parent of its scratch directories
+// parent of its scratch directory
 func IsScratchView(pid uint32, dir string) (bool, error) {
 	mounts, err := readMountinfo(fmt.Sprintf("/proc/%d/mountinfo", pid))
 	if err != nil {

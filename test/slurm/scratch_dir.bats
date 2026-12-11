@@ -132,6 +132,9 @@ teardown_file() {
     for c in "$SLURM_CONTROLLER_CONTAINER" $(_slurm_compute_containers); do
         docker exec "$c" rm -rf "$SCRATCH"
     done
+    for c in $(_slurm_compute_containers); do
+        docker exec "$c" rm -f /scratch-link
+    done
 }
 
 teardown() {

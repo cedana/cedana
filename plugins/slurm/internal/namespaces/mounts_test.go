@@ -92,7 +92,7 @@ func TestOwnMountNamespaceOf(t *testing.T) {
 	}
 }
 
-// The private view the SLURM plugin mounts for scratch directories is Cedana's, never one of the
+// The private view the SLURM plugin mounts for the scratch directory is Cedana's, never one of the
 // job's private mounts, though it is a tmpfs the node has no mount of.
 func TestSlurmMountsSkipScratchView(t *testing.T) {
 	job := loadMountinfo(t, "job_container_tmpfs-job.mountinfo")
