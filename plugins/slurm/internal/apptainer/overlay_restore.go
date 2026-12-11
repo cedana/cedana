@@ -3,6 +3,7 @@ package apptainer
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,7 +53,7 @@ func stageOverlayForRestore(ctx context.Context, dump afero.Fs, spec *overlaySpe
 	cleanup := true
 	defer func() {
 		if cleanup {
-			_ = os.RemoveAll(stageDir)
+			_ = removeRestoredTree(stageDir)
 		}
 	}()
 
@@ -86,6 +87,24 @@ func stageOverlayForRestore(ctx context.Context, dump afero.Fs, spec *overlaySpe
 
 	cleanup = false
 	return stageDir, nil
+}
+
+// removeRestoredTree removes path like os.RemoveAll. A restored upper layer can hold 0555
+// or 0500 directories with entries, which os.RemoveAll cannot empty without
+// CAP_DAC_OVERRIDE, so when the first attempt fails it gives each directory below path
+// owner rwx and tries again.
+func removeRestoredTree(path string) error {
+	if err := os.RemoveAll(path); err == nil {
+		return nil
+	}
+	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		// Called before the directory is read, so a 0000 directory is opened after this.
+		if err == nil && d.IsDir() {
+			_ = os.Chmod(p, 0o700) // it is removed next, so its other bits do not matter
+		}
+		return nil
+	})
+	return os.RemoveAll(path)
 }
 
 // restoreOptsFor returns the overlay restore options for the backend that will mount the
@@ -159,7 +178,11 @@ func restoreOverlayIntoHostDir(ctx context.Context, dump afero.Fs, spec *overlay
 	}
 
 	rollback := func() {
-		_ = os.RemoveAll(upperDir)
+		if err := removeRestoredTree(upperDir); err != nil {
+			log.Error().Err(err).Str("upper", upperDir).Str("backup", backup).
+				Msg("failed to remove the restored Apptainer overlay upper; the original is kept at the backup path")
+			return
+		}
 		switch {
 		case backup != "":
 			if err := os.Rename(backup, upperDir); err != nil {

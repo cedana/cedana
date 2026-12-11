@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/rs/zerolog/log"
 	"math"
 	"os"
 	"os/exec"
@@ -96,7 +97,9 @@ func (h *holderHandle) Stop() {
 		_ = os.Remove(h.RecordPath)
 	}
 	if h.StageDir != "" {
-		_ = os.RemoveAll(h.StageDir)
+		if err := removeRestoredTree(h.StageDir); err != nil {
+			log.Warn().Err(err).Str("stage_dir", h.StageDir).Msg("failed to remove the Apptainer overlay stage dir")
+		}
 	}
 }
 

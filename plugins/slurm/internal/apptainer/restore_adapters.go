@@ -64,7 +64,7 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 		holder, err := launchHolderWithGPU(ctx, spec, stageDir, jobID, gpuCfg)
 		if err != nil {
 			if stageDir != "" {
-				_ = os.RemoveAll(stageDir)
+				_ = removeRestoredTree(stageDir)
 			}
 			overlayRollback()
 			return nil, err

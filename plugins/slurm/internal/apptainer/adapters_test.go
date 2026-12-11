@@ -508,3 +508,67 @@ func TestApptainerDisabledByConfig(t *testing.T) {
 		t.Fatalf("disabled restore of an Apptainer checkpoint: err=%v next=%v, want FailedPrecondition", err, restoreNext)
 	}
 }
+
+// A restored upper layer can hold read-only directories with entries. The rollback of a
+// failed in-place restore and the stage-dir cleanup still remove it, so the user's original
+// upper/ comes back.
+func TestRollbackRemovesReadOnlyRestoredDirs(t *testing.T) {
+	ctx := context.Background()
+	srcUpper := t.TempDir()
+	ro := filepath.Join(srcUpper, "cache")
+	if err := os.MkdirAll(filepath.Join(ro, "mod"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ro, "mod", "go.mod"), []byte("module x\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{filepath.Join(ro, "mod"), ro} {
+		if err := os.Chmod(d, 0o555); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { _ = removeRestoredTree(srcUpper) })
+	dumpFs := afero.NewMemMapFs()
+	if _, err := overlay.DumpUpperDir(ctx, dumpFs, srcUpper, overlay.DumpOpts{}); err != nil {
+		t.Fatal(err)
+	}
+
+	ovDir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(ovDir, "upper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ovDir, "upper", "state.txt"), []byte("original"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = removeRestoredTree(ovDir) })
+	rollback, err := restoreOverlayIntoHostDir(ctx, dumpFs, &overlaySpec{Mode: overlayWritableDir, Backend: "fuse-overlayfs", HostDir: ovDir})
+	if err != nil {
+		t.Fatalf("restoreOverlayIntoHostDir: %v", err)
+	}
+	if info, err := os.Stat(filepath.Join(ovDir, "upper", "cache")); err != nil || info.Mode().Perm() != 0o555 {
+		t.Fatalf("restored read-only dir: info=%v err=%v", info, err)
+	}
+	rollback()
+	if b, err := os.ReadFile(filepath.Join(ovDir, "upper", "state.txt")); err != nil || string(b) != "original" {
+		t.Fatalf("upper after rollback=%q err=%v, want the original", b, err)
+	}
+	if backups, _ := filepath.Glob(filepath.Join(ovDir, "upper.cedana-prerestore-*")); len(backups) != 0 {
+		t.Fatalf("rollback left the original stranded at %v", backups)
+	}
+
+	// A 0000 directory, which os.RemoveAll cannot even read without CAP_DAC_OVERRIDE.
+	tree := t.TempDir()
+	locked := filepath.Join(tree, "stage", "locked")
+	if err := os.MkdirAll(filepath.Join(locked, "inner"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeRestoredTree(filepath.Join(tree, "stage")); err != nil {
+		t.Fatalf("removeRestoredTree: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(tree, "stage")); !os.IsNotExist(err) {
+		t.Fatalf("stage dir still there: %v", err)
+	}
+}
