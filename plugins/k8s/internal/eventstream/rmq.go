@@ -790,15 +790,10 @@ func (es *EventStream) publishCheckpoint(
 	}
 	if es.polling {
 		// A lost response leaves the spoke's request open until it times out.
-		for try := range 3 {
-			if _, err = es.do(ctx, http.MethodPost, "/v1/checkpoint/responses", data); err == nil || ctx.Err() != nil {
-				break
-			}
-			select {
-			case <-ctx.Done():
-			case <-time.After(time.Duration(try+1) * 2 * time.Second):
-			}
-		}
+		err = retryReport(ctx, func() error {
+			_, err := es.do(ctx, http.MethodPost, "/v1/checkpoint/responses", data)
+			return err
+		})
 	} else {
 		err = publisher.Publish(data, []string{"checkpoint_response"})
 	}

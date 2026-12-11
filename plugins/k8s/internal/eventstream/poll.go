@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -106,6 +107,39 @@ func (es *EventStream) pollDeletes(ctx context.Context) {
 	}
 }
 
+// A dump's result is retried this long, backing off to reportRetryMax between tries: past a spoke
+// restart or rollout, which leaves nothing listening for a minute or more.
+var reportRetryFor, reportRetryFirst, reportRetryMax = 10 * time.Minute, time.Second, 15 * time.Second
+
+// retryReport calls post until it succeeds, fails in a way a retry can't fix (a 4xx other than
+// 429), or reportRetryFor passes.
+func retryReport(ctx context.Context, post func() error) error {
+	deadline, wait := time.Now().Add(reportRetryFor), reportRetryFirst
+	for {
+		err := post()
+		var he *httpError
+		if err == nil || ctx.Err() != nil || time.Now().After(deadline) ||
+			(errors.As(err, &he) && he.code < 500 && he.code != http.StatusTooManyRequests) {
+			return err
+		}
+		log.Warn().Err(err).Dur("retry_in", wait).Msg("failed to report checkpoint result")
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, reportRetryMax)
+	}
+}
+
+// httpError is a response the spoke sent with an error status.
+type httpError struct {
+	code int
+	msg  string
+}
+
+func (e *httpError) Error() string { return e.msg }
+
 // Longer than the spoke's long-poll wait, so a stalled connection is retried.
 var pollClient = &http.Client{Timeout: time.Minute}
 
@@ -126,7 +160,7 @@ func (es *EventStream) do(ctx context.Context, method, path string, data []byte)
 		return nil, err
 	}
 	if res.StatusCode >= 300 {
-		return nil, fmt.Errorf("%s %s: %s: %s", method, path, res.Status, bytes.TrimSpace(body))
+		return nil, &httpError{res.StatusCode, fmt.Sprintf("%s %s: %s: %s", method, path, res.Status, bytes.TrimSpace(body))}
 	}
 	return body, nil
 }
