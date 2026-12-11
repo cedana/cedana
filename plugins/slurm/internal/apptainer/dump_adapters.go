@@ -111,8 +111,12 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 		spec.Overlay = ovSpec
 		spec.Namespaces = nsSpec
 
-		if err := saveSpecToDump(opts.DumpFs, spec); err != nil {
-			return nil, status.Errorf(codes.Internal, "save %s: %v", containerSpecFile, err)
+		// A writable overlay's spec carries UpperBytes, known only after PostDumpFunc
+		// dumps the upper dir, so that spec is written there, once.
+		if !ovSpec.IsWritable() {
+			if err := saveSpecToDump(opts.DumpFs, spec); err != nil {
+				return nil, status.Errorf(codes.Internal, "save %s: %v", containerSpecFile, err)
+			}
 		}
 
 		targetPID, ok := pidToInt(pid)
@@ -177,7 +181,7 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 					}
 					spec.Overlay.UpperBytes = written
 					if err := saveSpecToDump(dumpFs, spec); err != nil {
-						return fmt.Errorf("update %s with overlay size: %w", containerSpecFile, err)
+						return fmt.Errorf("save %s: %w", containerSpecFile, err)
 					}
 					return nil
 				})

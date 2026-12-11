@@ -90,7 +90,7 @@ func TestPrepareApptainerForDumpStopAndResumeCoordination(t *testing.T) {
 		return nil
 	}
 
-	dumpFs := afero.NewMemMapFs()
+	dumpFs := newStreamLikeFs() // the spec must be written once, with Create
 	cb := &criu_client.NotifyCallbackMulti{}
 	opts := types.Opts{
 		CRIU:         criu_client.MakeCriu(),
@@ -140,6 +140,7 @@ func TestPrepareApptainerForDumpStopAndResumeCoordination(t *testing.T) {
 	gotSigs = nil
 	cb2 := &criu_client.NotifyCallbackMulti{}
 	opts.CRIUCallback = cb2
+	opts.DumpFs = newStreamLikeFs() // each dump has its own filesystem
 	handlerFail := PrepareApptainerForDump(func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (func() <-chan int, error) {
 		_ = cb2.InitializeDump(ctx, req.Criu)
 		_ = cb2.FinalizeDump(ctx, req.Criu, errors.New("criu dump failed"))

@@ -367,7 +367,9 @@ func validateLiveContainer(rec *launchRecord) error {
 	return nil
 }
 
-// saveSpecToDump writes apptainer_container.json to the dump filesystem.
+// saveSpecToDump writes apptainer_container.json to the dump filesystem. It uses Create,
+// which every dump filesystem implements: the streaming one has no OpenFile and cannot
+// write a file twice, so each dump calls this exactly once.
 func saveSpecToDump(dump afero.Fs, spec *containerSpec) error {
 	if dump == nil {
 		return status.Error(codes.Internal, "dump filesystem is nil")
@@ -376,8 +378,16 @@ func saveSpecToDump(dump afero.Fs, spec *containerSpec) error {
 	if err != nil {
 		return fmt.Errorf("marshal %s: %w", containerSpecFile, err)
 	}
-	if err := afero.WriteFile(dump, containerSpecFile, data, 0o600); err != nil {
+	f, err := dump.Create(containerSpecFile)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", containerSpecFile, err)
+	}
+	if _, err := f.Write(data); err != nil {
+		f.Close()
 		return fmt.Errorf("write %s: %w", containerSpecFile, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", containerSpecFile, err)
 	}
 	return nil
 }
