@@ -104,12 +104,14 @@ type testDetachedSession struct {
 	proc             *os.Process
 }
 
-func (s *testDetachedSession) Command() (string, []string, []string, []*os.File, bool) {
-	return s.bin,
-		[]string{"--", "swrk", strconv.Itoa(s.swrkFD)},
-		[]string{fmt.Sprintf("CEDANA_TEST_REPORT_FD=%d", s.reportFD)},
-		[]*os.File{s.w},
-		true
+func (s *testDetachedSession) Command() criu_client.SwrkCommand {
+	return criu_client.SwrkCommand{
+		Bin:        s.bin,
+		Args:       []string{"--", "swrk", strconv.Itoa(s.swrkFD)},
+		Env:        []string{fmt.Sprintf("CEDANA_TEST_REPORT_FD=%d", s.reportFD)},
+		ExtraFiles: []*os.File{s.w},
+		Detached:   true,
+	}
 }
 func (s *testDetachedSession) OnStarted(_ context.Context, proc *os.Process) {
 	s.proc = proc

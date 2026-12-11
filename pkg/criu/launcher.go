@@ -1,7 +1,9 @@
 package criu
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
@@ -9,6 +11,15 @@ import (
 
 	"buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 )
+
+// SwrkCommand describes the process invocation returned by a SwrkSession.
+type SwrkCommand struct {
+	Bin        string
+	Args       []string
+	Env        []string
+	ExtraFiles []*os.File
+	Detached   bool
+}
 
 // SwrkLauncher customizes how Criu spawns and communicates with criu swrk
 // (for example, direct execution versus running swrk inside target namespaces).
@@ -23,10 +34,10 @@ type SwrkLauncher interface {
 
 // SwrkSession represents one active swrk invocation started via a SwrkLauncher.
 type SwrkSession interface {
-	// Command returns the executable path, arguments, extra environment variables,
-	// extra files inherited after the RPC socket, and whether the spawned process
-	// may outlive the request context and parent thread.
-	Command() (bin string, args []string, env []string, extra []*os.File, detached bool)
+	// Command returns the executable, arguments, extra environment, extra files
+	// inherited after the RPC socket, and whether the process may outlive the
+	// request context and parent thread.
+	Command() SwrkCommand
 	// OnStarted runs immediately after cmd.Start succeeds.
 	OnStarted(ctx context.Context, proc *os.Process)
 	// PrepareOpts returns the wire CriuOpts to marshal for the request without
@@ -70,6 +81,50 @@ func (c *Criu) RestoredProcess(resp *criu.CriuRestoreResp) (uint32, *os.Process)
 	return pid, proc
 }
 
+// ExternalsConfig deduplicates opts.External and returns the CRIU configuration: the one
+// opts.ConfigFile names, if any, then an "external" line for each config-safe key of
+// opts.External. Keys that are not config-safe stay in opts.External.
+func ExternalsConfig(opts *criu.CriuOpts) ([]byte, error) {
+	opts.External = dedupe(opts.External)
+	var buf bytes.Buffer
+	if prev := opts.GetConfigFile(); prev != "" {
+		b, err := os.ReadFile(prev)
+		if err != nil {
+			return nil, fmt.Errorf("read CRIU config file %s: %w", prev, err)
+		}
+		buf.Write(b)
+		if len(b) > 0 && b[len(b)-1] != '\n' {
+			buf.WriteByte('\n')
+		}
+	}
+	inline := opts.External[:0]
+	for _, k := range opts.External {
+		if configSafe(k) {
+			fmt.Fprintf(&buf, "external %s\n", k)
+		} else {
+			inline = append(inline, k)
+		}
+	}
+	opts.External = inline
+	return buf.Bytes(), nil
+}
+
+func (c *Criu) prepareWireOpts(opts *criu.CriuOpts) (*criu.CriuOpts, func(), error) {
+	if opts == nil {
+		return nil, nil, nil
+	}
+	if c.session != nil {
+		wireOpts, err := c.session.PrepareOpts(opts)
+		return wireOpts, nil, err
+	}
+	cfgPath, err := externalsToConfig(opts)
+	var cleanup func()
+	if cfgPath != "" {
+		cleanup = func() { os.Remove(cfgPath) }
+	}
+	return opts, cleanup, err
+}
+
 func (c *Criu) closeSession() {
 	if c.session != nil {
 		c.session.Close()
@@ -85,11 +140,10 @@ func (c *Criu) buildSwrkCmd(
 ) (*exec.Cmd, error) {
 	c.closeSession()
 	swrkFD := 3 + len(extraFiles)
-	bin := c.swrkPath
-	args := []string{"swrk", strconv.Itoa(swrkFD)}
-	var extraEnv []string
-	var sessFiles []*os.File
-	var detached bool
+	spec := SwrkCommand{
+		Bin:  c.swrkPath,
+		Args: []string{"swrk", strconv.Itoa(swrkFD)},
+	}
 	if c.launcher != nil {
 		sess, err := c.launcher.Open(reqType, swrkFD)
 		if err != nil {
@@ -97,19 +151,19 @@ func (c *Criu) buildSwrkCmd(
 		}
 		if sess != nil {
 			c.session = sess
-			bin, args, extraEnv, sessFiles, detached = sess.Command()
+			spec = sess.Command()
 		}
 	}
 	var cmd *exec.Cmd
-	if detached {
-		cmd = exec.Command(bin, args...)
+	if spec.Detached {
+		cmd = exec.Command(spec.Bin, spec.Args...)
 	} else {
-		cmd = exec.CommandContext(ctx, bin, args...)
+		cmd = exec.CommandContext(ctx, spec.Bin, spec.Args...)
 	}
-	cmd.Env = append(criuEnv(), extraEnv...)
-	cmd.ExtraFiles = append(append(extraFiles, srv), sessFiles...)
+	cmd.Env = append(criuEnv(), spec.Env...)
+	cmd.ExtraFiles = append(append(extraFiles, srv), spec.ExtraFiles...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{}
-	if !detached {
+	if !spec.Detached {
 		cmd.SysProcAttr.Pdeathsig = syscall.SIGKILL // kill even if server dies suddenly
 	}
 	return cmd, nil

@@ -156,7 +156,7 @@ type nsenterSession struct {
 	wrapDone  chan struct{}
 }
 
-func (s *nsenterSession) Command() (string, []string, []string, []*os.File, bool) {
+func (s *nsenterSession) Command() criu_client.SwrkCommand {
 	bin, args := s.launcher.swrkCommand(s.swrkFD)
 	env := []string{
 		fmt.Sprintf("CEDANA_NSENTER_CKPT_FD=%d", s.ckptFD),
@@ -169,8 +169,13 @@ func (s *nsenterSession) Command() (string, []string, []string, []*os.File, bool
 	}
 	// The wrapper of a restore becomes the parent of the restored payload and must outlive
 	// the request context and parent thread once the host PID is reported.
-	detached := s.reqType == criu_proto.CriuReqType_RESTORE
-	return bin, args, env, extra, detached
+	return criu_client.SwrkCommand{
+		Bin:        bin,
+		Args:       args,
+		Env:        env,
+		ExtraFiles: extra,
+		Detached:   s.reqType == criu_proto.CriuReqType_RESTORE,
+	}
 }
 
 func (s *nsenterSession) closeChildCopies() {

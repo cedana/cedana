@@ -1,7 +1,6 @@
 package criu
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -150,7 +149,12 @@ func (c *Criu) Cleanup() error {
 		}
 		c.swrkSk = nil
 		if c.restored != nil {
-			c.swrkCmd, c.swrkStderr = nil, nil
+			if c.swrkStderr != nil {
+				c.swrkStderr.Close()
+				<-c.swrkSaid
+				c.swrkStderr = nil
+			}
+			c.swrkCmd = nil
 			runtime.UnlockOSThread()
 			return errors.Join(errs...)
 		}
@@ -235,34 +239,6 @@ func externalsToConfig(opts *criu.CriuOpts) (string, error) {
 	}
 	opts.ConfigFile = proto.String(f.Name())
 	return f.Name(), nil
-}
-
-// ExternalsConfig deduplicates opts.External and returns the CRIU configuration: the one
-// opts.ConfigFile names, if any, then an "external" line for each config-safe key of
-// opts.External. Keys that are not config-safe stay in opts.External.
-func ExternalsConfig(opts *criu.CriuOpts) ([]byte, error) {
-	opts.External = dedupe(opts.External)
-	var buf bytes.Buffer
-	if prev := opts.GetConfigFile(); prev != "" {
-		b, err := os.ReadFile(prev)
-		if err != nil {
-			return nil, fmt.Errorf("read CRIU config file %s: %w", prev, err)
-		}
-		buf.Write(b)
-		if len(b) > 0 && b[len(b)-1] != '\n' {
-			buf.WriteByte('\n')
-		}
-	}
-	inline := opts.External[:0]
-	for _, k := range opts.External {
-		if configSafe(k) {
-			fmt.Fprintf(&buf, "external %s\n", k)
-		} else {
-			inline = append(inline, k)
-		}
-	}
-	opts.External = inline
-	return buf.Bytes(), nil
 }
 
 func configSafe(key string) bool {
@@ -419,24 +395,14 @@ func (c *Criu) doSwrkWithResp(
 		}
 	}
 
-	if opts != nil {
-		if c.session != nil {
-			wireOpts, err := c.session.PrepareOpts(opts)
-			if err != nil {
-				return nil, err
-			}
-			req.Opts = wireOpts
-		} else {
-			opts.External = dedupe(opts.External)
-			cfgPath, err := externalsToConfig(opts)
-			if cfgPath != "" {
-				defer os.Remove(cfgPath)
-			}
-			if err != nil {
-				return nil, err
-			}
-		}
+	wireOpts, cleanupCfg, err := c.prepareWireOpts(opts)
+	if cleanupCfg != nil {
+		defer cleanupCfg()
 	}
+	if err != nil {
+		return nil, err
+	}
+	req.Opts = wireOpts
 
 	for {
 		// Notify replies (query-ext-files) carry only the post-seize delta,
