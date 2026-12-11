@@ -3,11 +3,13 @@ package apptainer
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/cedana/cedana/pkg/overlay"
 	"github.com/cedana/cedana/plugins/slurm/internal/namespaces"
@@ -415,6 +417,11 @@ func classifyOverlayArg(val string, argIdx int, roPaths *[]string, writableDir *
 			"apptainer --overlay path %q is not accessible: %v", val, err)
 	}
 	if !info.IsDir() {
+		// Apptainer mounts a squashfs image read-only with or without :ro.
+		if info.Mode().IsRegular() && isSquashfsImage(val) {
+			*roPaths = append(*roPaths, val)
+			return nil
+		}
 		return status.Error(codes.FailedPrecondition, unsupportedWritableMsg)
 	}
 	if *writableDir != "" {
@@ -424,6 +431,25 @@ func classifyOverlayArg(val string, argIdx int, roPaths *[]string, writableDir *
 	*writableDir = val
 	*writableIdx = argIdx
 	return nil
+}
+
+// squashfsMagic is the magic number at the start of a squashfs image, little-endian.
+const squashfsMagic = "hsqs"
+
+// isSquashfsImage reports whether the file at p starts with the squashfs magic number. The
+// caller checks that p is a regular file, and O_NONBLOCK keeps the open from blocking if p
+// was replaced with a FIFO since.
+func isSquashfsImage(p string) bool {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var b [len(squashfsMagic)]byte
+	if _, err := io.ReadFull(f, b[:]); err != nil {
+		return false
+	}
+	return string(b[:]) == squashfsMagic
 }
 
 func detectOverlayBackend(fstype string) string {

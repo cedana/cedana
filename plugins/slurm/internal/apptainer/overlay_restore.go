@@ -122,7 +122,9 @@ func restoreOptsFor(spec *overlaySpec) overlay.RestoreOpts {
 
 // rewriteHolderOverlayArgs rewrites the saved Apptainer ContainerArgs for the restore
 // holder container so Apptainer mounts the pre-populated stageDir as the writable overlay:
-//   - overlayWritableTmpfs: removes --writable-tmpfs[=<bool>] and appends --overlay <stageDir>
+//   - overlayWritableTmpfs: removes --writable-tmpfs[=<bool>] and appends --overlay <stageDir>.
+//     An --overlay flag makes Apptainer ignore APPTAINER_OVERLAY, so when the read-only
+//     overlays came from the environment, they go on the command line first, in order.
 //   - every other mode, or no stageDir: returns ContainerArgs unchanged. A writable
 //     --overlay <dir> is restored in place (restoreOverlayIntoHostDir), so the holder
 //     mounts the directory that the user gave.
@@ -130,30 +132,49 @@ func rewriteHolderOverlayArgs(origArgs []string, ov *overlaySpec, stageDir strin
 	if ov == nil || ov.Mode != overlayWritableTmpfs || stageDir == "" {
 		return append([]string(nil), origArgs...)
 	}
-	out := make([]string, 0, len(origArgs)+2)
+	out := make([]string, 0, len(origArgs)+2*len(ov.ReadOnlyPaths)+2)
 	for _, a := range origArgs {
 		if a == "--writable-tmpfs" || strings.HasPrefix(a, "--writable-tmpfs=") {
 			continue
 		}
 		out = append(out, a)
 	}
+	if !hasOverlayArg(origArgs) {
+		for _, p := range ov.ReadOnlyPaths {
+			out = append(out, "--overlay", p+":ro")
+		}
+	}
 	return append(out, "--overlay", stageDir)
 }
 
-// writableTmpfsEnvKeys are the environment forms of --writable-tmpfs.
-var writableTmpfsEnvKeys = []string{"APPTAINER_WRITABLE_TMPFS", "SINGULARITY_WRITABLE_TMPFS"}
+// hasOverlayArg reports whether args give --overlay in any form that inspectOverlay reads.
+func hasOverlayArg(args []string) bool {
+	for _, a := range args {
+		if a == "--overlay" || a == "-o" || strings.HasPrefix(a, "--overlay=") || (strings.HasPrefix(a, "-o") && len(a) > 2) {
+			return true
+		}
+	}
+	return false
+}
 
-// rewriteHolderOverlayEnv removes the environment forms of --writable-tmpfs from the env of
-// a holder that mounts its stage directory with --overlay, as rewriteHolderOverlayArgs does
-// for the flag. With both, Apptainer would put the session tmpfs on top, and the stage
-// directory would not be the writable layer of the restored container.
+// holderOverlayEnvKeys are the environment forms of --writable-tmpfs and --overlay.
+var holderOverlayEnvKeys = []string{
+	"APPTAINER_WRITABLE_TMPFS", "SINGULARITY_WRITABLE_TMPFS",
+	"APPTAINER_OVERLAY", "APPTAINER_OVERLAYIMAGE", "SINGULARITY_OVERLAY", "SINGULARITY_OVERLAYIMAGE",
+}
+
+// rewriteHolderOverlayEnv removes the environment forms of --writable-tmpfs and --overlay
+// from the env of a holder that mounts its stage directory, as rewriteHolderOverlayArgs
+// does for the flags. With --writable-tmpfs, Apptainer would put the session tmpfs on top,
+// and the stage directory would not be the writable layer. The read-only overlays are on
+// the command line, which Apptainer reads in place of APPTAINER_OVERLAY.
 func rewriteHolderOverlayEnv(env []string, ov *overlaySpec, stageDir string) []string {
 	if ov == nil || ov.Mode != overlayWritableTmpfs || stageDir == "" {
 		return env
 	}
 	out := make([]string, 0, len(env))
 	for _, kv := range env {
-		if k, _, _ := strings.Cut(kv, "="); slices.Contains(writableTmpfsEnvKeys, k) {
+		if k, _, _ := strings.Cut(kv, "="); slices.Contains(holderOverlayEnvKeys, k) {
 			continue
 		}
 		out = append(out, kv)

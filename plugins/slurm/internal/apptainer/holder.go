@@ -221,7 +221,10 @@ func launchHolderWithGPU(ctx context.Context, spec *containerSpec, stageDir stri
 			cmd.Dir = spec.WorkDir
 		}
 	}
-	cmd.Env = rewriteHolderOverlayEnv(sanitizeHolderEnv(spec.Env, spec.GPUEnabled, gpuCfg, hasContain), spec.Overlay, stageDir)
+	// The launch record keeps the env before the overlay rewrite, as it keeps the args: a
+	// later dump reads the overlays of the checkpoint from them.
+	recordEnv := sanitizeHolderEnv(spec.Env, spec.GPUEnabled, gpuCfg, hasContain)
+	cmd.Env = rewriteHolderOverlayEnv(recordEnv, spec.Overlay, stageDir)
 	// Run holder in its own session. The restored payload is a child of cedana-nsenter,
 	// which is a child of the engine in the session of the batch task.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -283,7 +286,7 @@ waitReady:
 
 	var recordPath string
 	if jobID > 0 && cmd.Process.Pid > 1 {
-		rec := holderLaunchRecord(spec, stageDir, jobID, cmd.Process.Pid, bin, cmd.Env)
+		rec := holderLaunchRecord(spec, stageDir, jobID, cmd.Process.Pid, bin, recordEnv)
 		p := filepath.Join(recordDir, fmt.Sprintf("cedana-apptainer-%d-%d.json", jobID, cmd.Process.Pid))
 		if err := writeHolderRecord(p, rec); err != nil {
 			// The restore can go on, but a later checkpoint of this job finds no container.
@@ -304,9 +307,10 @@ waitReady:
 }
 
 // holderLaunchRecord builds the launch record of a restore holder, which a later dump of the
-// restored job reads. It records the checkpoint's ContainerArgs, not the holder's rewritten
-// ones: for --writable-tmpfs, the holder's --overlay <stageDir> names a directory that is
-// removed when the holder stops, so OverlayStageDir marks it as temporary instead.
+// restored job reads. It records the checkpoint's ContainerArgs and env (before
+// rewriteHolderOverlayEnv), not the holder's rewritten ones: for --writable-tmpfs, the
+// holder's --overlay <stageDir> names a directory that is removed when the holder stops, so
+// OverlayStageDir marks it as temporary instead.
 func holderLaunchRecord(spec *containerSpec, stageDir string, jobID uint32, starterPID int, bin string, env []string) launchRecord {
 	rec := launchRecord{
 		Version:         1,

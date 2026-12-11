@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -442,5 +443,94 @@ func TestReadProcMountinfoUnescapes(t *testing.T) {
 	}
 	if !onTmpfs(500, "/scratch/my dir/file") {
 		t.Fatal("onTmpfs: path below an escaped mount point is not on tmpfs")
+	}
+}
+
+// A squashfs image is a read-only overlay with or without :ro; another image file without
+// :ro is refused. A FIFO is refused without being opened.
+func TestInspectOverlaySquashfsWithoutRO(t *testing.T) {
+	origProc := procRoot
+	defer func() { procRoot = origProc }()
+	procRoot = t.TempDir()
+	fakeFuseOverlayJob(t)
+	dir := t.TempDir()
+	sqfs := filepath.Join(dir, "data.sqfs")
+	if err := os.WriteFile(sqfs, []byte("hsqs\x00\x00rest-of-superblock"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ext3 := filepath.Join(dir, "data.img")
+	if err := os.WriteFile(ext3, make([]byte, 2048), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(dir, "fifo")
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, rec := range map[string]*launchRecord{
+		"env":  {Env: []string{"APPTAINER_OVERLAY=" + sqfs}},
+		"flag": {ContainerArgs: []string{"--overlay", sqfs}},
+	} {
+		spec, err := inspectOverlay(301, 300, rec)
+		if err != nil || spec == nil || spec.Mode != overlayReadOnly || !slices.Equal(spec.ReadOnlyPaths, []string{sqfs}) {
+			t.Fatalf("%s: spec=%+v err=%v", name, spec, err)
+		}
+	}
+	for name, p := range map[string]string{"ext3": ext3, "fifo": fifo} {
+		if _, err := inspectOverlay(301, 300, &launchRecord{Env: []string{"APPTAINER_OVERLAY=" + p}}); status.Code(err) != codes.FailedPrecondition {
+			t.Fatalf("%s: got %v, want FailedPrecondition", name, err)
+		}
+	}
+}
+
+// A --writable-tmpfs checkpoint whose read-only overlays came from APPTAINER_OVERLAY: the
+// holder gets them as --overlay flags before its stage directory, because a flag makes
+// Apptainer ignore the variable. Its launch record keeps the variable, so the next dump
+// finds the same overlays.
+func TestHolderKeepsEnvReadOnlyOverlays(t *testing.T) {
+	ov := &overlaySpec{Mode: overlayWritableTmpfs, ReadOnlyPaths: []string{"/d/a.sqfs", "/d/b.img"}}
+	args := rewriteHolderOverlayArgs([]string{"--writable-tmpfs", "--bind", "/x"}, ov, "/stage")
+	want := []string{"--bind", "/x", "--overlay", "/d/a.sqfs:ro", "--overlay", "/d/b.img:ro", "--overlay", "/stage"}
+	if !slices.Equal(args, want) {
+		t.Fatalf("args = %q, want %q", args, want)
+	}
+	// Read-only overlays given as flags stay where they are and are not added twice.
+	for _, flag := range [][]string{{"--overlay", "/d/a.sqfs:ro"}, {"--overlay=/d/a.sqfs:ro"}, {"-o", "/d/a.sqfs:ro"}, {"-o/d/a.sqfs:ro"}} {
+		orig := append(append([]string{}, flag...), "--writable-tmpfs")
+		if got := rewriteHolderOverlayArgs(orig, ov, "/stage"); !slices.Equal(got, append(append([]string{}, flag...), "--overlay", "/stage")) {
+			t.Fatalf("flag form %q: args = %q", flag, got)
+		}
+	}
+
+	env := []string{"A=1", "APPTAINER_OVERLAY=/d/a.sqfs:ro", "SINGULARITY_OVERLAYIMAGE=/d/b.img:ro", "APPTAINER_WRITABLE_TMPFS=1"}
+	if got := rewriteHolderOverlayEnv(env, ov, "/stage"); !slices.Equal(got, []string{"A=1"}) {
+		t.Fatalf("holder env = %q", got)
+	}
+	if got := rewriteHolderOverlayEnv(env, &overlaySpec{Mode: overlayReadOnly, ReadOnlyPaths: ov.ReadOnlyPaths}, ""); !slices.Equal(got, env) {
+		t.Fatalf("read-only mode env = %q, want it unchanged", got)
+	}
+	rec := holderLaunchRecord(&containerSpec{ContainerArgs: []string{"--writable-tmpfs"}, Env: env, Overlay: ov}, "/stage", 7, 300, "apptainer", env)
+	if !slices.Equal(rec.Env, env) || !slices.Equal(rec.ContainerArgs, []string{"--writable-tmpfs"}) {
+		t.Fatalf("record env=%q args=%q", rec.Env, rec.ContainerArgs)
+	}
+}
+
+// The next dump of that holder reads the read-only overlays and the temporary overlay back.
+func TestRedumpOfHolderWithEnvReadOnlyOverlay(t *testing.T) {
+	origProc := procRoot
+	defer func() { procRoot = origProc }()
+	procRoot = t.TempDir()
+	stage := fakeFuseOverlayJob(t)
+	sqfs := filepath.Join(t.TempDir(), "a.sqfs")
+	if err := os.WriteFile(sqfs, []byte("hsqs...."), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec := &launchRecord{Env: []string{"APPTAINER_OVERLAY=" + sqfs + ":ro", "APPTAINER_WRITABLE_TMPFS=1"}, OverlayStageDir: stage}
+	spec, err := inspectOverlay(301, 300, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Mode != overlayWritableTmpfs || !slices.Equal(spec.ReadOnlyPaths, []string{sqfs}) || spec.HostUpperPath != filepath.Join(stage, "upper") {
+		t.Fatalf("spec = %+v", spec)
 	}
 }
