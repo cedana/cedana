@@ -339,6 +339,52 @@ _refuses_cedana_jobs() {
 @test "Scratch: an invalid scratch argument refuses --cedana jobs, and only those" {
     _refuses_cedana_jobs "scratch_dir=${SCRATCH}/slurm" "invalid argument 'scratch_dir=${SCRATCH}/slurm'" # no %j
     _refuses_cedana_jobs "scratch_dir_max_size=10G" "invalid argument 'scratch_dir_max_size=10G'" # bytes only
+    _refuses_cedana_jobs "scratch_dir_max_size=010" "invalid argument 'scratch_dir_max_size=010'" # octal to the engine
+    _refuses_cedana_jobs "scratch_dir=${SCRATCH}/slurm-%j scratch_dir=${SCRATCH}/slurm-%j" \
+        "invalid argument 'scratch_dir=${SCRATCH}/slurm-%j'" # the same pattern twice
+    _refuses_cedana_jobs "scratch_dir=${SCRATCH}/slurm-%j scratch_dir=${SCRATCH}/gpu/slurm-%j" \
+        "invalid argument 'scratch_dir=${SCRATCH}/gpu/slurm-%j'" # one parent under the other's
+}
+
+# A parent reached through a symlink: the view would be mounted on the real path, where the restore
+# doesn't look for it, so a job that needs the view is refused at launch, naming the real path
+# bats test_tags=submit
+@test "Scratch: a scratch_dir= parent reached through a symlink refuses jobs that need its view" {
+    local c output msg="/scratch-link is ${SCRATCH} through a symlink: scratch_dir= must name the real path"
+    for c in $(_slurm_compute_containers); do
+        docker exec "$c" ln -sfn "$SCRATCH" /scratch-link
+    done
+    _set_scratch_args "scratch_dir=/scratch-link/slurm-%j" && _apply_plugstack
+    output=$(slurm_submit_exec -i bash -c 'cd "$1" && shift && exec sbatch "$@"' _ "$SLURM_SCRIPT_WORKDIR" \
+        --parsable --cedana --cedana-checkpoint=scratch-link <"$BATS_FILE_TMPDIR/scratch.sbatch" 2>&1)
+    job="${output##*$'\n'}"
+    [[ "$job" =~ ^[0-9]+$ ]] || {
+        error_log "sbatch --cedana-checkpoint=scratch-link: $output"
+        return 1
+    }
+    local logged=0
+    for _ in $(seq 60); do
+        for c in $(_slurm_compute_containers); do
+            docker exec "$c" grep -qF -- "job $job: $msg" /var/log/slurm/slurmd.log 2>/dev/null && logged=1
+        done
+        [ "$logged" = 1 ] && break
+        sleep 2
+    done
+    [ "$logged" = 1 ] || {
+        error_log "job $job: no launch refusal naming the real path in slurmd.log"
+        return 1
+    }
+    # The job fails, once, and the node stays up: nothing for an administrator to clear
+    for _ in $(seq 30); do
+        slurm_exec squeue -h -j "$job" 2>/dev/null | grep -q . || break
+        sleep 2
+    done
+    [ "$(slurm_exec sacct -n -X -j "$job" -o State,Restarts -P 2>/dev/null | head -1)" = "FAILED|0" ]
+    [ -z "$(slurm_exec sinfo -h -N -o %T 2>/dev/null | grep -iE 'drain|down')" ]
+    _set_scratch_args "$SCRATCH_ARGS" && _apply_plugstack
+    for c in $(_slurm_compute_containers); do
+        docker exec "$c" rm -f /scratch-link
+    done
 }
 
 # bats test_tags=submit
