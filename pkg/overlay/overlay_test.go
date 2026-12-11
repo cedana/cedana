@@ -223,3 +223,81 @@ func TestRestoreWhiteoutAndOpaqueXattr(t *testing.T) {
 		t.Fatalf("expected either mknod whiteout or .wh.deleted.txt, got errDev=%v errWh=%v", errDev, errWh)
 	}
 }
+
+// A read-only directory with entries restores without CAP_DAC_OVERRIDE: the walk visits a
+// directory before its children, so its final mode, and its mtime, which a new child
+// changes, are set after every entry is written.
+func TestRestoreReadOnlyDirectoryWithChildren(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root has CAP_DAC_OVERRIDE; the failure needs an unprivileged restore")
+	}
+	ctx := context.Background()
+	src := t.TempDir()
+	ro := filepath.Join(src, "gomod", "cache")
+	if err := os.MkdirAll(filepath.Join(ro, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ro, "pkg", "go.mod"), []byte("module x\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(src, "locked")
+	if err := os.MkdirAll(filepath.Join(locked, "inner"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mtime := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, d := range []string{filepath.Join(ro, "pkg"), ro, locked} {
+		if err := os.Chtimes(d, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for d, m := range map[string]os.FileMode{filepath.Join(ro, "pkg"): 0o555, ro: 0o555, locked: 0o500} {
+		if err := os.Chmod(d, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		_ = filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
+			if err == nil && info.IsDir() {
+				_ = os.Chmod(p, 0o755)
+			}
+			return nil
+		})
+	})
+
+	dumpFs := afero.NewMemMapFs()
+	if _, err := DumpUpperDir(ctx, dumpFs, src, DumpOpts{}); err != nil {
+		t.Fatalf("DumpUpperDir: %v", err)
+	}
+	dst := t.TempDir()
+	t.Cleanup(func() {
+		_ = filepath.Walk(dst, func(p string, info os.FileInfo, err error) error {
+			if err == nil && info.IsDir() {
+				_ = os.Chmod(p, 0o755)
+			}
+			return nil
+		})
+	})
+	restored, err := RestoreToUpperDir(ctx, dumpFs, dst)
+	if err != nil || !restored {
+		t.Fatalf("RestoreToUpperDir: restored=%v err=%v", restored, err)
+	}
+
+	if b, err := os.ReadFile(filepath.Join(dst, "gomod", "cache", "pkg", "go.mod")); err != nil || string(b) != "module x\n" {
+		t.Fatalf("child of a read-only dir: %q err=%v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "locked", "inner")); err != nil {
+		t.Fatalf("child of a 0500 dir: %v", err)
+	}
+	for rel, want := range map[string]os.FileMode{"gomod/cache/pkg": 0o555, "gomod/cache": 0o555, "locked": 0o500} {
+		info, err := os.Stat(filepath.Join(dst, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("%s mode=%#o want %#o", rel, got, want)
+		}
+		if rel != "locked" && !info.ModTime().Equal(mtime) {
+			t.Errorf("%s mtime=%v want %v", rel, info.ModTime(), mtime)
+		}
+	}
+}

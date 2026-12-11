@@ -133,6 +133,16 @@ func restoreFromManifest(ctx context.Context, dump afero.Fs, upperDir string, ma
 	}
 	log.Debug().Int("batches", batchCount).Msg("found rw layer batches from manifest")
 
+	// A directory is walked before its children, so its final mode and mtime are set
+	// after every entry is written: a 0555 directory would refuse its children to a
+	// restore without CAP_DAC_OVERRIDE, and creating a child changes the parent's mtime.
+	type dirFixup struct {
+		path  string
+		mode  uint32
+		mtime uint64
+	}
+	var dirFixups []dirFixup
+
 	for batchIdx := 0; batchIdx < batchCount; batchIdx++ {
 		filePath := fmt.Sprintf(DumpRWLayerBatchFormatter, batchIdx)
 
@@ -210,9 +220,11 @@ func restoreFromManifest(ctx context.Context, dump afero.Fs, upperDir string, ma
 				if err := os.MkdirAll(fullPath, 0o755); err != nil {
 					return fmt.Errorf("failed to create directory %s: %v", fullPath, err)
 				}
-				if err := unix.Chmod(fullPath, mode&0o7777); err != nil {
+				// Owner rwx until the fixup pass sets the final mode.
+				if err := unix.Chmod(fullPath, (mode&0o7777)|0o700); err != nil {
 					log.Warn().Err(err).Str("path", fullPath).Msg("failed to set directory permissions")
 				}
+				dirFixups = append(dirFixups, dirFixup{path: fullPath, mode: mode & 0o7777, mtime: rwLayerFile.GetMtime()})
 			case syscall.S_IFREG: // regular file
 				if rwLayerFile.GetType() == hardlinkEntryType {
 					if err := restoreHardlink(reader, upperDir, fullPath, rwLayerFile.GetSymlinkTarget()); err != nil {
@@ -252,8 +264,9 @@ func restoreFromManifest(ctx context.Context, dump afero.Fs, upperDir string, ma
 			}
 
 			// Must be a file-type comparison, not a bitmask test: S_IFLNK
-			// (0120000) shares bits with S_IFREG/S_IFCHR/S_IFBLK/S_IFSOCK
-			if fileType != syscall.S_IFLNK {
+			// (0120000) shares bits with S_IFREG/S_IFCHR/S_IFBLK/S_IFSOCK.
+			// A directory's mode is set in the fixup pass.
+			if fileType != syscall.S_IFLNK && fileType != syscall.S_IFDIR {
 				if err := unix.Chmod(fullPath, mode&0o7777); err != nil {
 					log.Warn().Err(err).Str("path", fullPath).Msg("failed to set permissions")
 				}
@@ -273,11 +286,25 @@ func restoreFromManifest(ctx context.Context, dump afero.Fs, upperDir string, ma
 				}
 			}
 
-			if rwLayerFile.GetMtime() > 0 && fileType != syscall.S_IFLNK {
+			if rwLayerFile.GetMtime() > 0 && fileType != syscall.S_IFLNK && fileType != syscall.S_IFDIR {
 				mtime := time.Unix(0, int64(rwLayerFile.GetMtime()))
 				if err := os.Chtimes(fullPath, mtime, mtime); err != nil {
 					log.Warn().Err(err).Str("path", fullPath).Msg("failed to set mtime")
 				}
+			}
+		}
+	}
+
+	// Deepest first: a parent that becomes 0500 or 0000 must not block the fixup of a child.
+	for i := len(dirFixups) - 1; i >= 0; i-- {
+		d := dirFixups[i]
+		if err := unix.Chmod(d.path, d.mode); err != nil {
+			log.Warn().Err(err).Str("path", d.path).Msg("failed to set directory permissions")
+		}
+		if d.mtime > 0 {
+			mtime := time.Unix(0, int64(d.mtime))
+			if err := os.Chtimes(d.path, mtime, mtime); err != nil {
+				log.Warn().Err(err).Str("path", d.path).Msg("failed to set mtime")
 			}
 		}
 	}
