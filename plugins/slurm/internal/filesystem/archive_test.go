@@ -6,6 +6,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"errors"
+	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -437,6 +438,69 @@ func TestArchiveDirSkipsGPUController(t *testing.T) {
 	}
 }
 
+// A name skipped at open (replaced by someone else after the walk saw it) is not linked to: the
+// file's next name is archived with its contents
+func TestArchiveDirHardlinkToSkippedName(t *testing.T) {
+	src := t.TempDir()
+	a, b, c := filepath.Join(src, "a"), filepath.Join(src, "b"), filepath.Join(src, "c")
+	if err := os.WriteFile(a, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Three names, so the file still has more than one when the walk reaches b
+	if err := os.Link(a, b); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(a, c); err != nil {
+		t.Fatal(err)
+	}
+	// Runs between the walk's stat of a and its open
+	replaceA := func(rel string, _ fs.FileInfo) bool {
+		if rel == "a" {
+			other := filepath.Join(t.TempDir(), "other")
+			if err := os.WriteFile(other, []byte("other"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(other, a); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return false
+	}
+
+	var buf bytes.Buffer
+	if _, err := archiveDir(src, &buf, noLimit, replaceA); err != nil {
+		t.Fatal(err)
+	}
+	entries := map[string]*tar.Header{}
+	tr := tar.NewReader(bytes.NewReader(buf.Bytes()))
+	for {
+		header, err := tr.Next()
+		if err != nil {
+			break
+		}
+		entries[header.Name] = header
+	}
+	if entries["a"] != nil {
+		t.Error("a, replaced before it was opened, was archived")
+	}
+	if h := entries["b"]; h == nil || h.Typeflag != tar.TypeReg || h.Size != 4 {
+		t.Errorf("b: %+v, want a regular file with the contents", h)
+	}
+	if h := entries["c"]; h == nil || h.Typeflag != tar.TypeLink || h.Linkname != "b" {
+		t.Errorf("c: %+v, want a link to b", h)
+	}
+
+	dst := t.TempDir()
+	if err := extractDir(bytes.NewReader(buf.Bytes()), dst); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"b", "c"} {
+		if data, err := os.ReadFile(filepath.Join(dst, name)); err != nil || string(data) != "data" {
+			t.Errorf("restored %s: %q, %v", name, data, err)
+		}
+	}
+}
+
 func TestNotArchivedEngineTmp(t *testing.T) {
 	src := t.TempDir()
 	must := func(err error) {
@@ -521,5 +585,47 @@ func TestNotArchivedEngineTmp(t *testing.T) {
 	for name, engineTmp := range map[string]os.FileInfo{"the mount": stat(src), "elsewhere": stat(t.TempDir()), "missing": nil} {
 		names, _ := archived(notArchived(engineTmp))
 		expect(name, names, append(jobs, deeper...), top)
+	}
+}
+
+func TestOpenSame(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "f")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := info.Sys().(*syscall.Stat_t)
+
+	f, err := openSame(path, st)
+	if err != nil || f == nil {
+		t.Fatalf("openSame of the same file: %v, %v", f, err)
+	}
+	f.Close()
+	if err := os.Link(path, path+".kept"); err != nil { // the inode stays in use
+		t.Fatal(err)
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc/passwd", path); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := openSame(path, st); err != nil || f != nil {
+		t.Errorf("openSame followed a symlink put in place: %v, %v", f, err)
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("other"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := openSame(path, st); err != nil || f != nil {
+		t.Errorf("openSame opened another file by the same name: %v, %v", f, err)
 	}
 }

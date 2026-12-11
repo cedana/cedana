@@ -4,10 +4,10 @@ buf.build/gen/go/cedana/cedana-gpu/protocolbuffers/go v1.36.12-00000000000000-45
 buf.build/gen/go/cedana/cedana-gpu/protocolbuffers/go v1.36.12-00000000000000-450cb698e172.2/go.mod h1:QYzc9NgAsGt0mAfdkjfVrH7nX3GL242JTfzqYC1wiq4=
 buf.build/gen/go/cedana/cedana-image-streamer/protocolbuffers/go v1.36.11-20260909161930-d6957fd0778a.1 h1:CezzVGtRhWTwz0N6CighuSh7VTeT/IJtNNa+KwOgWp0=
 buf.build/gen/go/cedana/cedana-image-streamer/protocolbuffers/go v1.36.11-20260909161930-d6957fd0778a.1/go.mod h1:kV15BFc7NMSZ8iS0sr37eQoVFeeX616LLi5HCr9zDMI=
-buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-be81c36e028b.1 h1:0UTgNvFGjmP52ot+YJFOb36UT9jCMUUmHhVrT9resU4=
-buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-be81c36e028b.1/go.mod h1:tqfMlY6/RQqBKBq2REj1XMM5J9UikMACjXZoZpQ/zW8=
-buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-be81c36e028b.2 h1:CF0Z9la+yAs+qZ/RTBzHRtm6aXOBbEAWYTL+Ax//PzM=
-buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-be81c36e028b.2/go.mod h1:mOcTjXGDZefG675YNSVMwwZZhZ8y420Ebj3IEsQjn1k=
+buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-81ed69d7db3f.1 h1:5iw8oXVh47B/eDfTf+wQN27qZQPGfqUZTgRqrguGi9E=
+buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-81ed69d7db3f.1/go.mod h1:7i4zjsUA84h1cS6hvOEZ5wyLe56/h4VnkA4/GazScI0=
+buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-81ed69d7db3f.2 h1:Sh3its00Doyai6WFS4SLqZ3Yr7RlEN3Anmyiqv0dCFA=
+buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-81ed69d7db3f.2/go.mod h1:yDapxo+F/k9CyPn05opD8jfziutZqA8DUk3eJJf71UU=
 buf.build/gen/go/cedana/criu/protocolbuffers/go v1.36.12-00000000000000-2996a10619b8.2 h1:wOtLKfOnmT1R8F14DzRqMrEADpsvQ711NctSkHrkDzk=
 buf.build/gen/go/cedana/criu/protocolbuffers/go v1.36.12-00000000000000-2996a10619b8.2/go.mod h1:o98Koki525dQuXUFPp8RwuyZ18vJ1gdJ7nAKaUtcXPM=
 cloud.google.com/go v0.26.0/go.mod h1:aQUYkXzVsufM+DwF1aE+0xfcU+56JwCaLick0ClmMTw=
