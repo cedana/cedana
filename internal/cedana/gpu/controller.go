@@ -148,20 +148,20 @@ func (p *pool) Get(id string) *controller {
 	return c.(*controller)
 }
 
-// Finds the GPU controller for the attached PID, or for an ancestor PID when a
-// wrapper launcher (such as a batch script invoking a container runtime) attached
-// the controller to an outer shell while dump targets the inner payload PID.
-func (p *pool) Find(attachedPID uint32) *controller {
-	if c := p.findExact(attachedPID); c != nil {
+// FindAncestor finds the GPU controller for pid or for its nearest ancestor. It is for a
+// wrapper launcher (such as a batch script invoking a container runtime) that attached the
+// controller to an outer shell while dump targets the inner payload PID; Find is exact.
+func (p *pool) FindAncestor(pid uint32) *controller {
+	if c := p.Find(pid); c != nil {
 		return c
 	}
-	cur := attachedPID
+	cur := pid
 	for range 64 {
 		ppid, ok := readParentPID(cur)
 		if !ok || ppid <= 1 || ppid == cur {
 			break
 		}
-		if c := p.findExact(ppid); c != nil {
+		if c := p.Find(ppid); c != nil {
 			return c
 		}
 		cur = ppid
@@ -169,7 +169,8 @@ func (p *pool) Find(attachedPID uint32) *controller {
 	return nil
 }
 
-func (p *pool) findExact(attachedPID uint32) *controller {
+// Finds the GPU controller for the attached PID
+func (p *pool) Find(attachedPID uint32) *controller {
 	var found *controller
 	p.Range(func(key, value any) bool {
 		c := value.(*controller)

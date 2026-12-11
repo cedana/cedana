@@ -16,6 +16,7 @@ import (
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/pkg/config"
 	criu_client "github.com/cedana/cedana/pkg/criu"
+	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/overlay"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/spf13/afero"
@@ -107,9 +108,10 @@ func TestPrepareApptainerForDumpStopAndResumeCoordination(t *testing.T) {
 		},
 	}
 
-	var entersMnt bool
+	var entersMnt, gpuAncestor bool
 	handler := PrepareApptainerForDump(func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (func() <-chan int, error) {
 		entersMnt = opts.CRIU.EntersNamespace("mnt")
+		gpuAncestor, _ = ctx.Value(keys.GPU_ATTACHED_ANCESTOR_CONTEXT_KEY).(bool)
 		if err := cb.InitializeDump(ctx, req.Criu); err != nil {
 			return nil, err
 		}
@@ -125,6 +127,9 @@ func TestPrepareApptainerForDumpStopAndResumeCoordination(t *testing.T) {
 	}
 	if !entersMnt {
 		t.Fatal("CRIU launcher does not report entering mnt namespace")
+	}
+	if !gpuAncestor {
+		t.Fatal("Apptainer dump does not ask the GPU adapters for the batch shell's controller")
 	}
 	wantSigs := []sigRec{{500, syscall.SIGSTOP}, {500, syscall.SIGKILL}}
 	if !slices.Equal(gotSigs, wantSigs) {

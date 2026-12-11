@@ -13,6 +13,7 @@ import (
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/pkg/config"
 	criu_client "github.com/cedana/cedana/pkg/criu"
+	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/overlay"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/plugins/slurm/internal/credentials"
@@ -202,6 +203,9 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 			},
 		})
 
+		// The GPU controller of a SLURM job is attached to the batch shell, which started
+		// the container: the GPU adapters look it up through the payload's ancestors.
+		ctx = context.WithValue(ctx, keys.GPU_ATTACHED_ANCESTOR_CONTEXT_KEY, true)
 		return next(ctx, opts, resp, req)
 	}
 }
