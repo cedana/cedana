@@ -288,7 +288,7 @@ func restoreFromManifest(ctx context.Context, dump afero.Fs, upperDir string, ma
 						}
 						continue
 					}
-					if name == opaqueXattr && opts.StrictOverlayMarkers {
+					if isOpaqueMarker(name) && opts.StrictOverlayMarkers {
 						return fmt.Errorf("failed to set %s on %s: %v", name, fullPath, err)
 					}
 					log.Warn().Err(err).Str("xattr", name).Str("path", fullPath).Msg("failed to set xattr")

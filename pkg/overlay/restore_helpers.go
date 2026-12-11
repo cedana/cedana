@@ -93,3 +93,11 @@ func tryOpaqueXattrFallback(fullPath, name string, value []byte, setErr error, o
 }
 
 const opaqueXattr = "trusted.overlay.opaque"
+
+// isOpaqueMarker reports whether an xattr marks an overlayfs directory opaque: the trusted.*
+// name, or the user.* name that a kernel overlay mounted with userxattr writes.
+// user.fuseoverlayfs.opaque is not one: fuse-overlayfs also keeps a .wh..wh..opq file in the
+// directory, which the restore writes as a regular file.
+func isOpaqueMarker(name string) bool {
+	return name == opaqueXattr || name == "user.overlay.opaque"
+}

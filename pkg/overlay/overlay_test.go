@@ -358,3 +358,17 @@ func TestRestoreOpaqueMarkerModes(t *testing.T) {
 		t.Fatalf("user.fuseoverlayfs.opaque=%q err=%v, want y", buf[:n], err)
 	}
 }
+
+func TestIsOpaqueMarker(t *testing.T) {
+	for name, want := range map[string]bool{
+		"trusted.overlay.opaque":    true,
+		"user.overlay.opaque":       true,
+		"user.fuseoverlayfs.opaque": false,
+		"trusted.overlay.origin":    false,
+		"user.mime_type":            false,
+	} {
+		if got := isOpaqueMarker(name); got != want {
+			t.Errorf("isOpaqueMarker(%q)=%v want %v", name, got, want)
+		}
+	}
+}
