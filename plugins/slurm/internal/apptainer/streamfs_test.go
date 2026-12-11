@@ -3,6 +3,7 @@ package apptainer
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -44,5 +45,19 @@ func TestSaveSpecToDumpOnStreamingFs(t *testing.T) {
 	spec, err := loadSpecFromDump(fs.Fs)
 	if err != nil || spec == nil || spec.ImagePath != "/x.sif" {
 		t.Fatalf("spec=%+v err=%v", spec, err)
+	}
+}
+
+// apptainer_container.json holds the job's environment: on a local dump it is 0600, as the
+// launch record is.
+func TestSaveSpecToDumpMode(t *testing.T) {
+	dir := t.TempDir()
+	dump := afero.NewBasePathFs(afero.NewOsFs(), dir)
+	if err := saveSpecToDump(dump, &containerSpec{Version: 1, Env: []string{"TOKEN=secret"}}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(dir, containerSpecFile))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("spec mode=%v err=%v, want 0600", info.Mode().Perm(), err)
 	}
 }

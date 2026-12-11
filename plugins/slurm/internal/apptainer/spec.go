@@ -382,6 +382,10 @@ func saveSpecToDump(dump afero.Fs, spec *containerSpec) error {
 	if err != nil {
 		return fmt.Errorf("create %s: %w", containerSpecFile, err)
 	}
+	// The spec holds the job's launch environment, as the 0600 launch record does. Create
+	// gives 0666&~umask, so narrow it before any byte is written. A streaming dump has no
+	// file modes and refuses Chmod.
+	_ = dump.Chmod(containerSpecFile, 0o600)
 	if _, err := f.Write(data); err != nil {
 		f.Close()
 		return fmt.Errorf("write %s: %w", containerSpecFile, err)
