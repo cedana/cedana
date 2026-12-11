@@ -40,13 +40,13 @@ func TestInspectNamespacesAllModesAndCNIRefusal(t *testing.T) {
 	setFakeNsLinks(t, shellDir, baseNs)
 	setFakeNsLinks(t, payloadDir, baseNs)
 
-	// 1. Plain phase-1 container (no optional namespaces) -> nil namespaceSpec, MaskCSV="mnt".
+	// 1. Plain phase-1 container (no optional namespaces) -> nil namespaceSpec, MaskListFor=["mnt"].
 	ns, err := inspectNamespaces(401, 400, &launchRecord{})
 	if err != nil || ns != nil {
 		t.Fatalf("plain container: ns=%+v err=%v", ns, err)
 	}
-	if got := ns.MaskCSV(uid, uid); got != "mnt" {
-		t.Fatalf("nil MaskCSV=%q want mnt", got)
+	if got := strings.Join(ns.MaskListFor(uid, uid), ","); got != "mnt" {
+		t.Fatalf("nil MaskListFor=%q want mnt", got)
 	}
 
 	// 2. Full phase-2 isolation: --pid, --ipc, --uts, --net --network=none (lo only), --fakeroot.
@@ -78,8 +78,8 @@ func TestInspectNamespacesAllModesAndCNIRefusal(t *testing.T) {
 	if ns == nil || !ns.PID || ns.ContainerRootPID != 30 || !ns.IPC || !ns.UTS || ns.Hostname != "sim-node-1" || !ns.NetLoopback || !ns.Fakeroot {
 		t.Fatalf("unexpected namespaceSpec: %+v", ns)
 	}
-	if got := ns.MaskCSV(1001, 1001); got != "user,net,ipc,uts,pid,mnt" { // an engine with the UID of the job
-		t.Fatalf("MaskCSV=%q want user,net,ipc,uts,pid,mnt", got)
+	if got := strings.Join(ns.MaskListFor(1001, 1001), ","); got != "user,net,ipc,uts,pid,mnt" { // an engine with the UID of the job
+		t.Fatalf("MaskListFor=%q want user,net,ipc,uts,pid,mnt", got)
 	}
 
 	// T17: without --hostname the engine records its own host name. The root of the payload
@@ -134,8 +134,8 @@ func TestMaskListForUserNamespace(t *testing.T) {
 		{"1-to-1, root engine", oneToOne, 0, job, "pid,mnt"},
 		{"no spec", nil, job, job, "mnt"},
 	} {
-		if got := tc.ns.MaskCSV(tc.caller, tc.uid); got != tc.want {
-			t.Errorf("%s: MaskCSV=%q want %q", tc.name, got, tc.want)
+		if got := strings.Join(tc.ns.MaskListFor(tc.caller, tc.uid), ","); got != tc.want {
+			t.Errorf("%s: MaskListFor=%q want %q", tc.name, got, tc.want)
 		}
 	}
 }

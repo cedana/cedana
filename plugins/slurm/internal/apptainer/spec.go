@@ -398,3 +398,24 @@ func loadSpecFromDump(dump afero.Fs) (*containerSpec, error) {
 	}
 	return &spec, nil
 }
+
+// hasShortFlag reports whether arg is a single-dash short-flag token (single or clustered,
+// e.g. "-c" or "-cw") containing any flag in targets before a value-taking short flag
+// (-B, -W, -H, -S, -o).
+func hasShortFlag(arg string, targets ...byte) bool {
+	if len(arg) < 2 || arg[0] != '-' || arg[1] == '-' {
+		return false
+	}
+	for i := 1; i < len(arg); i++ {
+		c := arg[i]
+		for _, want := range targets {
+			if c == want {
+				return true
+			}
+		}
+		if c == 'B' || c == 'W' || c == 'H' || c == 'S' || c == 'o' {
+			break
+		}
+	}
+	return false
+}

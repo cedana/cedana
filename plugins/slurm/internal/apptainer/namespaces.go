@@ -77,11 +77,6 @@ func refuseUserNamespaceOutside(n *namespaceSpec, callerUID, jobUID uint32) erro
 		callerUID, hint)
 }
 
-// MaskCSV formats MaskListFor as a comma-separated string for cedana-nsenter.
-func (n *namespaceSpec) MaskCSV(callerUID, jobUID uint32) string {
-	return strings.Join(n.MaskListFor(callerUID, jobUID), ",")
-}
-
 func readNsLink(pid uint32, nsType string) string {
 	if pid == 0 {
 		return ""

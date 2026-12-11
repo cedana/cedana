@@ -76,9 +76,9 @@ while true; do sleep 0.05; done
 		t.Skip("the test process has no ambient capability: run it under setpriv --inh-caps=+sys_ptrace --ambient-caps=+sys_ptrace")
 	}
 
-	h, err := launchHolder(context.Background(), &containerSpec{
+	h, err := launchHolderWithGPU(context.Background(), &containerSpec{
 		Version: 1, Binary: fake, Subcommand: "exec", ImagePath: sif, WorkDir: tmp,
-	}, "", 801)
+	}, "", 801, restoreGPUConfig{})
 	if err != nil {
 		t.Fatalf("launchHolder: %v", err)
 	}
@@ -138,9 +138,9 @@ func TestLaunchHolderRealApptainer(t *testing.T) {
 	if err != nil {
 		t.Skip(err)
 	}
-	h, err := launchHolder(context.Background(), &containerSpec{
+	h, err := launchHolderWithGPU(context.Background(), &containerSpec{
 		Version: 1, Binary: bin, Subcommand: "exec", ImagePath: sif, WorkDir: t.TempDir(),
-	}, "", 802)
+	}, "", 802, restoreGPUConfig{})
 	if err != nil {
 		t.Fatalf("launchHolder: %v", err)
 	}

@@ -214,16 +214,8 @@ func inspectOverlay(payloadPID, starterPID uint32, rec *launchRecord) (*overlayS
 			if err := classifyOverlayArg(recordPath(rec, val), i, &readOnlyPaths, &writableDirPath, &writableArgIdx); err != nil {
 				return nil, err
 			}
-		case strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && len(a) > 2:
-			// Clustered short flags such as -cw
-			for j := 1; j < len(a); j++ {
-				if a[j] == 'w' {
-					hasWritableFlag = true
-				}
-				if a[j] == 'B' || a[j] == 'W' || a[j] == 'H' || a[j] == 'S' || a[j] == 'o' {
-					break
-				}
-			}
+		case hasShortFlag(a, 'w'):
+			hasWritableFlag = true
 		}
 	}
 

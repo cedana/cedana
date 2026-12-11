@@ -59,7 +59,7 @@ func TestSlurmMountsNothingOfTheNode(t *testing.T) {
 	}
 }
 
-func TestSlurmMountsExcludesApptainerDevAndEtcTmpfs(t *testing.T) {
+func TestSlurmMountsExcludesNonScratchTmpfs(t *testing.T) {
 	node := []mount{
 		{ID: 1, Device: "0:1", Root: "/", Mountpoint: "/", FSType: "ext4"},
 		{ID: 2, Device: "0:2", Root: "/", Mountpoint: "/dev/shm", FSType: "tmpfs"},

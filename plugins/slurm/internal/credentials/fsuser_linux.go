@@ -12,9 +12,9 @@ import (
 )
 
 // RunAsJobUser runs fn on an OS thread that has the file-system UID, GID, and groups of
-// the job. A root engine uses it for 2 calls of the Apptainer dump adapter: InspectOverlay,
-// which reads paths of the launch record, and DumpUpperDir, which reads the upper directory
-// and writes the rw-layer files. The goroutine does not unlock the thread, so
+// the job. A root engine uses it when inspecting or archiving user-owned paths on behalf
+// of a job so kernel permission checks apply under the job user's credentials.
+// The goroutine does not unlock the thread, so
 // the Go runtime ends the thread and no other goroutine gets the changed credentials.
 // fn must not start a goroutine: a new goroutine runs with the credentials of root.
 // An engine that is not root has the credentials of the job, and fn runs directly.

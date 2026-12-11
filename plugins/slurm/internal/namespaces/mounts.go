@@ -81,8 +81,8 @@ func slurmMounts(job, node []mount, jobID uint32) []PrivateMount {
 }
 
 // isAllowedDisposableMount restricts disposable tmpfs archiving to /tmp, /var/tmp,
-// and /dev/shm (and submounts under them) so container-internal tmpfs mounts like
-// Apptainer's /dev or synthesized /etc bind files are never archived or overwritten.
+// and /dev/shm (and submounts under them) so container-internal tmpfs mounts such as
+// /dev or synthesized /etc bind files are never archived or overwritten.
 func isAllowedDisposableMount(mp string) bool {
 	for _, prefix := range []string{"/tmp", "/var/tmp", "/dev/shm"} {
 		if mp == prefix || strings.HasPrefix(mp, prefix+"/") {
