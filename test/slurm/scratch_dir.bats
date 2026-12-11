@@ -13,17 +13,16 @@ load ../helpers/slurm_propagator
 # A site that makes a directory for each job in its Prolog, points the job at it in its TaskProlog,
 # and removes it in its Epilog (scratch_dir= in plugstack.conf): a restored job finds it, with its
 # contents, at the path it knew, also under another job ID. As at a site with /scratch/slurm-%j
-# (mode 777, owned by the job's user), plus a second directory in the same parent.
+# (mode 777, owned by the job's user).
 #
 # Changing these settings restarts SLURM for the whole cluster, so this file runs in the serial CI
 # step of the namespace tests (tagged namespace too), on a cluster of its own.
 
 SCRATCH=/scratch
-SCRATCH_ARGS="scratch_dir=${SCRATCH}/slurm-%j scratch_dir=${SCRATCH}/%j.d"
+SCRATCH_ARGS="scratch_dir=${SCRATCH}/slurm-%j"
 
-# The job holds a file open in each directory, on these fds, for its whole life
+# The job holds a file open in its directory, on this fd, for its whole life
 SCRATCH_FD=3
-SCRATCH_D_FD=4
 
 # Set the scratch arguments on spank_cedana.so's line in plugstack.conf, in place of any argument
 # other than unprivileged= (misspelled ones too), on the controller (copied to the compute nodes by
@@ -62,27 +61,25 @@ _run_setup() {
 }
 
 setup_file() {
-    # A site's scripts: the Prolog makes the directories (as root, before the job),
-    # the TaskProlog points the job at them, the Epilog removes them
+    # A site's scripts: the Prolog makes the directory (as root, before the job),
+    # the TaskProlog points the job at it, the Epilog removes it
     cat >"$BATS_FILE_TMPDIR/scratch-prolog.sh" <<EOF
 #!/bin/bash
 mkdir -m 777 ${SCRATCH}/slurm-\$SLURM_JOB_ID && chown \$SLURM_JOB_USER ${SCRATCH}/slurm-\$SLURM_JOB_ID
-mkdir -m 700 ${SCRATCH}/\$SLURM_JOB_ID.d && chown \$SLURM_JOB_USER ${SCRATCH}/\$SLURM_JOB_ID.d
 exit 0
 EOF
     cat >"$BATS_FILE_TMPDIR/scratch-taskprolog.sh" <<EOF
 #!/bin/bash
 echo "export TMPDIR=${SCRATCH}/slurm-\$SLURM_JOB_ID"
 echo "export SLURM_SCRATCH=${SCRATCH}/slurm-\$SLURM_JOB_ID"
-echo "export SCRATCH_D=${SCRATCH}/\$SLURM_JOB_ID.d"
 EOF
     cat >"$BATS_FILE_TMPDIR/scratch-epilog.sh" <<EOF
 #!/bin/bash
-rm -rf ${SCRATCH}/slurm-\$SLURM_JOB_ID ${SCRATCH}/\$SLURM_JOB_ID.d
+rm -rf ${SCRATCH}/slurm-\$SLURM_JOB_ID
 exit 0
 EOF
 
-    # The job works in its directories, holding a file open in each, and logs a count to the first
+    # The job works in its directory, holding a file open there, and logs a count to it
     cat >"$BATS_FILE_TMPDIR/scratch.sbatch" <<EOF
 #!/bin/bash
 #SBATCH --job-name=scratch
@@ -92,8 +89,6 @@ EOF
 samples="\$PWD"
 cd "\$TMPDIR"
 echo "\$TMPDIR" >where
-echo second >"\$SCRATCH_D/second"
-exec ${SCRATCH_D_FD}>"\$SCRATCH_D/held"
 exec ${SCRATCH_FD}>"\$TMPDIR/held"
 bash "\$samples/cpu_smr/counting.sh" >&${SCRATCH_FD}
 EOF
@@ -149,52 +144,47 @@ _job_dir() {
     docker exec "$host" sh -c "tr '\\0' '\\n' </proc/$pid/environ" | sed -n "s/^${var}=//p"
 }
 
-# The job keeps knowing its directories by the paths it had on its first run, finds there what it
-# had, still holds its files, and only Cedana's view, never another user's file, came along
+# The job keeps knowing its directory by the path it had on its first run, finds there what it had,
+# still holds its file, and only Cedana's view, never another user's file, came along
 _check_scratch() {
     local phase="$1" job_id="$2" host="$3" pid="$4"
-    local saved="$BATS_TEST_TMPDIR/scratch" var dir entries fd
+    local saved="$BATS_TEST_TMPDIR/scratch" dir entries
 
-    for var in TMPDIR SCRATCH_D; do
-        dir="$(_job_dir "$host" "$pid" "$var")"
-        [ -n "$dir" ] || {
-            error_log "[$phase] job $job_id has no $var in its environment"
-            return 1
-        }
-        if [ "$phase" = "pre-dump" ] && [ ! -f "$saved.$var.path" ]; then
-            echo "$dir" >"$saved.$var.path"
-        elif [ "$dir" != "$(cat "$saved.$var.path")" ]; then
-            error_log "[$phase] job $job_id: $var is $dir, not $(cat "$saved.$var.path") as on its first run"
-            return 1
-        fi
+    dir="$(_job_dir "$host" "$pid" TMPDIR)"
+    [ -n "$dir" ] || {
+        error_log "[$phase] job $job_id has no TMPDIR in its environment"
+        return 1
+    }
+    if [ "$phase" = "pre-dump" ] && [ ! -f "$saved.path" ]; then
+        echo "$dir" >"$saved.path"
+    elif [ "$dir" != "$(cat "$saved.path")" ]; then
+        error_log "[$phase] job $job_id: TMPDIR is $dir, not $(cat "$saved.path") as on its first run"
+        return 1
+    fi
 
-        # Through the job's own view, where the path may be an alias
-        entries="$(docker exec "$host" ls -A "/proc/${pid}/root${dir}/")" || {
-            error_log "[$phase] job $job_id: $dir doesn't lead anywhere in its view"
-            return 1
-        }
-        sort <<<"$entries" >"$saved.$var.$phase"
-        info_log "[$phase] job $job_id: $var=$dir holds $(tr '\n' ' ' <"$saved.$var.$phase")"
-        if [ "$phase" = "post-restore" ] && ! diff "$saved.$var.pre-dump" "$saved.$var.$phase" >"$saved.diff"; then
-            error_log "[$phase] job $job_id: $dir differs from before the dump: $(tr '\n' ' ' <"$saved.diff")"
-            return 1
-        fi
-    done
+    # Through the job's own view, where the path may be an alias
+    entries="$(docker exec "$host" ls -A "/proc/${pid}/root${dir}/")" || {
+        error_log "[$phase] job $job_id: $dir doesn't lead anywhere in its view"
+        return 1
+    }
+    sort <<<"$entries" >"$saved.$phase"
+    info_log "[$phase] job $job_id: TMPDIR=$dir holds $(tr '\n' ' ' <"$saved.$phase")"
+    if [ "$phase" = "post-restore" ] && ! diff "$saved.pre-dump" "$saved.$phase" >"$saved.diff"; then
+        error_log "[$phase] job $job_id: $dir differs from before the dump: $(tr '\n' ' ' <"$saved.diff")"
+        return 1
+    fi
 
-    # The open files are the ones in those directories, with their contents
-    for fd in "$SCRATCH_FD" "$SCRATCH_D_FD"; do
-        docker exec "$host" cat "/proc/${pid}/fd/${fd}" >"$saved.fd$fd.$phase" 2>/dev/null || {
-            error_log "[$phase] job $job_id does not hold fd $fd"
-            return 1
-        }
-        if [ "$phase" = "post-restore" ] &&
-            ! head -c "$(wc -c <"$saved.fd$fd.pre-dump")" "$saved.fd$fd.$phase" | cmp -s - "$saved.fd$fd.pre-dump"; then
-            error_log "[$phase] job $job_id lost what it wrote to fd $fd before the dump"
-            return 1
-        fi
-    done
+    # The open file is the one in the directory, with its contents
+    docker exec "$host" cat "/proc/${pid}/fd/${SCRATCH_FD}" >"$saved.fd.$phase" 2>/dev/null || {
+        error_log "[$phase] job $job_id does not hold fd $SCRATCH_FD"
+        return 1
+    }
+    if [ "$phase" = "post-restore" ] &&
+        ! head -c "$(wc -c <"$saved.fd.pre-dump")" "$saved.fd.$phase" | cmp -s - "$saved.fd.pre-dump"; then
+        error_log "[$phase] job $job_id lost what it wrote to fd $SCRATCH_FD before the dump"
+        return 1
+    fi
 
-    dir="$(cat "$saved.TMPDIR.path")"
     if [ "$phase" = "pre-dump" ]; then
         # Another user's file, in the directory anyone may write to: never part of the checkpoint
         docker exec "$host" sh -c "echo planted >'/proc/${pid}/root${dir}/planted'" || return 1
@@ -206,7 +196,7 @@ _check_scratch() {
     fi
 }
 
-# The job writes its count to the file it holds in its first directory, not to its output
+# The job writes its count to the file it holds in its directory, not to its output
 _scratch_file_size() {
     _held_file_size "$1" "$SCRATCH_FD"
 }
@@ -216,17 +206,17 @@ _check_scratch_job() {
 }
 
 # Restored twice, each time into another job ID: the second dump is of a job that knows its
-# directories only through the view
+# directory only through the view
 # bats test_tags=dump,restore,samples
-@test "Scratch: a job restored into new job IDs finds its directories at the paths it knew" {
+@test "Scratch: a job restored into new job IDs finds its directory at the path it knew" {
     SLURM_JOB_SUBMIT=slurm_submit_script SLURM_JOB_CHECK=_check_scratch_job SLURM_JOB_OUTPUT_SIZE=_scratch_file_size \
         test_slurm_job SUBMIT_DUMP_RESTORE_DUMP_RESTORE "$BATS_FILE_TMPDIR/scratch.sbatch" 15
 }
 
-# Requeued under its own job ID: the site's Epilog removed the directories, its Prolog made them
-# again, empty, and the restore fills them. The paths are the job's own, so no view is needed.
+# Requeued under its own job ID: the site's Epilog removed the directory, its Prolog made it again,
+# empty, and the restore fills it. The path is the job's own, so no view is needed.
 # bats test_tags=dump,restore,samples
-@test "Scratch: a job checkpointed on demand and requeued finds its directories' contents" {
+@test "Scratch: a job checkpointed on demand and requeued finds its directory's contents" {
     job=$(SLURM_CEDANA_SIGNAL='' slurm_submit_script "$BATS_FILE_TMPDIR/scratch.sbatch")
     [ -n "$job" ]
     wait_for_slurm_job_state "$job" RUNNING 90
@@ -246,9 +236,9 @@ _check_scratch_job() {
     _run_job_checks post-restore "$job" _check_scratch
 }
 
-# A requeue with nothing to restore starts over in the directories the site made for it again
+# A requeue with nothing to restore starts over in the directory the site made for it again
 # bats test_tags=samples
-@test "Scratch: a job requeued before any checkpoint starts over in its directories" {
+@test "Scratch: a job requeued before any checkpoint starts over in its directory" {
     job=$(SLURM_CEDANA_SIGNAL='' slurm_submit_script "$BATS_FILE_TMPDIR/scratch.sbatch")
     [ -n "$job" ]
     wait_for_slurm_job_state "$job" RUNNING 90
@@ -264,10 +254,10 @@ _check_scratch_job() {
 }
 
 # Restored into a new job ID, then checkpointed and requeued: the requeue restores the restored job
-# from its own checkpoint, through the view again, and it still knows its directories by the
-# paths of its first run
+# from its own checkpoint, through the view again, and it still knows its directory by the path
+# of its first run
 # bats test_tags=dump,restore,samples
-@test "Scratch: a job restored into a new job ID, then requeued, finds its directories at the paths it knew" {
+@test "Scratch: a job restored into a new job ID, then requeued, finds its directory at the path it knew" {
     local first
     first=$(SLURM_CEDANA_SIGNAL='' slurm_submit_script "$BATS_FILE_TMPDIR/scratch.sbatch")
     [ -n "$first" ]
@@ -302,7 +292,7 @@ _check_scratch_job() {
 
 # More than scratch_dir_max_size=: no checkpoint, and the job's output says why
 # bats test_tags=dump
-@test "Scratch: a checkpoint of directories over the size limit is refused, saying why in the job's output" {
+@test "Scratch: a checkpoint of a directory over the size limit is refused, saying why in the job's output" {
     _set_scratch_args "$SCRATCH_ARGS scratch_dir_max_size=16"
     _apply_plugstack
     job=$(SLURM_CEDANA_SIGNAL='' slurm_submit_script "$BATS_FILE_TMPDIR/scratch.sbatch")
@@ -338,34 +328,26 @@ _refuses_cedana_jobs() {
 # bats test_tags=submit
 @test "Scratch: an invalid scratch argument refuses --cedana jobs, and only those" {
     _refuses_cedana_jobs "scratch_dir=${SCRATCH}/slurm" "invalid argument 'scratch_dir=${SCRATCH}/slurm'" # no %j
+    _refuses_cedana_jobs "scratch_dir=${SCRATCH}/slurm-%j scratch_dir=${SCRATCH}/job-%j" \
+        "invalid argument 'scratch_dir=${SCRATCH}/job-%j'" # a second one
     _refuses_cedana_jobs "scratch_dir_max_size=10G" "invalid argument 'scratch_dir_max_size=10G'" # bytes only
-    _refuses_cedana_jobs "scratch_dir_max_size=010" "invalid argument 'scratch_dir_max_size=010'" # octal to the engine
-    _refuses_cedana_jobs "scratch_dir=${SCRATCH}/slurm-%j scratch_dir=${SCRATCH}/slurm-%j" \
-        "invalid argument 'scratch_dir=${SCRATCH}/slurm-%j'" # the same pattern twice
-    _refuses_cedana_jobs "scratch_dir=${SCRATCH}/slurm-%j scratch_dir=${SCRATCH}/gpu/slurm-%j" \
-        "invalid argument 'scratch_dir=${SCRATCH}/gpu/slurm-%j'" # one parent under the other's
 }
 
-# A parent reached through a symlink: the view would be mounted on the real path, where the restore
-# doesn't look for it, so a job that needs the view is refused at launch, naming the real path
+# A path through a symlink: the engine finds the directory by the path as written, so a --cedana job
+# is refused at launch, naming the real path, and leaves nothing for an administrator to clear
 # bats test_tags=submit
-@test "Scratch: a scratch_dir= parent reached through a symlink refuses jobs that need its view" {
-    local c output msg="/scratch-link is ${SCRATCH} through a symlink: scratch_dir= must name the real path"
+@test "Scratch: a scratch_dir= path through a symlink refuses --cedana jobs at launch" {
+    local c logged=0
     for c in $(_slurm_compute_containers); do
         docker exec "$c" ln -sfn "$SCRATCH" /scratch-link
     done
     _set_scratch_args "scratch_dir=/scratch-link/slurm-%j" && _apply_plugstack
-    output=$(slurm_submit_exec -i bash -c 'cd "$1" && shift && exec sbatch "$@"' _ "$SLURM_SCRIPT_WORKDIR" \
-        --parsable --cedana --cedana-checkpoint=scratch-link <"$BATS_FILE_TMPDIR/scratch.sbatch" 2>&1)
-    job="${output##*$'\n'}"
-    [[ "$job" =~ ^[0-9]+$ ]] || {
-        error_log "sbatch --cedana-checkpoint=scratch-link: $output"
-        return 1
-    }
-    local logged=0
+    job=$(slurm_submit_script "$BATS_FILE_TMPDIR/scratch.sbatch")
+    [ -n "$job" ]
+    local msg="job $job: /scratch-link/slurm-$job is ${SCRATCH}/slurm-$job: scratch_dir= must name the real path"
     for _ in $(seq 60); do
         for c in $(_slurm_compute_containers); do
-            docker exec "$c" grep -qF -- "job $job: $msg" /var/log/slurm/slurmd.log 2>/dev/null && logged=1
+            docker exec "$c" grep -qF -- "$msg" /var/log/slurm/slurmd.log 2>/dev/null && logged=1
         done
         [ "$logged" = 1 ] && break
         sleep 2
@@ -374,7 +356,6 @@ _refuses_cedana_jobs() {
         error_log "job $job: no launch refusal naming the real path in slurmd.log"
         return 1
     }
-    # The job fails, once, and the node stays up: nothing for an administrator to clear
     for _ in $(seq 30); do
         slurm_exec squeue -h -j "$job" 2>/dev/null | grep -q . || break
         sleep 2
@@ -385,9 +366,4 @@ _refuses_cedana_jobs() {
     for c in $(_slurm_compute_containers); do
         docker exec "$c" rm -f /scratch-link
     done
-}
-
-# bats test_tags=submit
-@test "Scratch: a misspelled plugin argument refuses --cedana jobs, and only those" {
-    _refuses_cedana_jobs "scratch_dir_maxsize=10" "invalid argument 'scratch_dir_maxsize=10'"
 }

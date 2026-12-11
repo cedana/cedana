@@ -52,7 +52,7 @@ var (
 		// https://github.com/SchedMD/slurm/blob/035cb8f0b5d1fb6a375b27f2ecde106b84473ed5/src/plugins/namespace/linux/namespace_linux.c#L112-L138
 		namespaces.AddRecognizedExternalNamespacesForDump,
 		filesystem.DumpPrivateMounts, // depends on the above
-		filesystem.DumpScratchDirs,
+		filesystem.DumpScratchDir,
 
 		network.LockNetworkBeforeDump,
 	}
@@ -67,7 +67,7 @@ var (
 		// Mirrors how external namespaces were handled on dump
 		namespaces.InheritRecognizedNamespacesForRestore,
 		filesystem.RestorePrivateMounts,
-		filesystem.RestoreScratchDirs,
+		filesystem.RestoreScratchDir,
 
 		network.UnlockNetworkAfterRestore,
 	}

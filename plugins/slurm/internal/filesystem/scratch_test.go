@@ -5,6 +5,7 @@ package filesystem
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,43 +13,45 @@ import (
 	"strings"
 	"testing"
 
+	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
+	slurmpb "buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/slurm"
+	"github.com/cedana/cedana/pkg/types"
 	"github.com/spf13/afero"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
-func TestSaveLoadScratchDirs(t *testing.T) {
+func TestSaveLoadScratchManifest(t *testing.T) {
 	dumpFs := afero.NewMemMapFs()
 
-	dirs, err := loadScratchDirs(dumpFs)
-	if err != nil || dirs != nil {
-		t.Fatalf("no manifest: got %v, %v; want nothing", dirs, err)
+	m, err := loadScratchManifest(dumpFs)
+	if err != nil || m != nil {
+		t.Fatalf("no manifest: got %v, %v; want nothing", m, err)
 	}
 
-	want := []scratchDir{{
-		Pattern: "/scratch/slurm-%j",
-		Paths:   []string{"/scratch/slurm-3", "/scratch/slurm-2", "/scratch/slurm-1"},
-		Archive: "scratch_dir-0.tar",
-	}}
-	if err := saveScratchDirs(dumpFs, want); err != nil {
+	want := scratchManifest{Version: SCRATCH_DIR_VERSION, Pattern: "/scratch/slurm-%j", JobIDs: []uint32{3, 2, 1}}
+	if err := saveScratchManifest(dumpFs, want); err != nil {
 		t.Fatal(err)
 	}
-	got, err := loadScratchDirs(dumpFs)
+	got, err := loadScratchManifest(dumpFs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || strings.Join(got[0].Paths, ",") != strings.Join(want[0].Paths, ",") || got[0].Pattern != want[0].Pattern {
+	if got.Pattern != want.Pattern || !slices.Equal(got.JobIDs, want.JobIDs) {
 		t.Fatalf("round trip: got %+v, want %+v", got, want)
 	}
 
-	for name, manifest := range map[string]scratchDirs{
-		"newer version":   {Version: SCRATCH_DIRS_VERSION + 1, Dirs: want},
-		"invalid pattern": {Version: SCRATCH_DIRS_VERSION, Dirs: []scratchDir{{Pattern: "scratch/%j", Paths: []string{"scratch/1"}}}},
-		"no paths":        {Version: SCRATCH_DIRS_VERSION, Dirs: []scratchDir{{Pattern: "/scratch/%j"}}},
+	for name, manifest := range map[string]scratchManifest{
+		"newer version":   {Version: SCRATCH_DIR_VERSION + 1, Pattern: want.Pattern, JobIDs: want.JobIDs},
+		"invalid pattern": {Version: SCRATCH_DIR_VERSION, Pattern: "scratch/%j", JobIDs: want.JobIDs},
+		"no job IDs":      {Version: SCRATCH_DIR_VERSION, Pattern: want.Pattern},
+		"repeated job ID": {Version: SCRATCH_DIR_VERSION, Pattern: want.Pattern, JobIDs: []uint32{3, 1, 3}},
 	} {
 		data, _ := json.Marshal(manifest)
-		if err := afero.WriteFile(dumpFs, SCRATCH_DIRS_FILE, data, 0o644); err != nil {
+		if err := afero.WriteFile(dumpFs, SCRATCH_DIR_FILE, data, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := loadScratchDirs(dumpFs); err == nil {
+		if _, err := loadScratchManifest(dumpFs); err == nil {
 			t.Errorf("%s: loaded, want an error", name)
 		}
 	}
@@ -63,32 +66,31 @@ func TestCheckRestorable(t *testing.T) {
 	if err := os.Mkdir(current, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	patterns := []string{pattern}
-	sameID := scratchDir{Pattern: pattern, Paths: []string{current}}
+	sameID := scratchManifest{Pattern: pattern, JobIDs: []uint32{3}}
 
-	if err := checkRestorable(sameID, patterns, pid, 3, uid, nil); err != nil {
+	if err := checkRestorable(sameID, pattern, pid, 3, uid, nil); err != nil {
 		t.Errorf("same job ID: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(current, "left"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkRestorable(sameID, patterns, pid, 3, uid, nil); err != nil {
+	if err := checkRestorable(sameID, pattern, pid, 3, uid, nil); err != nil {
 		t.Errorf("same job ID, with something left in it (replaced on restore): %v", err)
 	}
-	if err := checkRestorable(sameID, nil, pid, 3, uid, nil); err == nil {
-		t.Error("pattern not configured: restorable, want an error")
+	if err := checkRestorable(sameID, filepath.Join(parent, "job-%j"), pid, 3, uid, nil); err == nil {
+		t.Error("another pattern in the request: restorable, want an error")
 	}
-	if err := checkRestorable(sameID, patterns, pid, 4, uid, nil); err == nil || !strings.Contains(err.Error(), "has no") {
+	if err := checkRestorable(sameID, pattern, pid, 4, uid, nil); err == nil || !strings.Contains(err.Error(), "has no") {
 		t.Errorf("job without the directory: %v, want an error", err)
 	}
-	if err := checkRestorable(sameID, patterns, pid, 3, uid+1, nil); err == nil {
+	if err := checkRestorable(sameID, pattern, pid, 3, uid+1, nil); err == nil {
 		t.Error("directory of another user: restorable, want an error")
 	}
 
 	// What the restore reads the checkpoint from can't be in a directory it empties
 	staging := filepath.Join(current, "restore-1")
 	for _, keep := range []string{current, staging, filepath.Join(staging, "missing", "deeper")} {
-		if err := checkRestorable(sameID, patterns, pid, 3, uid, []string{keep}); err == nil || !strings.Contains(err.Error(), "empties") {
+		if err := checkRestorable(sameID, pattern, pid, 3, uid, []string{keep}); err == nil || !strings.Contains(err.Error(), "empties") {
 			t.Errorf("checkpoint read from %s: %v, want an error", keep, err)
 		}
 	}
@@ -96,31 +98,59 @@ func TestCheckRestorable(t *testing.T) {
 	if err := os.Symlink(current, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkRestorable(sameID, patterns, pid, 3, uid, []string{filepath.Join(link, "restore-1")}); err == nil {
+	if err := checkRestorable(sameID, pattern, pid, 3, uid, []string{filepath.Join(link, "restore-1")}); err == nil {
 		t.Error("checkpoint read from the directory through a symlink: restorable, want an error")
 	}
 	os.Remove(link)
-	if err := checkRestorable(sameID, patterns, pid, 3, uid, []string{parent, os.TempDir(), current + "-other"}); err != nil {
+	if err := checkRestorable(sameID, pattern, pid, 3, uid, []string{parent, os.TempDir(), current + "-other"}); err != nil {
 		t.Errorf("checkpoint read from outside the directory: %v", err)
 	}
 
-	// From an earlier job ID: needs the plugin's view of the parent, which a test directory isn't
-	fromEarlier := scratchDir{Pattern: pattern, Paths: []string{expandPattern(pattern, 2), expandPattern(pattern, 1)}}
-	if err := checkRestorable(fromEarlier, patterns, pid, 3, uid, nil); err == nil || !strings.Contains(err.Error(), "scratch_dir=") {
-		t.Errorf("earlier paths without a view: %v, want an error naming scratch_dir=", err)
+	// A symlink on the way: the directory would be found by another path than the mounts' one
+	linkedParent := filepath.Join(t.TempDir(), "scratch")
+	if err := os.Symlink(parent, linkedParent); err != nil {
+		t.Fatal(err)
 	}
-	if err := checkRestorable(scratchDir{Pattern: pattern, Paths: []string{"/elsewhere/slurm-1"}}, patterns, pid, 3, uid, nil); err == nil {
-		t.Error("path not matching the pattern: restorable, want an error")
+	linked := filepath.Join(linkedParent, "slurm-%j")
+	if err := checkRestorable(scratchManifest{Pattern: linked, JobIDs: []uint32{3}}, linked, pid, 3, uid, nil); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("parent through a symlink: %v, want an error naming the symlink", err)
+	}
+
+	// From earlier job IDs: needs the plugin's view of the parent, which a test directory isn't
+	fromEarlier := scratchManifest{Pattern: pattern, JobIDs: []uint32{2, 1}}
+	if err := checkRestorable(fromEarlier, pattern, pid, 3, uid, nil); err == nil || !strings.Contains(err.Error(), "scratch_dir=") {
+		t.Errorf("earlier job IDs without a view: %v, want an error naming scratch_dir=", err)
 	}
 	if err := os.Mkdir(expandPattern(pattern, 1), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkRestorable(fromEarlier, patterns, pid, 3, uid, nil); err == nil || !strings.Contains(err.Error(), "already taken") {
+	if err := checkRestorable(fromEarlier, pattern, pid, 3, uid, nil); err == nil || !strings.Contains(err.Error(), "already taken") {
 		t.Errorf("earlier path taken: %v, want an error", err)
 	}
 }
 
-func TestPathsOfWithoutView(t *testing.T) {
+// A file where the job's directory should be: the dump refuses what its restore would, and goes
+// no further
+func TestDumpRefusesWhatRestoreWould(t *testing.T) {
+	pattern := filepath.Join(t.TempDir(), "slurm-%j")
+	if err := os.WriteFile(expandPattern(pattern, 3), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	next := func(context.Context, types.Opts, *daemon.DumpResp, *daemon.DumpReq) (func() <-chan int, error) {
+		called = true
+		return nil, nil
+	}
+	req := &daemon.DumpReq{Details: &daemon.Details{Slurm: &slurmpb.Slurm{
+		PID: uint32(os.Getpid()), JobID: 3, ScratchDir: pattern,
+	}}}
+	_, err := DumpScratchDir(next)(context.Background(), types.Opts{}, &daemon.DumpResp{}, req)
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "not a directory of the job's user") || called {
+		t.Errorf("dump of a file as the directory: %v (went on: %v), want FailedPrecondition naming the directory's owner check", err, called)
+	}
+}
+
+func TestKnownJobIDsWithoutView(t *testing.T) {
 	parent := t.TempDir()
 	pattern := filepath.Join(parent, "slurm-%j")
 	current := expandPattern(pattern, 2)
@@ -132,12 +162,12 @@ func TestPathsOfWithoutView(t *testing.T) {
 	if err := os.Symlink(current, expandPattern(pattern, 1)); err != nil {
 		t.Fatal(err)
 	}
-	paths, err := pathsOf(uint32(os.Getpid()), pattern, current)
+	ids, err := knownJobIDs(uint32(os.Getpid()), pattern, current, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(paths) != 1 || paths[0] != current {
-		t.Errorf("pathsOf = %v, want only %s", paths, current)
+	if !slices.Equal(ids, []uint32{2}) {
+		t.Errorf("knownJobIDs = %v, want only 2", ids)
 	}
 }
 
@@ -260,9 +290,9 @@ func TestRestoreReads(t *testing.T) {
 	}
 }
 
-func TestValidateScratchDirs(t *testing.T) {
+func TestValidateScratchDir(t *testing.T) {
 	for _, ok := range []string{"/scratch/slurm-%j", "/scratch/%j.d", "/vast/scratch/u/%j-work"} {
-		if err := validateScratchDirs([]string{ok}); err != nil {
+		if err := validateScratchDir(ok); err != nil {
 			t.Errorf("%q: %v, want valid", ok, err)
 		}
 	}
@@ -275,29 +305,32 @@ func TestValidateScratchDirs(t *testing.T) {
 		"/scratch/%j-%j",       // twice
 		"/scratch/%u-%j",       // another '%'
 	} {
-		if err := validateScratchDirs([]string{bad}); err == nil {
+		if err := validateScratchDir(bad); err == nil {
 			t.Errorf("%q: valid, want an error", bad)
 		}
 	}
 }
 
-func TestPatternMatches(t *testing.T) {
+func TestJobIDOf(t *testing.T) {
 	for _, c := range []struct {
-		pattern, path string
-		want          bool
+		pattern, name string
+		want          uint32
+		ok            bool
 	}{
-		{"/scratch/slurm-%j", "/scratch/slurm-12", true},
-		{"/scratch/slurm-%j", "/scratch/slurm-", false},
-		{"/scratch/slurm-%j", "/scratch/slurm-12x", false},
-		{"/scratch/slurm-%j", "/scratch/slurm-1/2", false},
-		{"/scratch/slurm-%j", "/other/slurm-12", false},
-		{"/scratch/slurm-%j", "/scratch/slurm-../x", false},
-		{"/scratch/job-%j.d", "/scratch/job-7.d", true},
-		{"/scratch/job-%j.d", "/scratch/job-7", false},
-		{"/scratch/%j", "/scratch/42", true},
+		{"/scratch/slurm-%j", "slurm-12", 12, true},
+		{"/scratch/slurm-%j", "slurm-0", 0, true},
+		{"/scratch/slurm-%j", "slurm-", 0, false},
+		{"/scratch/slurm-%j", "slurm-12x", 0, false},
+		{"/scratch/slurm-%j", "slurm-007", 0, false},        // not as expandPattern writes 7
+		{"/scratch/slurm-%j", "slurm-+7", 0, false},         // not plain digits
+		{"/scratch/slurm-%j", "slurm-4294967296", 0, false}, // more than 32 bits
+		{"/scratch/slurm-%j", "job-12", 0, false},
+		{"/scratch/job-%j.d", "job-7.d", 7, true},
+		{"/scratch/job-%j.d", "job-7", 0, false},
+		{"/scratch/%j", "42", 42, true},
 	} {
-		if got := patternMatches(c.pattern, c.path); got != c.want {
-			t.Errorf("patternMatches(%q, %q) = %v, want %v", c.pattern, c.path, got, c.want)
+		if got, ok := jobIDOf(c.pattern, c.name); got != c.want || ok != c.ok {
+			t.Errorf("jobIDOf(%q, %q) = %d, %v; want %d, %v", c.pattern, c.name, got, ok, c.want, c.ok)
 		}
 	}
 	if got := expandPattern("/scratch/slurm-%j", 31); got != "/scratch/slurm-31" {

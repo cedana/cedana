@@ -16,7 +16,7 @@ import (
 func init() {
 	DumpCmd.PersistentFlags().String(slurm_flags.JidFlag.Full, "", "Slurm job id")
 	DumpCmd.PersistentFlags().String(slurm_flags.PidFlag.Full, "", "PID of the job process to dump")
-	DumpCmd.PersistentFlags().StringArray(slurm_flags.ScratchDirFlag.Full, nil, "a scratch directory pattern of the job, e.g. /scratch/slurm-%j (repeatable)")
+	DumpCmd.PersistentFlags().String(slurm_flags.ScratchDirFlag.Full, "", "the job's scratch directory pattern, e.g. /scratch/slurm-%j")
 	DumpCmd.PersistentFlags().Uint64(slurm_flags.ScratchDirMaxSizeFlag.Full, 0, "the most bytes of scratch directory contents to carry (default 10 GiB)")
 }
 
@@ -56,14 +56,14 @@ var DumpCmd = &cobra.Command{
 			}
 		}
 
-		scratchDirs, _ := cmd.Flags().GetStringArray(slurm_flags.ScratchDirFlag.Full)
+		scratchDir, _ := cmd.Flags().GetString(slurm_flags.ScratchDirFlag.Full)
 		scratchDirMaxSize, _ := cmd.Flags().GetUint64(slurm_flags.ScratchDirMaxSizeFlag.Full)
 
 		req.Type = "slurm"
 		req.Details = &daemon.Details{Slurm: &slurmpb.Slurm{
 			JobID:             uint32(jid),
 			PID:               uint32(pid),
-			ScratchDirs:       scratchDirs,
+			ScratchDir:        scratchDir,
 			ScratchDirMaxSize: scratchDirMaxSize,
 		}}
 
