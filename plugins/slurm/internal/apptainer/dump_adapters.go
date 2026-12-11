@@ -11,6 +11,7 @@ import (
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	"github.com/cedana/cedana/pkg/config"
 	criu_client "github.com/cedana/cedana/pkg/criu"
 	"github.com/cedana/cedana/pkg/overlay"
 	"github.com/cedana/cedana/pkg/types"
@@ -53,7 +54,8 @@ func jobCreds(state *daemon.ProcessState) (uid, gid uint32, groups []uint32, err
 }
 
 // PrepareApptainerForDump detects whether the target SLURM job PID runs inside an
-// Apptainer container. For non-Apptainer jobs it is a no-op. For Apptainer jobs it:
+// Apptainer container. It is a no-op for non-Apptainer jobs and when the configuration
+// disables the integration (slurm.apptainer=false). For Apptainer jobs it:
 //   - validates the launch record, overlay mode, and optional namespaces,
 //   - configures opts.CRIU to run criu swrk inside the container's namespaces via cedana-nsenter,
 //   - coordinates SIGSTOP/SIGCONT/SIGKILL of the outer batch shell on stop-dumps,
@@ -61,6 +63,9 @@ func jobCreds(state *daemon.ProcessState) (uid, gid uint32, groups []uint32, err
 //   - writes apptainer_container.json to opts.DumpFs.
 func PrepareApptainerForDump(next types.Dump) types.Dump {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (code func() <-chan int, err error) {
+		if !config.Global.Slurm.ApptainerEnabled() {
+			return next(ctx, opts, resp, req)
+		}
 		details := req.GetDetails().GetSlurm()
 		pid := details.GetPID()
 		jobID := details.GetJobID()

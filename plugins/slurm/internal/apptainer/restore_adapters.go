@@ -7,6 +7,7 @@ import (
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/channel"
+	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
@@ -29,6 +30,10 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 		}
 		if spec == nil {
 			return next(ctx, opts, resp, req)
+		}
+		if !config.Global.Slurm.ApptainerEnabled() {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"checkpoint was taken from an Apptainer container, but the Apptainer integration is disabled on this node (slurm.apptainer=false)")
 		}
 
 		if _, err := os.Stat(nsenterPath); err != nil {

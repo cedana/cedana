@@ -14,6 +14,7 @@ import (
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	slurmpb "buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/slurm"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	"github.com/cedana/cedana/pkg/config"
 	criu_client "github.com/cedana/cedana/pkg/criu"
 	"github.com/cedana/cedana/pkg/overlay"
 	"github.com/cedana/cedana/pkg/types"
@@ -458,5 +459,46 @@ func TestRestoreOverlayIntoHostDir(t *testing.T) {
 		if _, err := restoreOverlayIntoHostDir(ctx, dumpFs, spec); status.Code(err) != codes.FailedPrecondition {
 			t.Fatalf("host_dir=%q: err=%v, want FailedPrecondition", d, err)
 		}
+	}
+}
+
+// slurm.apptainer=false turns the integration off: a dump takes the plain path even for a
+// job below an Apptainer starter that has no launch record, and an Apptainer checkpoint is
+// refused at restore rather than launching its holder.
+func TestApptainerDisabledByConfig(t *testing.T) {
+	origProc, origRec, origApptainer := procRoot, recordDir, config.Global.Slurm.Apptainer
+	defer func() { procRoot, recordDir, config.Global.Slurm.Apptainer = origProc, origRec, origApptainer }()
+	procRoot = t.TempDir()
+	recordDir = t.TempDir()
+	off := false
+	config.Global.Slurm.Apptainer = &off
+
+	uid := uint32(os.Getuid())
+	setupFakeProc(t, procRoot, 500, 1, "bash", uid)
+	setupFakeProc(t, procRoot, 501, 500, "starter-suid", uid)
+	setupFakeProc(t, procRoot, 502, 501, "python3", uid)
+
+	var dumpNext bool
+	dump := PrepareApptainerForDump(func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (func() <-chan int, error) {
+		dumpNext = true
+		return nil, nil
+	})
+	dumpReq := &daemon.DumpReq{Details: &daemon.Details{Slurm: &slurmpb.Slurm{JobID: 700, PID: 502}}}
+	if _, err := dump(context.Background(), types.Opts{DumpFs: afero.NewMemMapFs()}, &daemon.DumpResp{}, dumpReq); err != nil || !dumpNext {
+		t.Fatalf("disabled dump: err=%v next=%v, want the plain path", err, dumpNext)
+	}
+
+	dumpFs := afero.NewMemMapFs()
+	if err := saveSpecToDump(dumpFs, &containerSpec{Version: 1, Subcommand: "exec", ImagePath: "/x.sif"}); err != nil {
+		t.Fatal(err)
+	}
+	var restoreNext bool
+	restore := StartHolderForRestore(func(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req *daemon.RestoreReq) (func() <-chan int, error) {
+		restoreNext = true
+		return nil, nil
+	})
+	restoreReq := &daemon.RestoreReq{Details: &daemon.Details{Slurm: &slurmpb.Slurm{JobID: 700}}}
+	if _, err := restore(context.Background(), types.Opts{DumpFs: dumpFs}, &daemon.RestoreResp{}, restoreReq); status.Code(err) != codes.FailedPrecondition || restoreNext {
+		t.Fatalf("disabled restore of an Apptainer checkpoint: err=%v next=%v, want FailedPrecondition", err, restoreNext)
 	}
 }
