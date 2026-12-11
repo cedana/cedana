@@ -270,7 +270,7 @@ func inspectOverlay(payloadPID, starterPID uint32, rec *launchRecord) (*overlayS
 
 	// Ephemeral tmpfs overlay (--writable-tmpfs)
 	if hasWritableTmpfs || hasKernelUpperDir(rootMnt) {
-		upperPath, backend, err := locateSessionUpperDir(starterPID, rootMnt)
+		upperPath, backend, err := locateTmpfsUpperDir(starterPID, rootMnt, rec)
 		if err != nil {
 			return nil, err
 		}
@@ -295,6 +295,30 @@ func inspectOverlay(payloadPID, starterPID uint32, rec *launchRecord) (*overlayS
 	}
 
 	return nil, nil
+}
+
+// locateTmpfsUpperDir finds the host upper directory of a --writable-tmpfs overlay. A
+// restore holder mounts its stage directory with --overlay in place of the session tmpfs
+// (launchRecord.OverlayStageDir), so its upper directory is <stage>/upper. That path must
+// be the live upper directory of the container.
+func locateTmpfsUpperDir(starterPID uint32, rootMnt mountinfoEntry, rec *launchRecord) (string, string, error) {
+	stage := rec.OverlayStageDir
+	if stage == "" {
+		return locateSessionUpperDir(starterPID, rootMnt)
+	}
+	if !filepath.IsAbs(stage) {
+		return "", "", status.Errorf(codes.FailedPrecondition,
+			"apptainer launch record has a relative overlay stage directory %q", stage)
+	}
+	upperPath := filepath.Join(stage, "upper")
+	if info, err := os.Stat(upperPath); err != nil || !info.IsDir() {
+		return "", "", status.Errorf(codes.FailedPrecondition,
+			"apptainer overlay stage directory %q has no upper/ subdirectory: %v", stage, err)
+	}
+	if err := checkRecordedUpperDir(upperPath, starterPID, rootMnt); err != nil {
+		return "", "", err
+	}
+	return upperPath, detectOverlayBackend(rootMnt.FSType), nil
 }
 
 // recordPath gives the host path that a path value of the launch record names. Apptainer

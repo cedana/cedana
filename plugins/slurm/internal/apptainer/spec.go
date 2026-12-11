@@ -44,6 +44,12 @@ type launchRecord struct {
 	Env             []string `json:"env"`
 	GPUEnabled      bool     `json:"gpu_enabled"`
 	PidShimInjected bool     `json:"pid_shim_injected"`
+	// OverlayStageDir is set only in the record of a restore holder of a --writable-tmpfs
+	// checkpoint. That holder runs with --overlay <OverlayStageDir> in place of
+	// --writable-tmpfs, and the directory is removed when the holder stops. ContainerArgs
+	// keeps the original --writable-tmpfs, so a later dump records the overlay as temporary
+	// and a later restore stages it again.
+	OverlayStageDir string `json:"overlay_stage_dir,omitempty"`
 }
 
 // containerSpec is persisted as apptainer_container.json inside the checkpoint

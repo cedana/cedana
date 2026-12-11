@@ -3,6 +3,7 @@ package apptainer
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -202,5 +203,90 @@ func TestInspectOverlayModesAndRefusals(t *testing.T) {
 	_, err = inspectOverlay(301, 300, &launchRecord{})
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("expected fuse2fs refusal, got %v", err)
+	}
+}
+
+// A restored --writable-tmpfs job runs in a holder with --overlay <stage>. Its launch record
+// must keep --writable-tmpfs, so that a second checkpoint is again a temporary overlay that
+// restore stages, and not a writable directory that the holder removes when it stops.
+func TestRestoredWritableTmpfsCheckpointsAsTmpfs(t *testing.T) {
+	origProc := procRoot
+	defer func() { procRoot = origProc }()
+	procRoot = t.TempDir()
+
+	uid := uint32(os.Getuid())
+	starterDir := setupFakeProc(t, procRoot, 300, 1, "starter-suid", uid)
+	payloadDir := setupFakeProc(t, procRoot, 301, 300, "python3", uid)
+	fuseDir := setupFakeProc(t, procRoot, 302, 300, "fuse-overlayfs", uid)
+
+	stage := filepath.Join(t.TempDir(), ".cedana-ovl-7-abc")
+	if err := os.MkdirAll(filepath.Join(stage, "upper"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "upper", "state"), []byte("restored"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	orig := &containerSpec{
+		Subcommand:    "exec",
+		ContainerArgs: []string{"--bind", "/scratch", "--writable-tmpfs"},
+		ImagePath:     "/img.sif",
+		Overlay:       &overlaySpec{Mode: overlayWritableTmpfs, Backend: "fuse-overlayfs"},
+	}
+	if got := rewriteHolderOverlayArgs(orig.ContainerArgs, orig.Overlay, stage); !slices.Equal(got, []string{"--bind", "/scratch", "--overlay", stage}) {
+		t.Fatalf("holder args = %q", got)
+	}
+	rec := holderLaunchRecord(orig, stage, 7, 300, "/usr/bin/apptainer", nil)
+	if !slices.Equal(rec.ContainerArgs, orig.ContainerArgs) || rec.OverlayStageDir != stage {
+		t.Fatalf("holder record: args=%q stage=%q", rec.ContainerArgs, rec.OverlayStageDir)
+	}
+	if other := holderLaunchRecord(&containerSpec{ContainerArgs: []string{"--overlay", "/ov"},
+		Overlay: &overlaySpec{Mode: overlayWritableDir, HostDir: "/ov"}}, "", 7, 300, "apptainer", nil); other.OverlayStageDir != "" {
+		t.Fatalf("writable-dir holder record has a stage dir %q", other.OverlayStageDir)
+	}
+
+	// The holder's fuse-overlayfs mounts <stage>/upper, which starter sees at overlay-images/0.
+	imgRel := "var/lib/apptainer/mnt/session/overlay-images/0"
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(starterDir, "root", imgRel)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(stage, filepath.Join(starterDir, "root", imgRel)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fuseDir, "cmdline"), []byte("fuse-overlayfs\x00-o\x00upperdir=/"+imgRel+"/upper\x00/merged\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(payloadDir, "mountinfo"), []byte("1914 1730 0:115 / / rw,nosuid,nodev - fuse fuse rw,user_id=1001\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ov, err := inspectOverlay(301, 300, &rec)
+	if err != nil {
+		t.Fatalf("inspect restored holder: %v", err)
+	}
+	if ov.Mode != overlayWritableTmpfs || ov.HostDir != "" || ov.Backend != "fuse-overlayfs" ||
+		ov.HostUpperPath != filepath.Join(stage, "upper") || ov.UpperBytes != 8 {
+		t.Fatalf("restored holder overlay = %+v", ov)
+	}
+	// The next restore stages it again, in a new directory.
+	next := specFromLaunchRecord(&rec)
+	next.Overlay = ov
+	if got := rewriteHolderOverlayArgs(next.ContainerArgs, next.Overlay, "/new-stage"); !slices.Equal(got, []string{"--bind", "/scratch", "--overlay", "/new-stage"}) {
+		t.Fatalf("second holder args = %q", got)
+	}
+
+	// A stage dir that is not the live upper of the container is refused.
+	otherStage := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(otherStage, "upper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bad := rec
+	bad.OverlayStageDir = otherStage
+	if _, err := inspectOverlay(301, 300, &bad); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("foreign stage dir: got %v, want FailedPrecondition", err)
+	}
+	bad.OverlayStageDir = "rel/stage"
+	if _, err := inspectOverlay(301, 300, &bad); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("relative stage dir: got %v, want FailedPrecondition", err)
 	}
 }

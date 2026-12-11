@@ -283,23 +283,7 @@ waitReady:
 
 	var recordPath string
 	if jobID > 0 && cmd.Process.Pid > 1 {
-		rec := launchRecord{
-			Version:         1,
-			JobID:           strconv.FormatUint(uint64(jobID), 10),
-			StarterPID:      cmd.Process.Pid,
-			Binary:          bin,
-			Subcommand:      spec.Subcommand,
-			ContainerArgs:   holderOverlayArgs,
-			ImagePath:       spec.ImagePath,
-			PayloadArgv:     spec.PayloadArgv,
-			WorkDir:         spec.WorkDir,
-			Env:             cmd.Env,
-			GPUEnabled:      spec.GPUEnabled,
-			PidShimInjected: spec.PidShimInjected,
-		}
-		if rec.Subcommand == "" {
-			rec.Subcommand = "exec"
-		}
+		rec := holderLaunchRecord(spec, stageDir, jobID, cmd.Process.Pid, bin, cmd.Env)
 		if raw, merr := json.MarshalIndent(rec, "", "  "); merr == nil {
 			p := filepath.Join(recordDir, fmt.Sprintf("cedana-apptainer-%d-%d.json", jobID, cmd.Process.Pid))
 			if os.WriteFile(p, raw, 0o600) == nil {
@@ -315,4 +299,32 @@ waitReady:
 		RecordPath: recordPath,
 		done:       done,
 	}, nil
+}
+
+// holderLaunchRecord builds the launch record of a restore holder, which a later dump of the
+// restored job reads. It records the checkpoint's ContainerArgs, not the holder's rewritten
+// ones: for --writable-tmpfs, the holder's --overlay <stageDir> names a directory that is
+// removed when the holder stops, so OverlayStageDir marks it as temporary instead.
+func holderLaunchRecord(spec *containerSpec, stageDir string, jobID uint32, starterPID int, bin string, env []string) launchRecord {
+	rec := launchRecord{
+		Version:         1,
+		JobID:           strconv.FormatUint(uint64(jobID), 10),
+		StarterPID:      starterPID,
+		Binary:          bin,
+		Subcommand:      spec.Subcommand,
+		ContainerArgs:   append([]string(nil), spec.ContainerArgs...),
+		ImagePath:       spec.ImagePath,
+		PayloadArgv:     spec.PayloadArgv,
+		WorkDir:         spec.WorkDir,
+		Env:             env,
+		GPUEnabled:      spec.GPUEnabled,
+		PidShimInjected: spec.PidShimInjected,
+	}
+	if spec.Overlay != nil && spec.Overlay.Mode == overlayWritableTmpfs {
+		rec.OverlayStageDir = stageDir
+	}
+	if rec.Subcommand == "" {
+		rec.Subcommand = "exec"
+	}
+	return rec
 }
