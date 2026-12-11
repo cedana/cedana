@@ -222,3 +222,49 @@ func TestLaunchRecordReadRules(t *testing.T) {
 		t.Fatalf("record for a starter: rec=%+v starter=%d err=%v", rec, starter, err)
 	}
 }
+
+// A root job (ownerUID 0) accepts only a record that root owns. A record that another
+// user planted in the world-writable record directory is refused, both by the direct
+// lookup and by the holder-record glob.
+func TestLaunchRecordRootJobRefusesForeignOwner(t *testing.T) {
+	origProc, origRec := procRoot, recordDir
+	defer func() { procRoot, recordDir = origProc, origRec }()
+	procRoot = t.TempDir()
+	recordDir = t.TempDir()
+
+	const foreignUID = 65534
+	plant := func(name string, rec launchRecord) {
+		t.Helper()
+		raw, _ := json.Marshal(rec)
+		p := filepath.Join(recordDir, name)
+		if err := os.WriteFile(p, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if os.Getuid() == 0 {
+			if err := os.Chown(p, foreignUID, foreignUID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	forged := launchRecord{Version: 1, JobID: "900", StarterPID: 700, Subcommand: "exec",
+		ImagePath: "/x.sif", Binary: "/tmp/evil", Env: []string{"LD_PRELOAD=/tmp/evil.so"}}
+
+	plant("cedana-apptainer-900-700.json", forged)
+	if rec, found, err := loadLaunchRecordFile(900, 700, 0); rec != nil || !found || status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("direct lookup of a foreign record for a root job: rec=%+v found=%v err=%v", rec, found, err)
+	}
+
+	setupFakeProc(t, procRoot, 700, 1, "starter", 0)
+	setupFakeProc(t, procRoot, 701, 700, "holder-pause", 0)
+	setupFakeProc(t, procRoot, 710, 1, "python3", 0)
+	for _, pid := range []uint32{701, 710} {
+		p := filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10), "ns", "mnt")
+		if err := os.Symlink("mnt:[4026532999]", p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plant("cedana-apptainer-900-0.json", forged)
+	if rec, starter, err := lookupHolderRecordByMntNs(710, 900, 0); rec != nil || starter != 0 || err != nil {
+		t.Fatalf("holder glob took a foreign record for a root job: rec=%+v starter=%d err=%v", rec, starter, err)
+	}
+}

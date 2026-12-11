@@ -226,7 +226,10 @@ func readRecordNoFollow(p string, ownerUID uint32) ([]byte, error) {
 	if (st.Mode & syscall.S_IFMT) != syscall.S_IFREG {
 		return nil, status.Errorf(codes.PermissionDenied, "launch record %s is not a regular file", p)
 	}
-	if st.Uid != ownerUID && ownerUID != 0 {
+	// Records live in a world-writable directory. The owner check applies to root jobs
+	// too: a root job's record must be owned by root, else any local user can plant a
+	// record whose binary and env a root restore then executes.
+	if st.Uid != ownerUID {
 		return nil, status.Errorf(codes.PermissionDenied, "launch record %s owned by uid %d, expected %d", p, st.Uid, ownerUID)
 	}
 	return io.ReadAll(io.LimitReader(f, maxLaunchRecordBytes))
