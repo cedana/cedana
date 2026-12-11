@@ -1,6 +1,7 @@
 package apptainer
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,9 +23,10 @@ func setFakeNsLinks(t *testing.T, pdir string, links map[string]string) {
 }
 
 func TestInspectNamespacesAllModesAndCNIRefusal(t *testing.T) {
-	origProc := procRoot
-	defer func() { procRoot = origProc }()
+	origProc, origSysV := procRoot, sysvIPCObjectsFn
+	defer func() { procRoot, sysvIPCObjectsFn = origProc, origSysV }()
 	procRoot = t.TempDir()
+	sysvIPCObjectsFn = func(uint32) (int, error) { return 0, nil }
 
 	uid := uint32(os.Getuid())
 	shellDir := setupFakeProc(t, procRoot, 400, 1, "bash", uid)
@@ -167,5 +169,75 @@ func TestRefuseUserNamespaceOutside(t *testing.T) {
 		if err != nil && (status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), tc.hint)) {
 			t.Errorf("%s: %v, want FailedPrecondition with %q", tc.name, err, tc.hint)
 		}
+	}
+}
+
+// An --ipc container whose IPC namespace holds SysV objects is refused: criu swrk runs in that
+// namespace and does not save them. One with none is dumped, and so is one whose objects the
+// engine cannot count (it warns).
+func TestInspectNamespacesRefusesSysVIPCObjects(t *testing.T) {
+	origProc, origFn := procRoot, sysvIPCObjectsFn
+	defer func() { procRoot, sysvIPCObjectsFn = origProc, origFn }()
+	procRoot = t.TempDir()
+	uid := uint32(os.Getuid())
+	shellDir := setupFakeProc(t, procRoot, 400, 1, "bash", uid)
+	payloadDir := setupFakeProc(t, procRoot, 401, 400, "python3", uid)
+	setFakeNsLinks(t, shellDir, map[string]string{"ipc": "ipc:[1001]"})
+	setFakeNsLinks(t, payloadDir, map[string]string{"ipc": "ipc:[2001]"})
+
+	var asked uint32
+	for _, c := range []struct {
+		n       int
+		err     error
+		refused bool
+	}{{0, nil, false}, {3, nil, true}, {0, errors.New("EPERM"), false}} {
+		sysvIPCObjectsFn = func(pid uint32) (int, error) { asked = pid; return c.n, c.err }
+		ns, err := inspectNamespaces(401, 400, &launchRecord{})
+		if asked != 401 {
+			t.Fatalf("counted the SysV objects of pid %d, want the payload 401", asked)
+		}
+		if c.refused {
+			if status.Code(err) != codes.FailedPrecondition {
+				t.Fatalf("n=%d: err=%v, want FailedPrecondition", c.n, err)
+			}
+			continue
+		}
+		if err != nil || ns == nil || !ns.IPC {
+			t.Fatalf("n=%d err=%v: ns=%+v err=%v, want IPC dumped", c.n, c.err, ns, err)
+		}
+	}
+}
+
+func TestCountSysVIPCEntries(t *testing.T) {
+	header := "       key      semid perms      nsems   uid   gid  cuid  cgid      otime      ctime\n"
+	if got := countSysVIPCEntries([]byte(header)); got != 0 {
+		t.Fatalf("header only: %d", got)
+	}
+	two := header +
+		"         0          0   600          1  1000  1000  1000  1000          0 1700000000\n" +
+		"  12345678          1   600          4  1000  1000  1000  1000          0 1700000000\n"
+	if got := countSysVIPCEntries([]byte(two)); got != 2 {
+		t.Fatalf("two sets: %d", got)
+	}
+}
+
+// The real count joins the IPC namespace, which needs CAP_SYS_ADMIN.
+func TestSysVIPCObjectsOwnNamespace(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("needs root: setns(CLONE_NEWIPC)")
+	}
+	origProc := procRoot
+	defer func() { procRoot = origProc }()
+	procRoot = "/proc"
+	want := 0
+	for _, kind := range []string{"sem", "msg", "shm"} {
+		b, err := os.ReadFile("/proc/sysvipc/" + kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want += countSysVIPCEntries(b)
+	}
+	if got, err := sysvIPCObjects(uint32(os.Getpid())); err != nil || got != want {
+		t.Fatalf("sysvIPCObjects(self)=%d err=%v, want %d", got, err, want)
 	}
 }

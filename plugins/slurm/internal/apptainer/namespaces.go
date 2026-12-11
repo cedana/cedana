@@ -6,10 +6,13 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/rs/zerolog/log"
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -75,6 +78,77 @@ func refuseUserNamespaceOutside(n *namespaceSpec, callerUID, jobUID uint32) erro
 	return status.Errorf(codes.FailedPrecondition,
 		"apptainer container runs in a user namespace that the dump engine (uid %d) does not join, and CRIU cannot dump it from outside: %s",
 		callerUID, hint)
+}
+
+// sysvIPCObjectsFn counts the SysV IPC objects in the IPC namespace of a PID. Overridden in tests.
+var sysvIPCObjectsFn = sysvIPCObjects
+
+// refuseSysVIPCObjects fails a dump of an --ipc container whose IPC namespace holds SysV
+// semaphore sets, message queues or shared memory segments. cedana-nsenter runs criu swrk in
+// that namespace, so CRIU sees it as its own and does not save its contents, and the restore
+// holder starts with an empty one. When the engine cannot join the namespace to count them it
+// logs a warning and continues.
+func refuseSysVIPCObjects(payloadPID uint32) error {
+	n, err := sysvIPCObjectsFn(payloadPID)
+	if err != nil {
+		log.Warn().Err(err).Uint32("pid", payloadPID).
+			Msg("cannot count the SysV IPC objects of the Apptainer container's IPC namespace; CRIU does not save them")
+		return nil
+	}
+	if n > 0 {
+		return status.Errorf(codes.FailedPrecondition,
+			"apptainer container (--ipc or --containall) has %d SysV IPC objects (semaphores, message queues or shared memory) that CRIU cannot save from inside its IPC namespace; run the job without --ipc to checkpoint it",
+			n)
+	}
+	return nil
+}
+
+// sysvIPCObjects counts the entries of /proc/sysvipc/{sem,msg,shm} in the IPC namespace of
+// pid. Those files show the IPC namespace of the reading thread, so the count runs on a
+// thread that joins the namespace. The thread is not used again: the goroutine ends while it
+// is locked, and the Go runtime then ends the thread.
+func sysvIPCObjects(pid uint32) (int, error) {
+	f, err := os.Open(filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10), "ns", "ipc"))
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	type result struct {
+		n   int
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		runtime.LockOSThread() // no unlock
+		if err := unix.Setns(int(f.Fd()), unix.CLONE_NEWIPC); err != nil {
+			ch <- result{err: fmt.Errorf("join the IPC namespace of pid %d: %w", pid, err)}
+			return
+		}
+		n := 0
+		for _, kind := range []string{"sem", "msg", "shm"} {
+			b, err := os.ReadFile("/proc/sysvipc/" + kind)
+			if err != nil {
+				ch <- result{err: err}
+				return
+			}
+			n += countSysVIPCEntries(b)
+		}
+		ch <- result{n: n}
+	}()
+	r := <-ch
+	return r.n, r.err
+}
+
+// countSysVIPCEntries counts the object lines of a /proc/sysvipc file: every non-empty line
+// after the header.
+func countSysVIPCEntries(b []byte) int {
+	n := 0
+	for i, line := range strings.Split(string(b), "\n") {
+		if i > 0 && strings.TrimSpace(line) != "" {
+			n++
+		}
+	}
+	return n
 }
 
 func readNsLink(pid uint32, nsType string) string {
@@ -228,6 +302,9 @@ func inspectNamespaces(payloadPID, shellPID uint32, rec *launchRecord) (*namespa
 		if cur := readNsLink(payloadPID, "ipc"); cur != "" && cur != ref {
 			spec.IPC = true
 			anyIsolated = true
+			if err := refuseSysVIPCObjects(payloadPID); err != nil {
+				return nil, err
+			}
 		}
 	}
 
