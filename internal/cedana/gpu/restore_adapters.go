@@ -118,7 +118,8 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 			return true
 		})
 
-		key := strings.TrimPrefix(fmt.Sprintf(CONTROLLER_SHM_FILE_FORMATTER, state.GPUID), "/")
+		shmPath := filepath.Join(resolveGPUShmDir(state), "cedana-gpu."+state.GPUID)
+		key := strings.TrimPrefix(shmPath, "/")
 		fd := int32(3 + len(opts.ExtraFiles))
 
 		if _, ok := opts.InheritFdMap[key]; ok {

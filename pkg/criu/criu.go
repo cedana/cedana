@@ -1,7 +1,6 @@
 package criu
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -38,6 +36,11 @@ type Criu struct {
 	// then given SWRK_FAIL_GRACE to finish its own teardown before it is killed, as its restore
 	// teardown blocks forever once the restored tasks were killed while it still traced them.
 	failed bool
+
+	// Optional launcher customizing how criu swrk is spawned and waited on.
+	launcher SwrkLauncher
+	session  SwrkSession
+	restored *RestoredProcess
 }
 
 // SWRK_FAIL_GRACE is how long a failed operation waits for swrk to exit before killing it.
@@ -58,6 +61,10 @@ func (c *Criu) SetCriuPath(path string) {
 
 // Prepare sets up everything for the RPC communication to CRIU
 func (c *Criu) Prepare(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, extraFiles ...*os.File) error {
+	return c.prepareForReq(ctx, criu.CriuReqType_EMPTY, stdin, stdout, stderr, extraFiles...)
+}
+
+func (c *Criu) prepareForReq(ctx context.Context, reqType criu.CriuReqType, stdin io.Reader, stdout, stderr io.Writer, extraFiles ...*os.File) error {
 	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_SEQPACKET|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
 		return err
@@ -72,12 +79,14 @@ func (c *Criu) Prepare(ctx context.Context, stdin io.Reader, stdout, stderr io.W
 	srv := os.NewFile(uintptr(fds[1]), "criu-xprt-srv")
 	defer srv.Close()
 
-	args := []string{"swrk", strconv.Itoa(3 + len(extraFiles))}
-	cmd := exec.CommandContext(ctx, c.swrkPath, args...)
+	cmd, err := c.buildSwrkCmd(ctx, reqType, srv, extraFiles)
+	if err != nil {
+		clnNet.Close()
+		return err
+	}
 	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	cmd.Env = criuEnv()
 
 	// Keep what swrk says for the error if it fails, when nobody else is listening. A pipe of
 	// our own, as a writer would have exec copying in a goroutine that outlives Process.Wait.
@@ -88,13 +97,10 @@ func (c *Criu) Prepare(ctx context.Context, stdin io.Reader, stdout, stderr io.W
 		c.swrkStderr, stderrW, err = os.Pipe()
 		if err != nil {
 			clnNet.Close()
+			c.closeSession()
 			return err
 		}
 		cmd.Stderr = stderrW
-	}
-	cmd.ExtraFiles = append(extraFiles, srv)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Pdeathsig: syscall.SIGKILL, // kill even if server dies suddenly
 	}
 
 	// Pin this goroutine to its OS thread so that Pdeathsig does not
@@ -109,6 +115,7 @@ func (c *Criu) Prepare(ctx context.Context, stdin io.Reader, stdout, stderr io.W
 	if err != nil {
 		runtime.UnlockOSThread()
 		clnNet.Close()
+		c.closeSession()
 		if c.swrkStderr != nil {
 			c.swrkStderr.Close()
 			c.swrkStderr = nil
@@ -118,6 +125,9 @@ func (c *Criu) Prepare(ctx context.Context, stdin io.Reader, stdout, stderr io.W
 
 	c.swrkCmd = cmd
 	c.swrkSk = clnNet.(*net.UnixConn)
+	if c.session != nil {
+		c.session.OnStarted(ctx, cmd.Process)
+	}
 
 	// Read as it comes, or swrk blocks on a full pipe before it can answer
 	if c.swrkStderr != nil {
@@ -132,11 +142,22 @@ func (c *Criu) Prepare(ctx context.Context, stdin io.Reader, stdout, stderr io.W
 // Cleanup cleans up
 func (c *Criu) Cleanup() error {
 	var errs []error
+	defer c.closeSession()
 	if c.swrkCmd != nil {
 		if err := c.swrkSk.Close(); err != nil {
 			errs = append(errs, err)
 		}
 		c.swrkSk = nil
+		if c.restored != nil {
+			if c.swrkStderr != nil {
+				c.swrkStderr.Close()
+				<-c.swrkSaid
+				c.swrkStderr = nil
+			}
+			c.swrkCmd = nil
+			runtime.UnlockOSThread()
+			return errors.Join(errs...)
+		}
 		// XXX: We don't use s.swrkCmd.Wait() because it can hang forever
 		// since the stdin, stdout, and stderr copy might not be over.
 		type waited struct {
@@ -209,31 +230,13 @@ func externalsToConfig(opts *criu.CriuOpts) (string, error) {
 	}
 	defer f.Close()
 
-	var buf bytes.Buffer
-	if prev := opts.GetConfigFile(); prev != "" {
-		b, err := os.ReadFile(prev)
-		if err != nil {
-			return f.Name(), fmt.Errorf("read CRIU config file %s: %w", prev, err)
-		}
-		buf.Write(b)
-		if len(b) > 0 && b[len(b)-1] != '\n' {
-			buf.WriteByte('\n')
-		}
-	}
-
-	inline := opts.External[:0]
-	for _, k := range opts.External {
-		if configSafe(k) {
-			fmt.Fprintf(&buf, "external %s\n", k)
-		} else {
-			inline = append(inline, k)
-		}
-	}
-	if _, err := f.Write(buf.Bytes()); err != nil {
+	buf, err := ExternalsConfig(opts)
+	if err != nil {
 		return f.Name(), err
 	}
-
-	opts.External = inline
+	if _, err := f.Write(buf); err != nil {
+		return f.Name(), err
+	}
 	opts.ConfigFile = proto.String(f.Name())
 	return f.Name(), nil
 }
@@ -345,7 +348,7 @@ func (c *Criu) doSwrkWithResp(
 		req.Features = features
 	}
 
-	err := c.Prepare(ctx, stdin, stdout, stderr, extraFiles...)
+	err := c.prepareForReq(ctx, reqType, stdin, stdout, stderr, extraFiles...)
 	if err != nil {
 		return nil, err
 	}
@@ -392,16 +395,14 @@ func (c *Criu) doSwrkWithResp(
 		}
 	}
 
-	if opts != nil {
-		opts.External = dedupe(opts.External)
-		cfgPath, err := externalsToConfig(opts)
-		if cfgPath != "" {
-			defer os.Remove(cfgPath)
-		}
-		if err != nil {
-			return nil, err
-		}
+	wireOpts, cleanupCfg, err := c.prepareWireOpts(opts)
+	if cleanupCfg != nil {
+		defer cleanupCfg()
 	}
+	if err != nil {
+		return nil, err
+	}
+	req.Opts = wireOpts
 
 	for {
 		// Notify replies (query-ext-files) carry only the post-seize delta,
@@ -432,6 +433,14 @@ func (c *Criu) doSwrkWithResp(
 
 		respType := resp.GetType()
 		if respType != criu.CriuReqType_NOTIFY {
+			if c.session != nil {
+				rp, err := c.session.OnResponse(resp)
+				if err != nil {
+					c.failed = true
+					return resp, err
+				}
+				c.restored = rp
+			}
 			break
 		}
 		if nfy == nil {
@@ -439,6 +448,11 @@ func (c *Criu) doSwrkWithResp(
 		}
 
 		notify := resp.GetNotify()
+		pid, err := c.notifyPID(notify.GetScript(), notify.GetPid())
+		if err != nil {
+			c.failed = true
+			return resp, err
+		}
 
 		// Only query-ext-files expects anything back other than an ack.
 		var replyOpts *criu.CriuOpts
@@ -451,13 +465,13 @@ func (c *Criu) doSwrkWithResp(
 		case "pre-restore":
 			err = nfy.PreRestore(ctx, opts)
 		case "post-restore":
-			err = nfy.PostRestore(ctx, notify.GetPid())
+			err = nfy.PostRestore(ctx, pid)
 		case "network-lock":
 			err = nfy.NetworkLock(ctx)
 		case "network-unlock":
 			err = nfy.NetworkUnlock(ctx)
 		case "setup-namespaces":
-			err = nfy.SetupNamespaces(ctx, notify.GetPid())
+			err = nfy.SetupNamespaces(ctx, pid)
 		case "post-setup-namespaces":
 			err = nfy.PostSetupNamespaces(ctx)
 		case "pre-resume":
@@ -465,7 +479,7 @@ func (c *Criu) doSwrkWithResp(
 		case "post-resume":
 			err = nfy.PostResume(ctx)
 		case "skip-namespaces":
-			err = nfy.SkipNamespaces(ctx, notify.GetPid())
+			err = nfy.SkipNamespaces(ctx, pid)
 		case "query-ext-files":
 			var external []string
 			external, err = nfy.QueryExtFiles(ctx)
@@ -503,6 +517,26 @@ func (c *Criu) doSwrkWithResp(
 	}
 
 	return resp, nil
+}
+
+// notifyPID returns the host PID for the PID that a notify message carries. A callback signals
+// or attaches to that PID (the GPU controller does both), so a PID that criu swrk reports from
+// inside another PID namespace must not reach it untranslated.
+func (c *Criu) notifyPID(script string, pid int32) (int32, error) {
+	switch script {
+	case "post-restore", "setup-namespaces", "skip-namespaces":
+	default:
+		return pid, nil
+	}
+	t, ok := c.session.(SwrkPIDTranslator)
+	if !ok || pid <= 0 {
+		return pid, nil
+	}
+	host, err := t.HostPID(pid)
+	if err != nil {
+		return 0, fmt.Errorf("%s notify: host PID of pid %d in the criu PID namespace: %w", script, pid, err)
+	}
+	return host, nil
 }
 
 // Dump dumps a process

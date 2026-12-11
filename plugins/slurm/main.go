@@ -7,7 +7,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/cedana/cedana/plugins/slurm/cmd"
+	"github.com/cedana/cedana/plugins/slurm/internal/apptainer"
 	"github.com/cedana/cedana/plugins/slurm/internal/cgroup"
+	"github.com/cedana/cedana/plugins/slurm/internal/credentials"
 	"github.com/cedana/cedana/plugins/slurm/internal/defaults"
 	"github.com/cedana/cedana/plugins/slurm/internal/filesystem"
 	"github.com/cedana/cedana/plugins/slurm/internal/job"
@@ -42,6 +44,7 @@ var (
 		job.SetPIDForDump,
 		job.GetSlurmJobForDump,
 		job.DumpSlurmScript,
+		apptainer.PrepareApptainerForDump,
 
 		// TODO: this needs to be smarter (and not always modify CRIU opts)
 		// Otherwise it causes `operation failed (msg:Error (compel/src/lib/infect.c:262): Unseizable non-zombie 2443832 found`
@@ -54,6 +57,12 @@ var (
 		filesystem.DumpPrivateMounts, // depends on the above
 
 		network.LockNetworkBeforeDump,
+
+		// Last of this plugin, so that its query-ext-files callback runs before those of the
+		// adapters above. The callbacks of the core adapters (GPU, process, barrier) are
+		// included later and run before it. CRIU waits for each reply before it dumps
+		// memory, so the check of each seized task still comes before a memory dump.
+		credentials.CheckCredentialsAfterSeize,
 	}
 
 	RestoreMiddleware types.Middleware[types.Restore] = types.Middleware[types.Restore]{
@@ -62,6 +71,7 @@ var (
 		job.GetSlurmJobForRestore,
 		job.RestoreSlurmScript,
 		cgroup.ApplyCgroupsOnRestore,
+		apptainer.StartHolderForRestore,
 
 		// Mirrors how external namespaces were handled on dump
 		namespaces.InheritRecognizedNamespacesForRestore,

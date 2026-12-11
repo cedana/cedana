@@ -51,6 +51,9 @@ type (
 		// Requires CAP_SYS_PTRACE,CAP_DAC_READ_SEARCH,CAP_CHECKPOINT_RESTORE on the cedana-slurm binary.
 		// Can also be set with CEDANA_SLURM_UNPRIVILEGED=1.
 		Unprivileged bool `json:"unprivileged" key:"unprivileged" yaml:"unprivileged" mapstructure:"unprivileged"`
+		// Apptainer enables Apptainer/Singularity checkpoint/restore in SLURM jobs (read with ApptainerEnabled).
+		// Defaults to true when omitted or null. Can also be set with CEDANA_SLURM_APPTAINER in the daemon's environment.
+		Apptainer *bool `json:"apptainer" key:"apptainer" yaml:"apptainer" mapstructure:"apptainer" env_aliases:"CEDANA_SLURM_APPTAINER"`
 		// DBHost is the hostname of the slurmdbd database server
 		DBHost string `json:"db_host" key:"db_host" yaml:"db_host" mapstructure:"db_host"`
 		// DBSocket is the socket path of the slurmdbd database server (if using UNIX socket connection)
@@ -218,3 +221,9 @@ type (
 		SockAddr string `json:"sock_addr" key:"sock_addr" yaml:"sock_addr" mapstructure:"sock_addr"`
 	}
 )
+
+// ApptainerEnabled reports whether the Apptainer integration is on: true unless
+// Apptainer is set to false.
+func (s Slurm) ApptainerEnabled() bool {
+	return s.Apptainer == nil || *s.Apptainer
+}

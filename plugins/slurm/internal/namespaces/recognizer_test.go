@@ -402,8 +402,8 @@ func TestUnescapeMountinfo(t *testing.T) {
 		`/not\9zzoctal`:     `/not\9zzoctal`,
 	}
 	for in, expected := range tests {
-		if got := unescapeMountinfo(in); got != expected {
-			t.Errorf("unescapeMountinfo(%q) = %q, expected %q", in, got, expected)
+		if got := UnescapeMountinfo(in); got != expected {
+			t.Errorf("UnescapeMountinfo(%q) = %q, expected %q", in, got, expected)
 		}
 	}
 }

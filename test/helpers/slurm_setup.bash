@@ -962,6 +962,14 @@ install_cedana_in_slurm() {
     fi
 
     local bins=("$cedana_bin" "$criu_bin" "$cedana_slurm_bin" "$cedana_task_bin")
+    local helper_bin
+    for helper_bin in \
+        /usr/local/bin/cedana-nsenter \
+        /usr/local/bin/cedana-apptainer-helper; do
+        if [ -f "$helper_bin" ]; then
+            bins+=("$helper_bin")
+        fi
+    done
     if [ "${GPU:-0}" = "1" ]; then
         # `cedana run -g` spawns this; libcedana-gpu.so alone is not enough.
         if [ ! -x /usr/local/bin/cedana-gpu-controller ]; then

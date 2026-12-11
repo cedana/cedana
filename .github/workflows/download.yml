@@ -823,6 +823,9 @@ jobs:
             "cedana-slurm"
             "spank_cedana.so"
             "cedana-slurm-task"
+            "cedana-nsenter"
+            "cedana-apptainer-helper"
+            "libcedana-apptainer.so"
           )
           for binary in "${BINARIES[@]}"; do
             # Retry: the propagator occasionally refuses a request (e.g. a 401), for no reason

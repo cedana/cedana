@@ -117,6 +117,10 @@ func AddRecognizedExternalNamespacesForDump(next types.Dump) types.Dump {
 
 		for _, ns := range recognized {
 			name := configs.NsName(ns.Type)
+			if opts.CRIU != nil && opts.CRIU.EntersNamespace(name) {
+				log.Debug().Str("ns", name).Msg("namespace entered by CRIU launcher; skipping external namespace registration")
+				continue
+			}
 
 			log := log.With().Str("holder", string(ns.Holder)).Str("path", ns.Path).Uint64("inode", ns.Inode).Logger()
 

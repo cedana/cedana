@@ -42,4 +42,10 @@ const (
 	// plugin's GPU interception). Sent to the GPU controller on attach, which confines the
 	// container's GPU workers to them.
 	GPU_RUN_DEVICE_MINORS_CONTEXT_KEY
+
+	// bool: the process runs below the process that has the GPU controller attached (such as a
+	// payload in a container that a GPU-attached batch shell started). Set by the plugin that
+	// knows it (see the slurm plugin's Apptainer dump), so that the GPU dump, freeze and
+	// unfreeze adapters use the controller of the nearest ancestor. Without it the lookup is exact.
+	GPU_ATTACHED_ANCESTOR_CONTEXT_KEY
 )

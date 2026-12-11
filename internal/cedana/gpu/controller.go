@@ -47,12 +47,12 @@ const (
 	CONTROLLER_SHM_FILE_FORMATTER     = "/dev/shm/cedana-gpu.%s"
 	CONTROLLER_SHM_FILE_PATTERN       = "/dev/shm/cedana-gpu.(.*)"
 	CONTROLLER_HOSTMEM_FILE_FORMATTER = "/dev/shm/cedana-gpu.%s.misc/hostmem-%d"
-	CONTROLLER_HOSTMEM_FILE_PATTERN   = "/dev/shm/cedana-gpu.(.*).misc/hostmem-(\\d+)"
+	CONTROLLER_HOSTMEM_FILE_PATTERN   = "/(?:[^/]+/)*cedana-gpu\\.([^/]+)\\.misc/hostmem-(\\d+)$"
 	CONTROLLER_MISC_DIR_FORMATTER     = "/dev/shm/cedana-gpu.%s.misc"
 	// Files registered host memory is moved onto when the application sets
 	// CEDANA_GPU_HOSTREG_THP: "cedana-hostreg-<pid>-<n>-<size in hex>" in the controller's directory
 	CONTROLLER_HOSTREG_FILE_FORMATTER      = "/dev/shm/cedana-gpu.%s.misc/%s"
-	CONTROLLER_HOSTREG_FILE_PATTERN        = "/dev/shm/cedana-gpu.(.*).misc/(cedana-hostreg-\\d+-\\d+-([0-9a-f]+))$"
+	CONTROLLER_HOSTREG_FILE_PATTERN        = "/(?:[^/]+/)*cedana-gpu\\.([^/]+)\\.misc/(cedana-hostreg-\\d+-\\d+-([0-9a-f]+))$"
 	CONTROLLER_BOOKING_LOCK_FILE_FORMATTER = "/dev/shm/cedana-gpu.%s.booking"
 	CONTROLLER_TERMINATE_SIGNAL            = syscall.SIGTERM
 	CONTROLLER_RESTORE_NEW_PID_SIGNAL      = syscall.SIGUSR1     // Signal to the restored process to notify it has a new PID
@@ -148,6 +148,27 @@ func (p *pool) Get(id string) *controller {
 	return c.(*controller)
 }
 
+// FindAncestor finds the GPU controller for pid or for its nearest ancestor. It is for a
+// wrapper launcher (such as a batch script invoking a container runtime) that attached the
+// controller to an outer shell while dump targets the inner payload PID; Find is exact.
+func (p *pool) FindAncestor(pid uint32) *controller {
+	if c := p.Find(pid); c != nil {
+		return c
+	}
+	cur := pid
+	for range 64 {
+		ppid, ok := readParentPID(cur)
+		if !ok || ppid <= 1 || ppid == cur {
+			break
+		}
+		if c := p.Find(ppid); c != nil {
+			return c
+		}
+		cur = ppid
+	}
+	return nil
+}
+
 // Finds the GPU controller for the attached PID
 func (p *pool) Find(attachedPID uint32) *controller {
 	var found *controller
@@ -160,6 +181,38 @@ func (p *pool) Find(attachedPID uint32) *controller {
 		return true
 	})
 	return found
+}
+
+// parentPIDFn reads the parent PID of pid from /proc. Overridden in unit tests.
+var parentPIDFn = readProcParentPID
+
+func readParentPID(pid uint32) (uint32, bool) {
+	return parentPIDFn(pid)
+}
+
+func readProcParentPID(pid uint32) (uint32, bool) {
+	if pid == 0 {
+		return 0, false
+	}
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		return 0, false
+	}
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		if !bytes.HasPrefix(line, []byte("PPid:")) {
+			continue
+		}
+		fields := bytes.Fields(line[len("PPid:"):])
+		if len(fields) == 0 {
+			return 0, false
+		}
+		var ppid uint32
+		if _, err := fmt.Sscanf(string(fields[0]), "%d", &ppid); err != nil {
+			return 0, false
+		}
+		return ppid, true
+	}
+	return 0, false
 }
 
 // Returns a list of all GPU controllers grouped by free, busy, and remaining.

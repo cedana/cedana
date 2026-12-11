@@ -59,6 +59,30 @@ func TestSlurmMountsNothingOfTheNode(t *testing.T) {
 	}
 }
 
+func TestSlurmMountsExcludesNonScratchTmpfs(t *testing.T) {
+	node := []mount{
+		{ID: 1, Device: "0:1", Root: "/", Mountpoint: "/", FSType: "ext4"},
+		{ID: 2, Device: "0:2", Root: "/", Mountpoint: "/dev/shm", FSType: "tmpfs"},
+	}
+	container := []mount{
+		{ID: 10, Device: "0:50", Root: "/", Mountpoint: "/", FSType: "fuse.squashfuse_ll"},
+		{ID: 11, Device: "0:51", Root: "/", Mountpoint: "/dev", FSType: "tmpfs"},
+		{ID: 12, Device: "0:52", Root: "/", Mountpoint: "/etc/resolv.conf", FSType: "tmpfs"},
+		{ID: 13, Device: "0:53", Root: "/", Mountpoint: "/tmp", FSType: "tmpfs"},
+		{ID: 14, Device: "0:54", Root: "/", Mountpoint: "/var/tmp", FSType: "tmpfs"},
+		{ID: 15, Device: "0:55", Root: "/", Mountpoint: "/dev/shm", FSType: "tmpfs"},
+	}
+	got := slurmMounts(container, node, 99)
+	if len(got) != 3 {
+		t.Fatalf("expected only /tmp, /var/tmp, /dev/shm, got %+v", got)
+	}
+	for _, m := range got {
+		if m.Mountpoint == "/dev" || m.Mountpoint == "/etc/resolv.conf" {
+			t.Fatalf("should not archive container internal mount %s", m.Mountpoint)
+		}
+	}
+}
+
 func TestSlurmMountsByPathAlone(t *testing.T) {
 	job := loadMountinfo(t, "job_container_tmpfs-job.mountinfo")
 
