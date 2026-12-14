@@ -77,11 +77,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cuda_version:
-          # - 12-2
-          # - 12-4
+        cuda_version: # the newest CUDA last
           - 12-8
           - 13-2
+          - 13-5
         cr:
           - default
           - streamer
@@ -101,25 +100,21 @@ jobs:
         exclude: # to reduce CI minutes
           - cr: streamer
             shard: 2
-          - cuda_version: 12-2
+          - cuda_version: 12-8
             cr: streamer
-          - cuda_version: 12-2
+          - cuda_version: 12-8
             cr: default
             arch: arm64
-          - cuda_version: 12-4
+          - cuda_version: 13-2
             cr: default
-          - cuda_version: 12-4
+            arch: arm64
+          - cuda_version: 13-2
             cr: streamer
             arch: amd64
-          - cuda_version: 12-8
-            cr: streamer
-          - cuda_version: 12-8
+          - cuda_version: 13-5
             cr: default
             arch: arm64
-          - cuda_version: 13-2
-            cr: default
-            arch: arm64
-          - cuda_version: 13-2
+          - cuda_version: 13-5
             cr: streamer
             arch: amd64
     container:
@@ -260,11 +255,11 @@ jobs:
           make test-regression DAEMON_MODE=${{ matrix.daemon }} TAGS="$TAGS" ARGS="$ARGS" PARALLELISM=$PARALLELISM RETRIES=$RETRIES DEBUG=$DEBUG FORMATTER=$FORMATTER
 
       - name: Run cuda-samples interception check
-        # Samples are CUDA 12.8-built. Run on the 12.8 runner, and on the 13.2
-        # runner for backward-compat (12.8 binaries under a newer driver).
+        # Samples are CUDA 12.8-built. Run on the 12.8 runner, and on the newer
+        # runners for backward-compat (12.8 binaries under a newer driver).
         # Missing samples auto-skip, so the same curated list is safe on both.
         # On shard 2, the shorter one.
-        if: ${{ !cancelled() && (matrix.cuda_version == '12-8' || matrix.cuda_version == '13-2') && matrix.cr == 'default' && matrix.arch == 'amd64' && matrix.shard == 2 }}
+        if: ${{ !cancelled() && (matrix.cuda_version == '12-8' || matrix.cuda_version == '13-2' || matrix.cuda_version == '13-5') && matrix.cr == 'default' && matrix.arch == 'amd64' && matrix.shard == 2 }}
         env:
           PARALLELISM: ${{ env.DEBUG == '1' && 1 || inputs.parallelism }}
         run: make test-regression DAEMON_MODE=${{ matrix.daemon }} TAGS=cuda-samples PARALLELISM=$PARALLELISM RETRIES=$RETRIES DEBUG=$DEBUG FORMATTER=$FORMATTER REPORT=report-cuda-samples
