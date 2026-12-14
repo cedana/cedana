@@ -901,7 +901,7 @@ jobs:
           sys.exit(1 if errors else 0)
           VALIDATE
 
-          bash test/fuzz/render.bash "$FUZZ_PLAN" /tmp/fuzz-rendered /data/cedana-samples
+          bash test/fuzz/render.bash "$FUZZ_PLAN" /tmp/fuzz-rendered /cedana-samples
 
           set +e
           bash test/fuzz/run.bash /tmp/fuzz-rendered /tmp/fuzz-results

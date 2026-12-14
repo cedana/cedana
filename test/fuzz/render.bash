@@ -10,7 +10,7 @@ set -euo pipefail
 
 PLAN="${1:?usage: render.bash <plan.json> <out_dir> [samples_dir]}"
 OUT_DIR="${2:?usage: render.bash <plan.json> <out_dir> [samples_dir]}"
-SAMPLES_DIR="${3:-/data/cedana-samples}"
+SAMPLES_DIR="${3:-/cedana-samples}"
 
 command -v jq >/dev/null || {
     echo "render: jq is required" >&2
