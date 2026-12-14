@@ -8,6 +8,35 @@ import (
 	"github.com/spf13/afero"
 )
 
+// OWN_TEMP_DIR_PREFIX starts the name of the directory UseOwnTempDir makes
+const OWN_TEMP_DIR_PREFIX = ".cedana-"
+
+// UseOwnTempDir makes a directory in the temporary directory and points TMPDIR at it, so the
+// temporary files this process and its children make (os.TempDir, os.CreateTemp) are kept apart
+// from everything else there. For a process doing one thing, like a CLI command: TMPDIR is
+// process-wide. The directory gets mode perm. The returned func restores TMPDIR and removes the
+// directory.
+func UseOwnTempDir(perm os.FileMode) (func(), error) {
+	dir, err := os.MkdirTemp("", OWN_TEMP_DIR_PREFIX)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(dir, perm); err != nil {
+		os.Remove(dir)
+		return nil, err
+	}
+	prev, had := os.LookupEnv("TMPDIR")
+	os.Setenv("TMPDIR", dir)
+	return func() {
+		if had {
+			os.Setenv("TMPDIR", prev)
+		} else {
+			os.Unsetenv("TMPDIR")
+		}
+		os.RemoveAll(dir)
+	}, nil
+}
+
 func SaveScriptToDump(script *os.File, fn string, fs ...afero.Fs) error {
 	var filesystem afero.Fs
 

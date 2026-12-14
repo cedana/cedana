@@ -436,3 +436,90 @@ func TestArchiveDirSkipsGPUController(t *testing.T) {
 		}
 	}
 }
+
+func TestNotArchivedEngineTmp(t *testing.T) {
+	src := t.TempDir()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(rel, content string) {
+		t.Helper()
+		must(os.MkdirAll(filepath.Join(src, filepath.Dir(rel)), 0o755))
+		must(os.WriteFile(filepath.Join(src, rel), []byte(content), 0o600))
+	}
+	write("marker", "job")
+	// The engine's working directory, at the top as with TMPDIR unset, with a staged checkpoint
+	write(".cedana-123/checkpoint/pages-1.img", string(make([]byte, 1<<16)))
+	// One deeper, as with a dump started by hand with TMPDIR=/tmp/work
+	write("work/.cedana-abc/checkpoint/pages-1.img", string(make([]byte, 1<<16)))
+	// Left by a dump that was killed
+	write(".cedana-old/checkpoint/pages-1.img", string(make([]byte, 1<<16)))
+	// The job's own, named like them but not one: a file at the top, a directory deeper down
+	write(".cedana-notes", "mine")
+	write("job/.cedana-789/data", "ours")
+
+	archived := func(skip skipFunc) (map[string]bool, uint64) {
+		t.Helper()
+		size, err := contentSize(src, skip)
+		must(err)
+		var buf bytes.Buffer
+		written, err := archiveDir(src, &buf, noLimit, skip)
+		must(err)
+		if written != size {
+			t.Errorf("archived %d bytes, contentSize said %d", written, size)
+		}
+		names := map[string]bool{}
+		tr := tar.NewReader(&buf)
+		for {
+			header, err := tr.Next()
+			if err != nil {
+				break
+			}
+			names[header.Name] = true
+		}
+		return names, size
+	}
+	stat := func(path string) os.FileInfo {
+		t.Helper()
+		info, err := os.Stat(path)
+		must(err)
+		return info
+	}
+	expect := func(name string, names map[string]bool, kept, skipped []string) {
+		t.Helper()
+		for _, k := range kept {
+			if !names[k] {
+				t.Errorf("engine's TMPDIR %s: %s was not archived", name, k)
+			}
+		}
+		for _, s := range skipped {
+			if names[s] {
+				t.Errorf("engine's TMPDIR %s: %s was archived", name, s)
+			}
+		}
+	}
+	jobs := []string{".", "marker", ".cedana-notes", "job/.cedana-789/data"}
+	top := []string{".cedana-123", ".cedana-123/checkpoint/pages-1.img", ".cedana-old", ".cedana-old/checkpoint/pages-1.img"}
+	deeper := []string{"work/.cedana-abc", "work/.cedana-abc/checkpoint/pages-1.img"}
+
+	// At the top of the mount: by identity, and the killed dump's by name. Nothing else, and the
+	// size counts only what's archived: "job", "mine", "ours", and the other dump's deeper down
+	names, size := archived(notArchived(stat(filepath.Join(src, ".cedana-123"))))
+	if size != 11+1<<16 {
+		t.Errorf("contentSize counted the engine's working directories: %d", size)
+	}
+	expect("at the top", names, append(jobs, deeper...), top)
+
+	// Deeper down: by identity only
+	names, _ = archived(notArchived(stat(filepath.Join(src, "work/.cedana-abc"))))
+	expect("deeper", names, jobs, append(top, deeper...))
+
+	// The mount itself (TMPDIR unset), elsewhere, or missing: only what's at the top by name
+	for name, engineTmp := range map[string]os.FileInfo{"the mount": stat(src), "elsewhere": stat(t.TempDir()), "missing": nil} {
+		names, _ := archived(notArchived(engineTmp))
+		expect(name, names, append(jobs, deeper...), top)
+	}
+}
