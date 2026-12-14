@@ -359,7 +359,7 @@ jobs:
       'runs-on={0}/{4}={1}-amd64{2}/tag=slurm-{3}',
       github.run_id,
       matrix.compute == 'CUDA' && inputs.runner_gpu || inputs.runner,
-      (matrix.compute == 'CUDA' && inputs.runner_gpu != inputs.runner) && '-cuda-12-4' || '',
+      (matrix.compute == 'CUDA' && inputs.runner_gpu != inputs.runner) && '-cuda-13-2' || '',
       matrix.nfs,
       matrix.compute == 'CUDA' && 'runner' || 'pool'
       ) }}
