@@ -262,22 +262,10 @@ _check_graph_siblings_job() {
 # Controller shutdown #
 #######################
 
-# The script outlives its CUDA process, and the GPU controller sends it SIGUSR2.
-# The wrapper of cedana-slurm makes the script ignore the signal. See CED-2541.
-# bats test_tags=run,samples
-@test "Run: a GPU job script that outlives its CUDA process ends COMPLETED 0" {
-    local script="$BATS_TEST_TMPDIR/exit-race.sbatch"
+# Submits a job script that prints "END rc=<exit code>" last, and checks it ends COMPLETED 0
+_check_gpu_job_script_completes() {
+    local script="$1"
     local job_id job_show exit_code host out_file output
-
-    cat >"$script" <<'EOF'
-#!/bin/bash
-#SBATCH --job-name=exit-race
-#SBATCH --output=exit-race-%j.out
-#SBATCH --gres=gpu:1
-trap 'echo "END rc=$?"' EXIT
-gpu_smr/mem-throughput-saxpy >/dev/null || exit $?
-sleep 1
-EOF
 
     job_id=$(slurm_submit_script "$script")
     [ -n "$job_id" ]
@@ -293,4 +281,56 @@ EOF
     out_file=$(grep -oP 'StdOut=\K\S+' <<<"$job_show" | head -1)
     output=$(docker exec "$host" cat "$out_file")
     [[ "$output" == *"END rc=0"* ]]
+}
+
+# bats test_tags=run,samples
+@test "Run: a GPU job script that outlives its CUDA process ends COMPLETED 0" {
+    local script="$BATS_TEST_TMPDIR/exit-race.sbatch"
+
+    cat >"$script" <<'EOF'
+#!/bin/bash
+#SBATCH --job-name=exit-race
+#SBATCH --output=exit-race-%j.out
+#SBATCH --gres=gpu:1
+trap 'echo "END rc=$?"' EXIT
+gpu_smr/mem-throughput-saxpy >/dev/null || exit $?
+sleep 1
+EOF
+
+    _check_gpu_job_script_completes "$script"
+}
+
+# bats test_tags=run,samples
+@test "Run: a GPU job script runs two CUDA processes one after the other" {
+    local script="$BATS_TEST_TMPDIR/sequential.sbatch"
+
+    cat >"$script" <<'EOF'
+#!/bin/bash
+#SBATCH --job-name=sequential
+#SBATCH --output=sequential-%j.out
+#SBATCH --gres=gpu:1
+trap 'echo "END rc=$?"' EXIT
+gpu_smr/mem-throughput-saxpy >/dev/null || exit $?
+sleep 2
+timeout 60 gpu_smr/mem-throughput-saxpy >/dev/null || exit $?
+EOF
+
+    _check_gpu_job_script_completes "$script"
+}
+
+# bats test_tags=run,samples
+@test "Run: a GPU job script runs under the interpreter its #! line names" {
+    local script="$BATS_TEST_TMPDIR/python.sbatch"
+
+    cat >"$script" <<'EOF'
+#!/usr/bin/env python3
+#SBATCH --job-name=python
+#SBATCH --output=python-%j.out
+#SBATCH --gres=gpu:1
+import subprocess
+subprocess.run(["gpu_smr/mem-throughput-saxpy"], check=True, stdout=subprocess.DEVNULL)
+print("END rc=0")
+EOF
+
+    _check_gpu_job_script_completes "$script"
 }
