@@ -65,6 +65,16 @@ on:
         description: "Suffix of the node image tags (cedana/cedana-slurm-node:<version><suffix>), from download.yml's output"
         required: false
         default: ""
+      fuzz_plan:
+        type: string
+        description: "Repo-relative path to a fuzzing run plan. Set, the matrix collapses to one leg running that plan instead of the test suites."
+        required: false
+        default: ""
+      fuzz_compute:
+        type: string
+        description: "Compute leg a fuzzing run uses: CPU or CUDA"
+        required: false
+        default: CPU
 
 env:
   CEDANA_URL: ${{ vars.CEDANA_URL }}
@@ -102,13 +112,38 @@ jobs:
     outputs:
       compat: ${{ steps.compat.outputs.legs }}
       suites: ${{ steps.compat.outputs.suites }}
+      compute: ${{ steps.compat.outputs.compute }}
+      unprivileged: ${{ steps.compat.outputs.unprivileged }}
+      nfs: ${{ steps.compat.outputs.nfs }}
     steps:
       - name: List versions to smoke-test
         id: compat
         env:
           SLURM_VERSIONS: ${{ inputs.slurm_versions }}
+          FUZZ_PLAN: ${{ inputs.fuzz_plan }}
+          FUZZ_COMPUTE: ${{ inputs.fuzz_compute }}
         run: |
           set -euo pipefail
+
+          # A fuzzing run wants one cluster, not a sweep: it varies what it submits,
+          # not how the cluster is built. Every dimension collapses to one value and
+          # no extra version legs are appended.
+          if [ -n "$FUZZ_PLAN" ]; then
+            {
+              echo "suites=[\"fuzz\"]"
+              echo "compute=[\"${FUZZ_COMPUTE}\"]"
+              echo "unprivileged=[\"0\"]"
+              echo "nfs=[\"no_root_squash\"]"
+              echo "legs=[]"
+            } >> "$GITHUB_OUTPUT"
+            echo "Fuzzing run: one ${FUZZ_COMPUTE} leg, plan $FUZZ_PLAN"
+            exit 0
+          fi
+
+          echo 'compute=["CPU","CUDA"]' >> "$GITHUB_OUTPUT"
+          echo 'unprivileged=["0","1"]' >> "$GITHUB_OUTPUT"
+          echo 'nfs=["root_squash","no_root_squash"]' >> "$GITHUB_OUTPUT"
+
           suites='["samples","preemption","namespace"]'
           echo "suites=$suites" >> "$GITHUB_OUTPUT"
 
@@ -360,20 +395,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        compute:
-          - CPU
-          - CUDA
+        # These three are ["CPU","CUDA"], ["0","1"] and both NFS modes on a normal run.
+        # A fuzzing run narrows each to one value (see the `versions` job).
+        compute: ${{ fromJSON(needs.versions.outputs.compute) }}
         # Swept version: the first entry. The `versions` job appends the rest below.
         slurm:
           - ${{ fromJSON(inputs.slurm_versions)[0] }}
         # The engine's slurm.unprivileged: "0" root dumps jobs (the default), "1" the job's user does.
         # The test jobs are submitted by an ordinary user (SLURM_SUBMIT_USER=cedana) on both.
-        unprivileged:
-          - "0"
-          - "1"
-        nfs:
-          - root_squash
-          - no_root_squash
+        unprivileged: ${{ fromJSON(needs.versions.outputs.unprivileged) }}
+        nfs: ${{ fromJSON(needs.versions.outputs.nfs) }}
         # Which tests the job runs (see the `versions` job).
         suite: ${{ fromJSON(needs.versions.outputs.suites) }}
         exclude:
@@ -833,6 +864,78 @@ jobs:
           fi
 
           exit "$test_exit_code"
+
+      # Not bats: the plan decides what runs, so run.bash drives the helpers directly.
+      - name: Run SLURM fuzzing
+        if: ${{ !cancelled() && steps.register.outcome == 'success' && matrix.suite == 'fuzz' }}
+        env:
+          CEDANA_CHECKPOINT_DIR: cedana://ci
+          CEDANA_BIN: /usr/local/bin/cedana
+          CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
+          SLURM_SAMPLES_DIR: ${{ github.workspace }}/cedana-samples/slurm
+          CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
+          GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
+          SLURM_SUBMIT_USER: cedana
+          FUZZ_PLAN: ${{ inputs.fuzz_plan }}
+        run: |
+          set -euo pipefail
+
+          if [ ! -f "$FUZZ_PLAN" ]; then
+            echo "No such plan: $FUZZ_PLAN" >&2
+            exit 1
+          fi
+
+          python3 -I - "$FUZZ_PLAN" <<'VALIDATE'
+          import json, sys
+
+          plan = json.load(open(sys.argv[1]))
+          try:
+              from jsonschema import Draft202012Validator
+          except ImportError:
+              print("jsonschema unavailable; checked the plan parses only")
+              sys.exit(0)
+
+          schema = json.load(open("test/fuzz/plan.schema.json"))
+          Draft202012Validator.check_schema(schema)
+          errors = sorted(
+              Draft202012Validator(schema).iter_errors(plan),
+              key=lambda e: list(e.path),
+          )
+          for e in errors:
+              print(f"{list(e.path)}: {e.message}", file=sys.stderr)
+          sys.exit(1 if errors else 0)
+          VALIDATE
+
+          bash test/fuzz/render.bash "$FUZZ_PLAN" /tmp/fuzz-rendered /data/cedana-samples
+
+          set +e
+          bash test/fuzz/run.bash /tmp/fuzz-rendered /tmp/fuzz-results
+          fuzz_exit_code=$?
+          set -e
+
+          if [ -f /tmp/fuzz-results/summary.txt ]; then
+            candidates=$(sed -n 's/^candidates=//p' /tmp/fuzz-results/summary.txt)
+            sequences=$(sed -n 's/^sequences_run=//p' /tmp/fuzz-results/summary.txt)
+            summary="SLURM fuzzing: ${sequences} sequences run, ${candidates} candidates"
+            echo "$summary"
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              echo "$summary" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            echo "SLURM fuzzing: no summary written"
+          fi
+
+          exit "$fuzz_exit_code"
+
+      - name: Upload fuzzing results
+        if: ${{ !cancelled() && matrix.suite == 'fuzz' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-results-amd64-${{ matrix.compute }}-${{ matrix.slurm }}
+          path: |
+            /tmp/fuzz-rendered
+            /tmp/fuzz-results
+          if-no-files-found: warn
 
       - name: Collect SLURM debug logs
         if: always()

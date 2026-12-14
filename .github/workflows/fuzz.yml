@@ -1,0 +1,77 @@
+name: Fuzz
+
+# Runs a SLURM fuzzing plan. The plan is a committed file, so a run is always
+# reproducible from a commit: dispatch the same path on the same ref again.
+
+on:
+  workflow_dispatch:
+    inputs:
+      plan:
+        type: string
+        description: "Repo-relative path to the run plan"
+        required: false
+        default: test/fuzz/plans/baseline-noise.json
+      compute:
+        type: choice
+        description: "Compute leg to run on"
+        required: false
+        default: CPU
+        options:
+          - CPU
+          - CUDA
+      debug:
+        type: boolean
+        description: "Run with debugging enabled"
+        required: false
+        default: false
+  workflow_call:
+    inputs:
+      plan:
+        type: string
+        required: true
+      compute:
+        type: string
+        required: false
+        default: CPU
+      debug:
+        type: boolean
+        required: false
+        default: false
+
+jobs:
+  download:
+    name: Download
+    uses: ./.github/workflows/download.yml
+    secrets: inherit
+    with:
+      cedana_version: ${{ vars.NIGHTLY_CEDANA_VERSION }}
+      criu_version: ${{ vars.NIGHTLY_CRIU_VERSION }}
+      gpu_version: ${{ vars.NIGHTLY_GPU_VERSION }}
+      streamer_version: ${{ vars.NIGHTLY_STREAMER_VERSION }}
+      helm_chart_version: ${{ vars.NIGHTLY_HELM_CHART_VERSION }}
+      controller_version: ${{ vars.NIGHTLY_CONTROLLER_VERSION }}
+      containerd_runtime_version: ${{ vars.NIGHTLY_CONTAINERD_RUNTIME_VERSION }}
+      oci_runtime_version: ${{ vars.NIGHTLY_OCI_RUNTIME_VERSION || 'main' }}
+      slurm_version: ${{ vars.NIGHTLY_SLURM_VERSION }}
+      csx_version: ${{ vars.NIGHTLY_CSX_VERSION }}
+      propagator_version: ${{ vars.NIGHTLY_PROPAGATOR_VERSION }}
+      samples_version: ${{ vars.NIGHTLY_SAMPLES_VERSION || 'main' }}
+
+  fuzz:
+    name: Fuzz
+    uses: ./.github/workflows/test_slurm.yml
+    needs: download
+    if: ${{ needs.download.outputs.slurm_versions != '' }}
+    secrets: inherit
+    with:
+      ref: ${{ github.ref }}
+      slurm_versions: ${{ needs.download.outputs.slurm_versions }}
+      slurm_node_suffix: ${{ needs.download.outputs.slurm_node_suffix }}
+      fuzz_plan: ${{ inputs.plan }}
+      fuzz_compute: ${{ inputs.compute }}
+      debug: ${{ inputs.debug }}
+      # 4cpu at least: the 2cpu disk fills up pulling the prebaked node image.
+      runner: 4cpu
+      runner_gpu: 16cpu-1gpu
+      parallelism: 1
+      post_summary: false
