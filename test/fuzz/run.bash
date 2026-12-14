@@ -14,6 +14,8 @@ export BATS_TEST_DESCRIPTION="${BATS_TEST_DESCRIPTION:-fuzz}"
 export DEBUG="${DEBUG:-0}"
 export GPU="${GPU:-0}"
 
+exec 3>&2
+
 # slurm.bash does not pull in utils.bash, which is where the log helpers live.
 # shellcheck source=/dev/null
 source "${FUZZ_DIR}/../helpers/utils.bash"
@@ -134,6 +136,19 @@ _assert_events_supported() {
     done
 }
 
+_wait_for_job_gone() {
+    local name="$1" timeout="${2:-90}" elapsed=0
+
+    while [ "$elapsed" -lt "$timeout" ]; do
+        slurm_exec squeue -h -n "$name" 2>/dev/null | grep -q . || return 0
+        sleep 2
+        elapsed=$((elapsed + 2))
+    done
+
+    error_log "run: ${name} still queued after ${timeout}s"
+    return 1
+}
+
 _record_candidate() {
     local seq_id="$1" job_id="$2" kind="$3" diff_file="$4"
 
@@ -170,6 +185,7 @@ _run_job() {
     fi
 
     wait
+    _wait_for_job_gone "$FUZZ_JOB_NAME" || true
 
     if [ -s "${out_dir}/${job_id}.pre.job" ] && [ -s "${out_dir}/${job_id}.post.job" ]; then
         bash "$PROBE" compare \
