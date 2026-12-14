@@ -24,7 +24,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const DUMP_DIR_PERMS = 0o755
+const DUMP_DIR_PERMS = 0o700
 
 // This adapter uses the provided storage to setup the dump.
 // Compresses the dump directory post-dump, based on a compression format:
