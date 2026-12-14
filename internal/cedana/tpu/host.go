@@ -180,10 +180,11 @@ func (linuxHost) Find(pid uint32) (int, error) {
 		return 0, err
 	}
 	for _, e := range entries {
-		p, err := strconv.Atoi(e.Name())
-		if err != nil || uint32(p) == pid {
+		n, err := strconv.ParseUint(e.Name(), 10, 32)
+		if err != nil || uint32(n) == pid {
 			continue
 		}
+		p := int(n)
 		exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", p))
 		if err != nil || !strings.HasPrefix(filepath.Base(exe), filepath.Base(pjrt.WORKER_PATH)) {
 			continue
