@@ -287,7 +287,9 @@ start_csx_in_slurm() {
     # shellcheck disable=SC2207 # container names have no spaces: splitting is intended
     targets+=($(_slurm_compute_containers))
 
-    # World-writable: with root_squash, root on a compute node writes as nobody.
+    # FIXME: This is different from what CSX actually does if a NFS directory does not exist.
+    # CSX creates it with 0755, but for unprivileged without root squash, we allow anyone
+    # to read and write (1777). We don't currently support root squash with CSX.
     docker exec "$SLURM_CONTROLLER_CONTAINER" install -d -m 1777 "$SLURM_CSX_NFS_PATH" || {
         error_log "Failed to create $SLURM_CSX_NFS_PATH on $SLURM_CONTROLLER_CONTAINER"
         return 1
