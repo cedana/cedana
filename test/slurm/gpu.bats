@@ -262,7 +262,8 @@ _check_graph_siblings_job() {
 # Controller shutdown #
 #######################
 
-# Submits a job script that prints "END rc=<exit code>" last, and checks it ends COMPLETED 0
+# Submits a job script that prints "END rc=<exit code>" last, checks it ends COMPLETED 0 and that
+# the node's daemon clears its GPU controller
 _check_gpu_job_script_completes() {
     local script="$1"
     local job_id job_show exit_code host out_file output
@@ -281,6 +282,8 @@ _check_gpu_job_script_completes() {
     out_file=$(grep -oP 'StdOut=\K\S+' <<<"$job_show" | head -1)
     output=$(docker exec "$host" cat "$out_file")
     [[ "$output" == *"END rc=0"* ]]
+
+    wait_for_cmd_fail 60 docker exec "$host" sh -c 'ls /tmp/cedana-gpu-controller-*.sock'
 }
 
 # bats test_tags=run,samples

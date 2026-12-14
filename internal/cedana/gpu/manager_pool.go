@@ -2,7 +2,9 @@ package gpu
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
@@ -125,7 +127,9 @@ func (m *ManagerPool) Sync(ctx context.Context) error {
 
 	for i, controller := range remaining {
 		acquired, err := controller.Booking.TryLock()
-		if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			acquired = true // Removed with the dead controller's other files, so nobody can hold it
+		} else if err != nil {
 			log.Debug().Err(err).Str("ID", controller.ID).Str("reason", remainingReason[i]).Msg("failed to lock stale GPU controller for clearing")
 		}
 		if acquired {
