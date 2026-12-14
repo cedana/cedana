@@ -8,6 +8,17 @@
 set -uo pipefail
 
 FUZZ_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# The helpers run under bats and make everywhere else, and read these from them.
+export BATS_RETRIES="${BATS_RETRIES:-0}"
+export BATS_FILE_TMPDIR="${BATS_FILE_TMPDIR:-$(mktemp -d)}"
+export BATS_TEST_DESCRIPTION="${BATS_TEST_DESCRIPTION:-fuzz}"
+export DEBUG="${DEBUG:-0}"
+export GPU="${GPU:-0}"
+
+# slurm.bash does not pull in utils.bash, which is where the log helpers live.
+# shellcheck source=/dev/null
+source "${FUZZ_DIR}/../helpers/utils.bash"
 # shellcheck source=/dev/null
 source "${FUZZ_DIR}/../helpers/slurm.bash"
 
