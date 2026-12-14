@@ -42,6 +42,8 @@ jobs:
   download:
     name: Download
     uses: ./.github/workflows/download.yml
+    permissions:
+      contents: write # what download.yml declares
     secrets: inherit
     with:
       cedana_version: ${{ vars.NIGHTLY_CEDANA_VERSION }}
@@ -62,6 +64,13 @@ jobs:
     uses: ./.github/workflows/test_slurm.yml
     needs: download
     if: ${{ needs.download.outputs.slurm_versions != '' }}
+    permissions: # what test_slurm.yml declares
+      contents: read
+      packages: read
+      id-token: write
+      pull-requests: write
+      checks: write
+      actions: read
     secrets: inherit
     with:
       ref: ${{ github.ref }}
