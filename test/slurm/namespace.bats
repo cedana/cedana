@@ -160,52 +160,6 @@ teardown_file() {
     slurm_conf_overlay_reset
 }
 
-# Print the PID cedana monitors (and so checkpoints, or has restored) for a
-# job: the per-job monitor logs "workload running ... job_id=<id> ... pid=<pid>" to
-# the node's journal once it has found the workload, a few seconds after the job
-# (or its restore) starts, so wait for it. The newest line is the current attempt's.
-_monitored_pid() {
-    local host="$1" job_id="$2" pid="" waited=0
-
-    while [ "$waited" -lt 30 ]; do
-        pid="$(docker exec "$host" journalctl -t cedana-slurm-task-monitor --no-pager -o cat 2>/dev/null |
-            awk -v job="job_id=$job_id" '
-                index(" " $0 " ", " workload running ") && index(" " $0 " ", " " job " ") {
-                    for (i = 1; i <= NF; i++) if ($i ~ /^pid=[0-9]+$/) p = substr($i, 5)
-                }
-                END { print p }')"
-        [ -n "$pid" ] && break
-        sleep 1
-        waited=$((waited + 1))
-    done
-
-    [ -n "$pid" ] && echo "$pid"
-}
-
-# Find the job's node and the PID cedana monitors there, then run each given
-# check as `<check> <phase> <job_id> <host> <pid>`, stopping at the first that
-# fails.
-_run_job_checks() {
-    local phase="$1" job_id="$2"
-    shift 2
-    local host pid check
-
-    host="$(_get_batch_host "$job_id")"
-    [ -n "$host" ] || {
-        error_log "[$phase] no batch host for job $job_id"
-        return 1
-    }
-
-    pid="$(_monitored_pid "$host" "$job_id")" || {
-        error_log "[$phase] no cedana-slurm-task monitor for job $job_id on $host"
-        return 1
-    }
-
-    for check in "$@"; do
-        "$check" "$phase" "$job_id" "$host" "$pid" || return 1
-    done
-}
-
 # The workload must be in the private mount namespace SLURM created for the
 # job. The plugin keeps each job's namespace alive by bind-mounting it at
 # <BasePath>/<job_id>/.ns, so that file is SLURM's own record of it.
@@ -332,14 +286,6 @@ _check_gpu_job() {
 }
 
 # SLURM_JOB_OUTPUT_SIZEs for test_slurm_job
-_held_file_size() {
-    local job_id="$1" fd_num="$2" host pid
-
-    host="$(_get_batch_host "$job_id")"
-    pid="$(_monitored_pid "$host" "$job_id")" &&
-        docker exec "$host" stat -L -c %s "/proc/${pid}/fd/${fd_num}" 2>/dev/null || echo 0
-}
-
 _tmp_file_size() {
     _held_file_size "$1" "$NAMESPACE_TMP_FD"
 }
