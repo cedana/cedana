@@ -191,23 +191,25 @@ else
     echo "Local build mode detected, skipping plugin install/remove"
 fi
 
-# Container-Optimized OS has no shared libraries for CRIU. A plugins image can carry them in a
-# lib/ directory beside criu, which finds them through its RUNPATH ($ORIGIN/lib): copy it next
-# to the installed criu.
+# Container-Optimized OS has no shared libraries for CRIU. A plugins image carries them in
+# criu-deps/ of the local search path, which is on the noexec /var. criu finds them through its
+# RUNPATH $ORIGIN/../lib/criu-deps, so they go to criu-deps/ of the plugin library directory,
+# beside the bin/ directory of criu. Ubuntu gets them from its packages (install-deps.sh).
 if [ "${HOST_OS_ID:-}" = cos ] && [[ "$CEDANA_PLUGINS_BUILDS" != "local" ]]; then
-    criu_lib_dir=""
+    criu_deps=""
     IFS=: read -ra search_dirs <<<"${CEDANA_PLUGINS_LOCAL_SEARCH_PATH:-}"
     for dir in "${search_dirs[@]}"; do
-        if [ -n "$dir" ] && [ -f "$dir/criu" ] && [ -d "$dir/lib" ]; then
-            criu_lib_dir="$dir/lib"
+        if [ -n "$dir" ] && [ -d "$dir/criu-deps" ]; then
+            criu_deps="$dir/criu-deps"
         fi
     done
-    if [ -n "$criu_lib_dir" ]; then
-        echo "Copying the CRIU libraries of $criu_lib_dir to ${CEDANA_PLUGINS_BIN_DIR%/}/lib"
-        rm -rf "${CEDANA_PLUGINS_BIN_DIR:?}/lib"
-        cp -a "$criu_lib_dir" "${CEDANA_PLUGINS_BIN_DIR%/}/lib"
+    if [ -n "$criu_deps" ]; then
+        echo "Copying the CRIU libraries of $criu_deps to ${CEDANA_PLUGINS_LIB_DIR%/}/criu-deps"
+        rm -rf "${CEDANA_PLUGINS_LIB_DIR:?}/criu-deps"
+        mkdir -p "$CEDANA_PLUGINS_LIB_DIR"
+        cp -a "$criu_deps" "${CEDANA_PLUGINS_LIB_DIR%/}/criu-deps"
     else
-        echo "WARNING: no lib/ directory beside criu in the local search path, CRIU may miss shared libraries" >&2
+        echo "WARNING: no criu-deps/ in the local search path, CRIU may miss shared libraries" >&2
     fi
 fi
 
