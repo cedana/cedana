@@ -180,8 +180,8 @@ func (linuxHost) Find(pid uint32) (int, error) {
 		return 0, err
 	}
 	for _, e := range entries {
-		n, err := strconv.ParseUint(e.Name(), 10, 32)
-		if err != nil || uint32(n) == pid {
+		n, err := strconv.ParseInt(e.Name(), 10, 32)
+		if err != nil || n == int64(pid) {
 			continue
 		}
 		p := int(n)
