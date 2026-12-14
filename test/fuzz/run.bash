@@ -2,16 +2,12 @@
 #   run.bash <rendered_dir> <results_dir>
 #
 # Job envelopes are captured through SLURM_JOB_CHECK, which slurm.bash invokes
-# at pre-dump and post-restore. A sequence that produces candidates is re-run
-# with checkpointing off (the control) and then repeated, both on this cluster
-# while it is up. Exits 0 if every sequence ran; candidates are reported, not
-# failed, and triaged elsewhere.
+# at pre-dump and post-restore.
 
 set -uo pipefail
 
 FUZZ_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# The helpers run under bats and make everywhere else, and read these from them.
 export BATS_RETRIES="${BATS_RETRIES:-0}"
 export BATS_FILE_TMPDIR="${BATS_FILE_TMPDIR:-$(mktemp -d)}"
 export BATS_TEST_DESCRIPTION="${BATS_TEST_DESCRIPTION:-fuzz}"
@@ -29,20 +25,15 @@ RESULTS="${2:?usage: run.bash <rendered_dir> <results_dir>}"
 
 PROBE="${FUZZ_PROBE:-${FUZZ_DIR}/probe.bash}"
 FUZZ_REPEATS="${FUZZ_REPEATS:-3}"
-# Seconds after the dump is issued before a during_dump event fires.
 FUZZ_DUMP_RACE_DELAY="${FUZZ_DUMP_RACE_DELAY:-2}"
 
 RAN=0
 TOTAL_CANDIDATES=0
 
-# Per pass.
 PASS_CANDIDATES=0
 PASS_CONTROL=0
 FUZZ_CAPTURE_PREFIX=""
 
-# A user action goes through the submission host as the submit user, the same
-# interface a customer has. A harness action is an administrator one and runs on
-# the controller. Nothing under test may use the second path.
 _fire_event() {
     local kind="$1" actor="$2" job_id="$3" host
 
@@ -178,7 +169,6 @@ _run_job() {
             "$FUZZ_DUMP_WAIT" "$FUZZ_DUMP_TIMEOUT" || rc=$?
     fi
 
-    # A during_dump event is backgrounded; do not probe until it has fired.
     wait
 
     if [ -s "${out_dir}/${job_id}.pre.job" ] && [ -s "${out_dir}/${job_id}.post.job" ]; then
@@ -190,8 +180,6 @@ _run_job() {
                 "${out_dir}/${job_id}.job.diff"
     fi
 
-    # The output file must grow across a restore, never shrink. A plain diff
-    # cannot say this: the file is meant to change.
     if [ -s "${out_dir}/${job_id}.pre.out" ] && [ -s "${out_dir}/${job_id}.post.out" ]; then
         local pre_lines post_lines
         pre_lines="$(sed -n 's/^lines=//p' "${out_dir}/${job_id}.pre.out")"
@@ -215,8 +203,6 @@ _run_job() {
     return "$rc"
 }
 
-# Runs every job of a sequence into out_dir and leaves the count in
-# PASS_CANDIDATES. PASS_CONTROL=1 turns checkpointing off for the whole pass.
 _run_pass() {
     local seq_id="$1" out_dir="$2"
     local seq_dir="${RENDERED}/${seq_id}"
@@ -235,8 +221,6 @@ _run_pass() {
     echo "$PASS_CANDIDATES" >"${out_dir}/candidates"
 }
 
-# Control run, then repeats. Mechanical, and cheap next to standing up the
-# cluster, so both happen here rather than in a later dispatch.
 _verify_sequence() {
     local seq_id="$1" out_dir="$2"
     local control_candidates i repeats_with_candidates=0 verdict

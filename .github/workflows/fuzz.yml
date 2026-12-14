@@ -53,7 +53,7 @@ jobs:
     name: Download
     uses: ./.github/workflows/download.yml
     permissions:
-      contents: write # what download.yml declares
+      contents: write
     secrets: inherit
     with:
       cedana_version: ${{ vars.NIGHTLY_CEDANA_VERSION }}
@@ -74,7 +74,7 @@ jobs:
     uses: ./.github/workflows/test_slurm.yml
     needs: download
     if: ${{ needs.download.outputs.slurm_versions != '' }}
-    permissions: # what test_slurm.yml declares
+    permissions:
       contents: read
       packages: read
       id-token: write
@@ -86,7 +86,6 @@ jobs:
       ref: ${{ github.ref }}
       slurm_versions: ${{ needs.download.outputs.slurm_versions }}
       slurm_node_suffix: ${{ needs.download.outputs.slurm_node_suffix }}
-      # A push has no inputs; these defaults are what it runs.
       fuzz_plan: ${{ inputs.plan || 'test/fuzz/plans/baseline-noise.json' }}
       fuzz_compute: ${{ inputs.compute || 'CPU' }}
       debug: ${{ inputs.debug || false }}

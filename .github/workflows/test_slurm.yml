@@ -124,10 +124,6 @@ jobs:
           FUZZ_COMPUTE: ${{ inputs.fuzz_compute }}
         run: |
           set -euo pipefail
-
-          # A fuzzing run wants one cluster, not a sweep: it varies what it submits,
-          # not how the cluster is built. Every dimension collapses to one value and
-          # no extra version legs are appended.
           if [ -n "$FUZZ_PLAN" ]; then
             {
               echo "suites=[\"fuzz\"]"
@@ -165,6 +161,7 @@ jobs:
 
   slurm-ansible:
     name: Slurm (Ansible)
+    if: ${{ inputs.fuzz_plan == '' }}
     runs-on: ${{ format('runs-on={0}/pool={1}-amd64/tag=slurm-ansible', github.run_id, inputs.runner) }}
     timeout-minutes: 60
     container:
@@ -395,8 +392,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # These three are ["CPU","CUDA"], ["0","1"] and both NFS modes on a normal run.
-        # A fuzzing run narrows each to one value (see the `versions` job).
         compute: ${{ fromJSON(needs.versions.outputs.compute) }}
         # Swept version: the first entry. The `versions` job appends the rest below.
         slurm:
@@ -865,9 +860,9 @@ jobs:
 
           exit "$test_exit_code"
 
-      # Not bats: the plan decides what runs, so run.bash drives the helpers directly.
       - name: Run SLURM fuzzing
         if: ${{ !cancelled() && steps.register.outcome == 'success' && matrix.suite == 'fuzz' }}
+        shell: bash
         env:
           CEDANA_CHECKPOINT_DIR: cedana://ci
           CEDANA_BIN: /usr/local/bin/cedana
