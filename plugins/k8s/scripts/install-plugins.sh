@@ -12,6 +12,14 @@ CEDANA_PLUGINS_CRIU_INFINIBAND=${CEDANA_PLUGINS_CRIU_INFINIBAND:-"true"}
 CEDANA_CHECKPOINT_DIR=${CEDANA_CHECKPOINT_DIR:-"/tmp"}
 CEDANA_CHECKPOINT_STREAMS=${CEDANA_CHECKPOINT_STREAMS:-0}
 
+# The CRIU plugins install to /usr/lib/criu, which is on the read-only root of Container-Optimized
+# OS: no CRIU plugins there. They serve NVIDIA GPUs and InfiniBand.
+if [ "${HOST_OS_ID:-}" = cos ]; then
+    echo "Container-Optimized OS: /usr/lib/criu is read-only, no CRIU nvidia-dev and infiniband plugins"
+    CEDANA_PLUGINS_CRIU_NVIDIA_DEV=false
+    CEDANA_PLUGINS_CRIU_INFINIBAND=false
+fi
+
 echo "Starting cedana plugin setup"
 echo "Config: BUILDS=$CEDANA_PLUGINS_BUILDS NATIVE=$CEDANA_PLUGINS_NATIVE_VERSION CRIU=$CEDANA_PLUGINS_CRIU_VERSION CONTAINERD_RUNTIME=$CEDANA_PLUGINS_CONTAINERD_RUNTIME_VERSION GPU=$CEDANA_PLUGINS_GPU_VERSION STREAMER=$CEDANA_PLUGINS_STREAMER_VERSION"
 echo "Config: CHECKPOINT_DIR=$CEDANA_CHECKPOINT_DIR CHECKPOINT_STREAMS=$CEDANA_CHECKPOINT_STREAMS"
@@ -34,6 +42,23 @@ if [ "$CEDANA_PLUGINS_GPU_VERSION" != "none" ]; then
 else
     echo "GPU plugin disabled (CEDANA_PLUGINS_GPU_VERSION=none), marking for removal"
     PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE gpu"
+fi
+
+# The tpu plugin comes only from a plugins image, which the init container copies to the local
+# search path. Install it when 1 directory there has both files, else remove an old copy.
+tpu_found=false
+IFS=: read -ra search_dirs <<<"${CEDANA_PLUGINS_LOCAL_SEARCH_PATH:-}"
+for dir in "${search_dirs[@]}"; do
+    if [ -n "$dir" ] && [ -f "$dir/libcedana-pjrt.so" ] && [ -f "$dir/cedana-pjrt-worker" ]; then
+        tpu_found=true
+    fi
+done
+if [ "$tpu_found" = true ]; then
+    echo "TPU plugin found in the local search path, adding to install list"
+    PLUGINS="$PLUGINS tpu"
+else
+    echo "TPU plugin not in the local search path, marking for removal"
+    PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE tpu"
 fi
 
 if [ "$CEDANA_PLUGINS_CRIU_NVIDIA_DEV" = "true" ]; then
@@ -164,6 +189,26 @@ if [[ "$CEDANA_PLUGINS_BUILDS" != "local" ]]; then
     fi
 else
     echo "Local build mode detected, skipping plugin install/remove"
+fi
+
+# Container-Optimized OS has no shared libraries for CRIU. A plugins image can carry them in a
+# lib/ directory beside criu, which finds them through its RUNPATH ($ORIGIN/lib): copy it next
+# to the installed criu.
+if [ "${HOST_OS_ID:-}" = cos ] && [[ "$CEDANA_PLUGINS_BUILDS" != "local" ]]; then
+    criu_lib_dir=""
+    IFS=: read -ra search_dirs <<<"${CEDANA_PLUGINS_LOCAL_SEARCH_PATH:-}"
+    for dir in "${search_dirs[@]}"; do
+        if [ -n "$dir" ] && [ -f "$dir/criu" ] && [ -d "$dir/lib" ]; then
+            criu_lib_dir="$dir/lib"
+        fi
+    done
+    if [ -n "$criu_lib_dir" ]; then
+        echo "Copying the CRIU libraries of $criu_lib_dir to ${CEDANA_PLUGINS_BIN_DIR%/}/lib"
+        rm -rf "${CEDANA_PLUGINS_BIN_DIR:?}/lib"
+        cp -a "$criu_lib_dir" "${CEDANA_PLUGINS_BIN_DIR%/}/lib"
+    else
+        echo "WARNING: no lib/ directory beside criu in the local search path, CRIU may miss shared libraries" >&2
+    fi
 fi
 
 # Improve streaming performance

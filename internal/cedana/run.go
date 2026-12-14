@@ -9,6 +9,7 @@ import (
 	"github.com/cedana/cedana/internal/cedana/gpu"
 	"github.com/cedana/cedana/internal/cedana/job"
 	"github.com/cedana/cedana/internal/cedana/process"
+	"github.com/cedana/cedana/internal/cedana/tpu"
 	"github.com/cedana/cedana/internal/cedana/validation"
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/profiling"
@@ -29,6 +30,7 @@ func (s *Server) Run(ctx context.Context, req *daemon.RunReq) (*daemon.RunResp, 
 		validation.ValidateRunRequest,
 		process.WritePIDFile,
 		gpu.Attach(s.gpus),
+		tpu.Attach(s.tpus),
 
 		pluginRunMiddleware, // middleware from plugins
 
@@ -67,6 +69,7 @@ func (s *Cedana) Run(req *daemon.RunReq) (exitCode <-chan int, err error) {
 		validation.ValidateRunRequest,
 		process.WritePIDFile,
 		gpu.Attach(s.gpus),
+		tpu.Attach(s.tpus),
 
 		pluginRunMiddleware, // middleware from plugins
 
@@ -185,6 +188,9 @@ func pluginRunHandler() types.Run {
 		}
 		if req.GPUTracing {
 			handler = handler.With(gpu.Tracing)
+		}
+		if req.TPUEnabled {
+			handler = handler.With(tpu.Interception)
 		}
 
 		return handler(ctx, opts, resp, req)

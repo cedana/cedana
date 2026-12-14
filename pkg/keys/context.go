@@ -42,4 +42,9 @@ const (
 	// plugin's GPU interception). Sent to the GPU controller on attach, which confines the
 	// container's GPU workers to them.
 	GPU_RUN_DEVICE_MINORS_CONTEXT_KEY
+
+	// *[]string: environment of a container that gets a TPU worker. Set to nil by the TPU attach
+	// and restore adapters, and filled from the spec by a plugin whose container gets the worker
+	// in this process (see the runc plugin's TPU interception). Nil means no worker here.
+	TPU_CONTAINER_ENV_CONTEXT_KEY
 )

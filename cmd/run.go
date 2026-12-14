@@ -34,6 +34,8 @@ func init() {
 	runCmd.PersistentFlags().
 		StringP(flags.GpuIdFlag.Full, flags.GpuIdFlag.Short, "", "specify existing GPU controller ID to attach (internal use only)")
 	runCmd.PersistentFlags().
+		BoolP(flags.TpuEnabledFlag.Full, flags.TpuEnabledFlag.Short, false, "enable TPU support")
+	runCmd.PersistentFlags().
 		BoolP(flags.AttachFlag.Full, flags.AttachFlag.Short, false, "attach stdin/out/err")
 	runCmd.PersistentFlags().
 		BoolP(flags.AttachableFlag.Full, flags.AttachableFlag.Short, false, "make it attachable, but don't attach")
@@ -72,6 +74,7 @@ var runCmd = &cobra.Command{
 		gpuEnabled, _ := cmd.Flags().GetBool(flags.GpuEnabledFlag.Full)
 		gpuTracing, _ := cmd.Flags().GetBool(flags.GpuTracingFlag.Full)
 		gpuID, _ := cmd.Flags().GetString(flags.GpuIdFlag.Full)
+		tpuEnabled, _ := cmd.Flags().GetBool(flags.TpuEnabledFlag.Full)
 		out, _ := cmd.Flags().GetString(flags.OutFlag.Full)
 		attach, _ := cmd.Flags().GetBool(flags.AttachFlag.Full)
 		attachable, _ := cmd.Flags().GetBool(flags.AttachableFlag.Full)
@@ -104,6 +107,7 @@ var runCmd = &cobra.Command{
 			GPUEnabled: gpuEnabled,
 			GPUTracing: gpuTracing,
 			GPUID:      gpuID,
+			TPUEnabled: tpuEnabled,
 
 			Attachable:      attach || attachable,
 			WaitFirstMaster: attach,

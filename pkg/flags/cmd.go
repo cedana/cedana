@@ -26,6 +26,7 @@ var (
 	GpuEnabledFlag   = Flag{Full: "gpu-enabled", Short: "g"}
 	GpuTracingFlag   = Flag{Full: "gpu-tracing"}
 	GpuIdFlag        = Flag{Full: "gpu-id"}
+	TpuEnabledFlag   = Flag{Full: "tpu-enabled"}
 	ChecksumFlag     = Flag{Full: "checksum"}
 	ChecksumFileFlag = Flag{Full: "checksum-file"}
 	AttachFlag       = Flag{Full: "attach", Short: "a"}
