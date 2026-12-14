@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/cedana/cedana/test/fuzz/plan.schema.json",
+  "title": "SLURM fuzzing run plan",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["plan_version", "sequences"],
+  "properties": {
+    "plan_version": { "const": 1 },
+    "generated": {
+      "type": "string",
+      "description": "ISO date the plan was produced."
+    },
+    "generator": {
+      "type": "string",
+      "description": "What produced the plan: 'hand' or a prompt version."
+    },
+    "sequences": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": { "$ref": "#/$defs/sequence" }
+    }
+  },
+  "$defs": {
+    "sequence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "hypothesis", "jobs"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+        },
+        "hypothesis": {
+          "type": "string",
+          "minLength": 20,
+          "description": "What this sequence is expected to expose."
+        },
+        "jobs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/job" }
+        }
+      }
+    },
+
+    "job": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "workload", "cr"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,30}$"
+        },
+        "user": {
+          "type": "string",
+          "pattern": "^[a-z_][a-z0-9_-]{0,30}$",
+          "description": "Submitting user. Omitted means the default test user."
+        },
+        "concurrent": {
+          "type": "boolean",
+          "default": false,
+          "description": "Submit without waiting for the previous job to finish."
+        },
+        "workload": { "$ref": "#/$defs/workload" },
+        "envelope": { "$ref": "#/$defs/envelope" },
+        "cr": { "$ref": "#/$defs/cr" },
+        "events": {
+          "type": "array",
+          "maxItems": 4,
+          "items": { "$ref": "#/$defs/event" }
+        }
+      }
+    },
+
+    "workload": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["class", "path"],
+          "properties": {
+            "class": { "const": "sample" },
+            "path": {
+              "type": "string",
+              "pattern": "^(cpu|gpu)/[A-Za-z0-9._-]+\\.sbatch$",
+              "description": "Path under cedana-samples/slurm/."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["class", "body"],
+          "properties": {
+            "class": { "const": "script" },
+            "body": {
+              "type": "string",
+              "maxLength": 16384,
+              "description": "Batch script body, submitted from the samples workdir so relative sample paths resolve. Limited to what the image manifest lists."
+            },
+            "interpreter": {
+              "type": "string",
+              "enum": ["bash", "python3"],
+              "default": "bash"
+            }
+          }
+        }
+      ]
+    },
+
+    "envelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "sbatch flags. Only fields submit.go reconstructs on restore.",
+      "properties": {
+        "cpus_per_task": { "type": "integer", "minimum": 1, "maximum": 8 },
+        "ntasks": { "type": "integer", "minimum": 1, "maximum": 8 },
+        "nodes": {
+          "type": "string",
+          "pattern": "^[0-9]+(-[0-9]+)?$",
+          "description": "Count, or the min-max range form."
+        },
+        "mem": { "type": "string", "pattern": "^[0-9]+[MG]$" },
+        "gres": { "type": "string", "pattern": "^gpu:[0-9]+$" },
+        "time": { "type": "integer", "minimum": 1, "maximum": 60 },
+        "partition": { "type": "string", "maxLength": 32 },
+        "open_mode": { "type": "string", "enum": ["append", "truncate"] },
+        "array": { "type": "string", "pattern": "^[0-9]+(-[0-9]+)?$" }
+      }
+    },
+
+    "cr": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method"],
+      "properties": {
+        "method": {
+          "type": "string",
+          "enum": ["command", "automatic", "none"],
+          "description": "command: the supported CLI. automatic: the documented signal-driven path. none: control run, no checkpoint."
+        },
+        "sequence": {
+          "type": "string",
+          "pattern": "^[A-Z_]+$",
+          "default": "SUBMIT_DUMP_RESTORE",
+          "description": "Action sequence passed to test_slurm_job."
+        },
+        "dump_wait": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 600,
+          "description": "Seconds the job runs before the dump. 0 dumps during startup."
+        },
+        "dump_timeout": { "type": "integer", "minimum": 30, "maximum": 900 }
+      }
+    },
+
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "at"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["scancel", "requeue", "timelimit", "node_drain"],
+          "description": "node_drain is an administrator action performed by the harness."
+        },
+        "at": {
+          "type": "string",
+          "enum": ["during_dump", "during_restore", "after_restore", "steady_state"]
+        },
+        "actor": {
+          "type": "string",
+          "enum": ["user", "harness"],
+          "default": "user"
+        }
+      }
+    }
+  }
+}
