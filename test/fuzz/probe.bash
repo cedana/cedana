@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #   probe.bash job <job_id> <out_file>
 #   probe.bash node <out_file>
+#   probe.bash output <job_id> <out_file>
 #   probe.bash compare <before> <after> <out>
 #
 # Captures are sorted key=value lines. Confirmed benign drift goes in _normalize.
@@ -50,6 +51,26 @@ _capture_job() {
             done <<<"$value"
         done
     } | sort -u
+}
+
+# Lines in the job's StdOut. grep -a because a restore reopens the file with
+# O_TRUNC and it reads back sparse.
+_capture_output() {
+    local job_id="$1" path
+
+    path="$(
+        slurm_exec scontrol show job "$job_id" 2>/dev/null |
+            tr ' ' '\n' | grep -oP '^StdOut=\K.*' | head -1 || true
+    )"
+
+    if [ -z "$path" ]; then
+        echo "lines=0"
+        echo "path="
+        return 0
+    fi
+
+    echo "lines=$(slurm_exec sh -c "grep -ac '' '$path' 2>/dev/null || echo 0")"
+    echo "path=${path}"
 }
 
 _capture_node() {
@@ -115,11 +136,15 @@ job)
 node)
     _capture_node >"${2:?usage: probe.bash node <out_file>}"
     ;;
+output)
+    _capture_output "${2:?usage: probe.bash output <job_id> <out_file>}" \
+        >"${3:?usage: probe.bash output <job_id> <out_file>}"
+    ;;
 compare)
     _compare "${2:?}" "${3:?}" "${4:?usage: probe.bash compare <before> <after> <out>}"
     ;;
 *)
-    echo "usage: probe.bash {job <job_id> <out> | node <out> | compare <before> <after> <out>}" >&2
+    echo "usage: probe.bash {job <id> <out> | node <out> | output <id> <out> | compare <a> <b> <out>}" >&2
     exit 2
     ;;
 esac

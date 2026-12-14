@@ -4,6 +4,16 @@ name: Fuzz
 # reproducible from a commit: dispatch the same path on the same ref again.
 
 on:
+  # TEMPORARY: workflow_dispatch only works once this file is on the default
+  # branch, so there is no way to exercise the workflow from the PR. Revert the
+  # commit that added this block before merging.
+  push:
+    branches:
+      - feat/slurm-fuzzing
+    paths:
+      - .github/workflows/fuzz.yml
+      - .github/workflows/test_slurm.yml
+      - test/fuzz/**
   workflow_dispatch:
     inputs:
       plan:
@@ -76,9 +86,10 @@ jobs:
       ref: ${{ github.ref }}
       slurm_versions: ${{ needs.download.outputs.slurm_versions }}
       slurm_node_suffix: ${{ needs.download.outputs.slurm_node_suffix }}
-      fuzz_plan: ${{ inputs.plan }}
-      fuzz_compute: ${{ inputs.compute }}
-      debug: ${{ inputs.debug }}
+      # A push has no inputs; these defaults are what it runs.
+      fuzz_plan: ${{ inputs.plan || 'test/fuzz/plans/baseline-noise.json' }}
+      fuzz_compute: ${{ inputs.compute || 'CPU' }}
+      debug: ${{ inputs.debug || false }}
       # 4cpu at least: the 2cpu disk fills up pulling the prebaked node image.
       runner: 4cpu
       runner_gpu: 16cpu-1gpu

@@ -171,7 +171,7 @@
         },
         "at": {
           "type": "string",
-          "enum": ["during_dump", "during_restore", "after_restore", "steady_state"]
+          "enum": ["steady_state", "during_dump", "after_restore"]
         },
         "actor": {
           "type": "string",
