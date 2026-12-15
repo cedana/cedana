@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -228,7 +229,9 @@ func superviseAgent(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if time.Since(started) >= SPOKE_HEALTHY_AFTER {
+		// The spoke's CA reaches a new helper's volume a minute or two after it starts: that wait
+		// is not a failing connection, and must not grow the backoff.
+		if time.Since(started) >= SPOKE_HEALTHY_AFTER || errors.Is(err, os.ErrNotExist) {
 			backoff = SPOKE_MIN_BACKOFF
 		}
 		// Retries are expected while the spoke restarts; only a connection that has been
