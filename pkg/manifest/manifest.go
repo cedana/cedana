@@ -9,15 +9,12 @@ import (
 	"io"
 	"os"
 	"regexp"
-	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	cedana_io "github.com/cedana/cedana/pkg/io"
 	"github.com/cedana/cedana/pkg/plugins"
-	"github.com/cedana/cedana/pkg/version"
 	"golang.org/x/sys/unix"
 	"google.golang.org/protobuf/encoding/protojson"
 )
@@ -38,20 +35,10 @@ func Path(dump string) string {
 
 // New describes a finished dump.
 func New(req *daemon.DumpReq, resp *daemon.DumpResp, path string, size int64, installed []plugins.Plugin) *daemon.Manifest {
-	writer := &daemon.Writer{
-		Cedana:  version.GetVersion(),
-		Plugins: map[string]string{},
-		Kernel:  kernel(),
-		Arch:    runtime.GOARCH,
-	}
-	for _, p := range installed {
-		if p.IsInstalled() {
-			writer.Plugins[p.Name] = p.Version
-		}
-	}
 	gpu := resp.GetState().GetGPUEnabled()
-	if gpu {
-		writer.GPUDriver = gpuDriver()
+	facts := Facts(installed)
+	if !gpu {
+		delete(facts, FactGPUDriver) // on the machine, but no part of this dump
 	}
 	return &daemon.Manifest{
 		Version:   Version,
@@ -62,7 +49,7 @@ func New(req *daemon.DumpReq, resp *daemon.DumpResp, path string, size int64, in
 		Size:      size,
 		Checksum:  resp.GetChecksum(),
 		GPU:       gpu,
-		Writer:    writer,
+		Facts:     facts,
 		Labels:    req.GetLabels(),
 	}
 }
@@ -108,41 +95,19 @@ func Parse(data []byte) (*daemon.Manifest, error) {
 	return m, nil
 }
 
-// Check returns every reason this release, on this machine, cannot restore the dump. Empty means it can.
-func Check(m *daemon.Manifest) (reasons []string) {
-	if v := m.GetVersion(); v < OldestVersion || v > Version {
-		reasons = append(reasons, fmt.Sprintf(
-			"manifest version %d is outside the versions this release restores (%d to %d)", v, OldestVersion, Version,
-		))
+// Deprecate marks the dump at the given path as deprecated, in its manifest. One already marked
+// keeps its mark.
+func Deprecate(ctx context.Context, storage cedana_io.Storage, dump, by string) error {
+	m, err := Read(ctx, storage, dump)
+	if err != nil {
+		return err
 	}
-	if arch := m.GetWriter().GetArch(); arch != "" && arch != runtime.GOARCH {
-		reasons = append(reasons, fmt.Sprintf("written on %s, this machine is %s", arch, runtime.GOARCH))
+	if m.GetDeprecated() != nil {
+		return nil
 	}
-	writer := m.GetWriter().GetCedana()
-	if oldest := version.OldestRestorable; older(writer, oldest) {
-		reasons = append(reasons, fmt.Sprintf(
-			"written by cedana %s, older than %s, the oldest release %s restores from", writer, oldest, version.GetVersion(),
-		))
-	}
-	return reasons
-}
-
-var release = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)`)
-
-// older reports whether release a is before release b. Builds that are not releases are never older.
-func older(a, b string) bool {
-	x, y := release.FindStringSubmatch(a), release.FindStringSubmatch(b)
-	if x == nil || y == nil {
-		return false
-	}
-	for i := 1; i <= 3; i++ {
-		m, _ := strconv.Atoi(x[i])
-		n, _ := strconv.Atoi(y[i])
-		if m != n {
-			return m < n
-		}
-	}
-	return false
+	m.Deprecated = &daemon.Deprecation{At: time.Now().Unix(), By: by}
+	m.Path = dump // where it is now, which is where the manifest is written
+	return Write(ctx, storage, m)
 }
 
 func kernel() string {

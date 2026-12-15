@@ -58,6 +58,29 @@ func (d fakeDaemon) DeletePath(_ context.Context, req *daemon.DeletePathReq, _ .
 	return &daemon.DeletePathResp{}, nil
 }
 
+func (d fakeDaemon) Compatibility(_ context.Context, req *daemon.CompatibilityReq, _ ...grpc.CallOption) (*daemon.CompatibilityResp, error) {
+	if _, ok := d.files.Load(manifest.Path(req.GetPath())); !ok {
+		return nil, status.Error(codes.NotFound, req.GetPath())
+	}
+	return &daemon.CompatibilityResp{Warnings: []string{"kernel.release: older here"}}, nil
+}
+
+func (d fakeDaemon) Deprecate(_ context.Context, req *daemon.DeprecateReq, _ ...grpc.CallOption) (*daemon.DeprecateResp, error) {
+	data, ok := d.files.Load(manifest.Path(req.GetPath()))
+	if !ok {
+		return nil, status.Error(codes.NotFound, req.GetPath())
+	}
+	m, _ := manifest.Parse(data.([]byte))
+	m.Deprecated = &daemon.Deprecation{At: 1, By: req.GetBy()}
+	data, _ = protojson.Marshal(m)
+	d.files.Store(manifest.Path(req.GetPath()), data)
+	return &daemon.DeprecateResp{}, nil
+}
+
+func (fakeDaemon) HealthCheck(context.Context, *daemon.HealthCheckReq, ...grpc.CallOption) (*daemon.HealthCheckResp, error) {
+	return &daemon.HealthCheckResp{Facts: map[string]*daemon.HealthFact{"cpu.arch": {Values: []string{"amd64"}}}}, nil
+}
+
 func (fakeDaemon) Query(_ context.Context, req *daemon.QueryReq, _ ...grpc.CallOption) (*daemon.QueryResp, error) {
 	if req.GetK8S().GetNames()[0] != "web-1" || req.GetK8S().GetNamespace() != "team" {
 		return &daemon.QueryResp{K8S: &k8s.QueryResp{}}, nil
@@ -190,7 +213,7 @@ func TestCheckpoint(t *testing.T) {
 	if manifest.GetOperationId() != "op-1" || manifest.GetSource().GetWorkload().GetName() != "web" || manifest.GetSource().GetExecutionId() != "uid-1" || string(manifest.GetSource().GetSpec()) != `{"kind":"Pod"}` {
 		t.Errorf("manifest does not say where it came from: %v", manifest)
 	}
-	if manifest.GetSizeBytes() != 20 || manifest.GetWriter().GetArch() == "" || manifest.GetManifestVersion() == 0 {
+	if manifest.GetSizeBytes() != 20 || len(manifest.GetFacts()["cpu.arch"].GetValues()) != 1 || manifest.GetManifestVersion() == 0 {
 		t.Errorf("manifest: %v", manifest)
 	}
 }
@@ -255,6 +278,17 @@ func TestStorage(t *testing.T) {
 	}
 
 	paths := []string{found[0].GetTasks()[0].GetPath(), found[0].GetTasks()[1].GetPath(), "s3://bucket/gone"}
+	// A check answers with what the daemon says of each path; a deprecated dump is a deprecated checkpoint.
+	check := apiv1.Work_builder{Storage: apiv1.StorageWork_builder{Id: "w3", Check: apiv1.CheckpointPaths_builder{Paths: paths[:2]}.Build()}.Build()}.Build()
+	deprecate := apiv1.Work_builder{Storage: apiv1.StorageWork_builder{Id: "w4", Deprecate: apiv1.Deprecate_builder{Paths: paths[:2], By: "ada"}.Build()}.Build()}.Build()
+	sent = run(t, d, check, deprecate, scan)
+	if len(sent) != 3 || len(sent[0].GetStorage().GetWarnings()) != 2 || len(sent[0].GetStorage().GetBlocks()) != 0 || sent[1].GetStorage().GetError() != "" {
+		t.Fatalf("check and deprecate: %v", sent)
+	}
+	if c := sent[2].GetStorage().GetCheckpoints()[0]; c.GetState() != apiv1.CheckpointState_CHECKPOINT_STATE_DEPRECATED || c.GetDeprecation().GetBy() != "ada" {
+		t.Errorf("after deprecating: %v", c)
+	}
+
 	del := apiv1.Work_builder{Storage: apiv1.StorageWork_builder{Id: "w2", Delete: apiv1.CheckpointPaths_builder{Paths: paths}.Build()}.Build()}.Build()
 	sent = run(t, d, del, scan)
 	if len(sent) != 2 || sent[0].GetStorage().GetId() != "w2" || sent[0].GetStorage().GetError() != "" {

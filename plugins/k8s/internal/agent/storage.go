@@ -44,6 +44,23 @@ func (a *Agent) storage(ctx context.Context, work *apiv1.StorageWork) {
 				err = errors.Join(err, e)
 			}
 		}
+	case work.HasCheck():
+		// Every task's dump has to restore here.
+		for _, path := range work.GetCheck().GetPaths() {
+			resp, e := a.Daemon.Compatibility(ctx, &daemon.CompatibilityReq{Path: path})
+			if e != nil {
+				err = errors.Join(err, e)
+				continue
+			}
+			result.SetBlocks(append(result.GetBlocks(), resp.GetBlocks()...))
+			result.SetWarnings(append(result.GetWarnings(), resp.GetWarnings()...))
+		}
+	case work.HasDeprecate():
+		for _, path := range work.GetDeprecate().GetPaths() {
+			if _, e := a.Daemon.Deprecate(ctx, &daemon.DeprecateReq{Path: path, By: work.GetDeprecate().GetBy()}); e != nil {
+				err = errors.Join(err, e)
+			}
+		}
 	}
 	if err != nil {
 		result.SetError(err.Error())
@@ -115,19 +132,16 @@ func checkpointsOf(node string, manifests []*daemon.Manifest) (checkpoints []*ap
 			if name == "" {
 				name = m.GetName()
 			}
-			versions := map[string]string{"cedana": m.GetWriter().GetCedana()}
-			for plugin, version := range m.GetWriter().GetPlugins() {
-				versions[plugin] = version
+			facts := map[string]*apiv1.Fact{}
+			for name, fact := range m.GetFacts() {
+				facts[name] = apiv1.Fact_builder{Values: fact.GetValues()}.Build()
 			}
 			c = apiv1.Checkpoint_builder{
 				Id: id, Name: name, OperationId: labels[manifest.LabelOperation], Policy: labels[manifest.LabelPolicy],
 				State:           apiv1.CheckpointState_CHECKPOINT_STATE_READY,
 				CreatedAt:       timestamppb.New(time.Unix(m.GetCreatedAt(), 0)),
 				ManifestVersion: m.GetVersion(),
-				Writer: apiv1.Writer_builder{
-					Release: m.GetWriter().GetCedana(), Versions: versions, Kernel: m.GetWriter().GetKernel(),
-					Arch: m.GetWriter().GetArch(), GpuDriver: m.GetWriter().GetGPUDriver(),
-				}.Build(),
+				Facts:           facts,
 			}.Build()
 			if source := labels[manifest.LabelWorkload]; source != "" {
 				w := &apiv1.Workload{}
@@ -144,6 +158,11 @@ func checkpointsOf(node string, manifests []*daemon.Manifest) (checkpoints []*ap
 		}
 		if at := time.Unix(m.GetCreatedAt(), 0); at.Before(c.GetCreatedAt().AsTime()) {
 			c.SetCreatedAt(timestamppb.New(at))
+		}
+		// One deprecated dump is a deprecated checkpoint: it is all of them or none.
+		if d := m.GetDeprecated(); d != nil && c.GetDeprecation() == nil {
+			c.SetDeprecation(apiv1.Deprecation_builder{At: timestamppb.New(time.Unix(d.GetAt(), 0)), By: d.GetBy()}.Build())
+			c.SetState(apiv1.CheckpointState_CHECKPOINT_STATE_DEPRECATED)
 		}
 		c.SetSizeBytes(c.GetSizeBytes() + m.GetSize())
 		on := labels[manifest.LabelNode]

@@ -187,8 +187,16 @@ func pluginRestoreStorage(next types.Restore) types.Restore {
 			return nil, status.Errorf(codes.FailedPrecondition,
 				"no manifest for %s, so it is incomplete or was written by a release that did not write one: %v", dir, err)
 		}
-		if reasons := manifest.Check(m); len(reasons) > 0 {
-			return nil, status.Errorf(codes.FailedPrecondition, "cannot restore %s: %s", dir, strings.Join(reasons, "; "))
+		installed, err := opts.Plugins.List(false)
+		if err != nil {
+			return nil, status.Error(codes.Internal, err.Error())
+		}
+		blocks, warnings := manifest.Check(m, manifest.Facts(installed))
+		if len(blocks) > 0 {
+			return nil, status.Errorf(codes.FailedPrecondition, "cannot restore %s: %s", dir, strings.Join(blocks, "; "))
+		}
+		for _, warning := range warnings {
+			log.Warn().Str("path", dir).Msg(warning)
 		}
 
 		streams, err := streamer.IsStreamable(ctx, storage, dir)

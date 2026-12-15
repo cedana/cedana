@@ -2,6 +2,7 @@ package cedana
 
 import (
 	"context"
+	"github.com/cedana/cedana/pkg/manifest"
 	"slices"
 	"strings"
 
@@ -36,7 +37,8 @@ func (s *Server) HealthCheck(ctx context.Context, req *daemon.HealthCheckReq) (*
 
 	logResults(results)
 
-	return &daemon.HealthCheckResp{Results: results}, nil
+	facts := facts(s.plugins)
+	return &daemon.HealthCheckResp{Results: append(results, shown(facts)), Facts: facts}, nil
 }
 
 func (s *Cedana) HealthCheck(ctx context.Context, req *daemon.HealthCheckReq) (*daemon.HealthCheckResp, error) {
@@ -59,7 +61,8 @@ func (s *Cedana) HealthCheck(ctx context.Context, req *daemon.HealthCheckReq) (*
 
 	logResults(results)
 
-	return &daemon.HealthCheckResp{Results: results}, nil
+	facts := facts(s.plugins)
+	return &daemon.HealthCheckResp{Results: append(results, shown(facts)), Facts: facts}, nil
 }
 
 func (s *Cedana) pluginChecklist() types.Checklist {
@@ -144,4 +147,27 @@ func logResults(results []*daemon.HealthCheckResult) {
 			}
 		}
 	}
+}
+
+// facts are this machine's, as a restore compares a dump's with them.
+func facts(manager plugins.Manager) map[string]*daemon.HealthFact {
+	installed, err := manager.List(false)
+	if err != nil {
+		log.Warn().Err(err).Msg("facts are without the plugins: they could not be listed")
+	}
+	facts := map[string]*daemon.HealthFact{}
+	for name, fact := range manifest.Facts(installed) {
+		facts[name] = &daemon.HealthFact{Values: fact.GetValues()}
+	}
+	return facts
+}
+
+// shown lists the facts as a result of the health check, so they are printed with it.
+func shown(facts map[string]*daemon.HealthFact) *daemon.HealthCheckResult {
+	result := &daemon.HealthCheckResult{Name: "facts"}
+	for name, fact := range facts {
+		result.Components = append(result.Components, &daemon.HealthCheckComponent{Name: name, Data: strings.Join(fact.GetValues(), ", ")})
+	}
+	slices.SortFunc(result.Components, func(a, b *daemon.HealthCheckComponent) int { return strings.Compare(a.Name, b.Name) })
+	return result
 }

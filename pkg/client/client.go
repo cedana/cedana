@@ -362,6 +362,18 @@ func (c *Client) DeletePath(ctx context.Context, args *daemon.DeletePathReq, opt
 	return c.daemonClient.DeletePath(ctx, args, opts...)
 }
 
+// Compatibility asks whether the daemon's machine can restore a dump. Errors are gRPC statuses as for ListPath.
+func (c *Client) Compatibility(ctx context.Context, args *daemon.CompatibilityReq, opts ...grpc.CallOption) (*daemon.CompatibilityResp, error) {
+	opts = addDefaultOptions(opts)
+	return c.daemonClient.Compatibility(ctx, args, opts...)
+}
+
+// Deprecate marks a dump as deprecated. Errors are gRPC statuses as for ListPath.
+func (c *Client) Deprecate(ctx context.Context, args *daemon.DeprecateReq, opts ...grpc.CallOption) (*daemon.DeprecateResp, error) {
+	opts = addDefaultOptions(opts)
+	return c.daemonClient.Deprecate(ctx, args, opts...)
+}
+
 // ListPath lists the entries of a path. The error is the daemon's gRPC status, not
 // colored for a terminal, since the callers relay its message to the propagator.
 func (c *Client) ListPath(ctx context.Context, args *daemon.ListPathReq, opts ...grpc.CallOption) (*daemon.ListPathResp, error) {

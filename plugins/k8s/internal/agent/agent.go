@@ -59,6 +59,9 @@ type Daemon interface {
 	ListPath(ctx context.Context, args *daemon.ListPathReq, opts ...grpc.CallOption) (*daemon.ListPathResp, error)
 	ReadPath(ctx context.Context, args *daemon.ReadPathReq, opts ...grpc.CallOption) (io.ReadCloser, error)
 	DeletePath(ctx context.Context, args *daemon.DeletePathReq, opts ...grpc.CallOption) (*daemon.DeletePathResp, error)
+	Compatibility(ctx context.Context, args *daemon.CompatibilityReq, opts ...grpc.CallOption) (*daemon.CompatibilityResp, error)
+	Deprecate(ctx context.Context, args *daemon.DeprecateReq, opts ...grpc.CallOption) (*daemon.DeprecateResp, error)
+	HealthCheck(ctx context.Context, args *daemon.HealthCheckReq, opts ...grpc.CallOption) (*daemon.HealthCheckResp, error)
 }
 
 var _ Daemon = (*client.Client)(nil)
@@ -140,7 +143,7 @@ const REPORT_FOR = 10 * time.Minute
 // Serve says hello and then does the work that arrives, until recv fails. It does not wait for
 // work in flight: that goes on, under ctx, and reports on the stream held when it ends.
 func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, recv func() (*apiv1.Work, error)) error {
-	hello := apiv1.NodeHello_builder{Node: a.Node, Versions: map[string]string{"cedana": version.Version}}.Build()
+	hello := apiv1.NodeHello_builder{Node: a.Node, Versions: map[string]string{"cedana": version.Version}, Facts: a.facts(ctx)}.Build()
 	if err := send(apiv1.NodeMessage_builder{Hello: hello}.Build()); err != nil {
 		return err
 	}
@@ -185,6 +188,21 @@ func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, 
 			}()
 		}
 	}
+}
+
+// facts are this node's, from the daemon's health check. Without them the node still works: the
+// spoke just cannot show them.
+func (a *Agent) facts(ctx context.Context) map[string]*apiv1.Fact {
+	resp, err := a.Daemon.HealthCheck(ctx, &daemon.HealthCheckReq{})
+	if err != nil {
+		log.Warn().Err(err).Msg("this node's facts could not be read from the daemon")
+		return nil
+	}
+	facts := map[string]*apiv1.Fact{}
+	for name, fact := range resp.GetFacts() {
+		facts[name] = apiv1.Fact_builder{Values: fact.GetValues()}.Build()
+	}
+	return facts
 }
 
 // A failure with the reason the spoke shows for it.
