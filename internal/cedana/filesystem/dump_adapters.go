@@ -122,6 +122,8 @@ func DumpFilesystem(next types.Dump) types.Dump {
 
 				log.Debug().Str("path", path).Str("compression", compression).Bool("is_fuse", isFuse).Msg("starting compression of dump")
 
+				opts.Stored.Size = utils.SizeFromPath(imagesDirectory)
+
 				tarball, err := storage.Create(ctx, path)
 				if err != nil {
 					return fmt.Errorf("failed to create tarball in storage: %w", err)
@@ -155,6 +157,7 @@ func DumpFilesystem(next types.Dump) types.Dump {
 			// can be resumed on failure.
 
 			if async {
+				opts.Stored.Done = make(chan error, 1)
 				defer func() {
 					if err != nil {
 						return
@@ -171,11 +174,13 @@ func DumpFilesystem(next types.Dump) types.Dump {
 
 					opts.WG.Go(func() {
 						log.Info().Msg("async dump compress/upload started")
-						if compressErr := compress(compressCtx); compressErr != nil {
+						compressErr := compress(compressCtx)
+						if compressErr != nil {
 							log.Error().Err(compressErr).Msg("async compress/upload failed")
 						} else {
 							log.Info().Msg("async dump compress/upload completed")
 						}
+						opts.Stored.Done <- compressErr
 					})
 				}()
 			} else {
@@ -198,6 +203,7 @@ func DumpFilesystem(next types.Dump) types.Dump {
 			defer func() {
 				size := utils.SizeFromPath(imagesDirectory)
 				profiling.AddIO(ctx, size)
+				opts.Stored.Size = size
 			}()
 
 			// If imagesDirectory was provided by a plugin

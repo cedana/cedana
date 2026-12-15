@@ -19,12 +19,14 @@ import (
 	"buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/pkg/barrier"
 	"github.com/cedana/cedana/pkg/client"
+	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/version"
 	"github.com/cedana/cedana/plugins/runc/pkg/runc"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
@@ -236,6 +238,12 @@ func (a *Agent) dump(ctx context.Context, id string, work *apiv1.CheckpointWork)
 		containers[name] = c
 	}
 
+	// Kept in every dump's manifest: once the pod is gone, this is what says where it came from.
+	source, err := protojson.Marshal(w)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	type result struct {
 		task   *apiv1.TaskCheckpoint
 		stages []*apiv1.Stage
@@ -256,6 +264,15 @@ func (a *Agent) dump(ctx context.Context, id string, work *apiv1.CheckpointWork)
 		req := &daemon.DumpReq{
 			Name: work.GetCheckpointId() + "-" + task.GetName(), Type: "containerd", Dir: work.GetStorage(),
 			Criu: defaultDumpOpts, Details: &daemon.Details{Containerd: c},
+			Labels: map[string]string{
+				manifest.LabelCheckpoint:     work.GetCheckpointId(),
+				manifest.LabelCheckpointName: work.GetCheckpointName(),
+				manifest.LabelOperation:      id,
+				manifest.LabelNode:           a.Node,
+				manifest.LabelTask:           task.GetId(),
+				manifest.LabelTaskName:       task.GetName(),
+				manifest.LabelWorkload:       string(source),
+			},
 		}
 		go func() {
 			resp, data, err := a.Daemon.Dump(ctx, req)

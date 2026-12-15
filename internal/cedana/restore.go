@@ -17,6 +17,7 @@ import (
 	"github.com/cedana/cedana/internal/cedana/validation"
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/rs/zerolog/log"
@@ -179,6 +180,16 @@ func pluginRestoreStorage(next types.Restore) types.Restore {
 		}
 
 		opts.Storage = storage
+
+		// Nothing is touched until the manifest says this release can restore the dump.
+		m, err := manifest.Read(ctx, storage, dir)
+		if err != nil {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"no manifest for %s, so it is incomplete or was written by a release that did not write one: %v", dir, err)
+		}
+		if reasons := manifest.Check(m); len(reasons) > 0 {
+			return nil, status.Errorf(codes.FailedPrecondition, "cannot restore %s: %s", dir, strings.Join(reasons, "; "))
+		}
 
 		streams, err := streamer.IsStreamable(ctx, storage, dir)
 		if err != nil {

@@ -33,7 +33,9 @@ BINARY_SOURCES=$(shell find . -path ./test -prune -o -type f -name '*.go' -not -
 PKG_SOURCES=$(sort $(shell find pkg -name '*.go'))
 GO_MOD_FILES=go.sum go.mod
 VERSION?=$(shell git describe --tags --always 2>/dev/null || echo dev)
-LDFLAGS=-X main.Version=$(VERSION)
+# Dumps are restorable for 5 releases: this one and the 4 before it.
+OLDEST_RESTORABLE?=$(shell git tag --merged HEAD --sort=-v:refname 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$$' | sed -n 5p)
+LDFLAGS=-X main.Version=$(VERSION) -X main.OldestRestorable=$(OLDEST_RESTORABLE)
 DEBUG?=0
 DEBUG_FLAGS=-gcflags="all=-N -l" -ldflags "-compressdwarf=false"
 

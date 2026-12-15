@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 
@@ -11,8 +12,10 @@ import (
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/k8s"
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/runc"
 	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
+	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/profiling"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 // A node with one pod, team/web-1 (uid-1), of containers "main" and "sidecar".
@@ -32,6 +35,13 @@ func (d fakeDaemon) Dump(_ context.Context, req *daemon.DumpReq, _ ...grpc.CallO
 	data := &profiling.Data{Name: "dump", Components: []*profiling.Data{{Name: "criu", Duration: 5e9, IO: 100}}}
 	if req.GetDetails().GetContainerd().GetID() == d.failDump {
 		return nil, data, errors.New("criu failed")
+	}
+	source := &apiv1.Workload{}
+	if err := protojson.Unmarshal([]byte(req.GetLabels()[manifest.LabelWorkload]), source); err != nil || source.GetName() != "web" {
+		return nil, data, fmt.Errorf("dump does not say what it is of: %v", req.GetLabels())
+	}
+	if l := req.GetLabels(); l[manifest.LabelCheckpoint] != "ckpt-1" || l[manifest.LabelOperation] != "op-1" || l[manifest.LabelNode] != "n1" || l[manifest.LabelTaskName] == "" {
+		return nil, data, fmt.Errorf("dump does not say which checkpoint it belongs to: %v", l)
 	}
 	return &daemon.DumpResp{Paths: []string{req.GetDir() + "/" + req.GetName()}, Checksum: "sha256:abc"}, data, nil
 }
