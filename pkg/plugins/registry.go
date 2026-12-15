@@ -101,6 +101,12 @@ var Registry = []Plugin{
 		Libraries: []Binary{{Name: "libcedana-gpu-tracer.so"}},
 	},
 	{
+		Name:      "tpu",
+		Type:      EXTERNAL,
+		Libraries: []Binary{{Name: "libcedana-pjrt.so"}},
+		Binaries:  []Binary{{Name: "cedana-pjrt-worker"}},
+	},
+	{
 		Name:     "streamer",
 		Type:     EXTERNAL,
 		Binaries: []Binary{{Name: "cedana-image-streamer"}},

@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -27,21 +26,6 @@ func writeProcs(t *testing.T, dir string, pids ...int) {
 	}
 	if err := os.WriteFile(filepath.Join(dir, "cgroup.procs"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestCgroupProcsIncludesSubCgroups(t *testing.T) {
-	root := t.TempDir()
-	writeProcs(t, root, 10, 11, 20)                      // the application, and the controller that joined it
-	writeProcs(t, filepath.Join(root, "nested"), 12, 10) // the application's own sub-cgroup
-
-	pids, err := cgroupProcs(root)
-	if err != nil {
-		t.Fatalf("cgroupProcs: %v", err)
-	}
-	slices.Sort(pids)
-	if !slices.Equal(pids, []int{10, 11, 12, 20}) {
-		t.Fatalf("got %v, want [10 11 12 20]", pids)
 	}
 }
 
@@ -72,12 +56,6 @@ func TestIsController(t *testing.T) {
 	}
 	if isController(os.Getpid()) {
 		t.Fatalf("the test process is recognized as a controller")
-	}
-}
-
-func TestCgroupProcsMissingRoot(t *testing.T) {
-	if _, err := cgroupProcs(filepath.Join(t.TempDir(), "gone")); err == nil {
-		t.Fatalf("no error for a missing cgroup")
 	}
 }
 

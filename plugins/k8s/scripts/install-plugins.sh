@@ -12,6 +12,14 @@ CEDANA_PLUGINS_CRIU_INFINIBAND=${CEDANA_PLUGINS_CRIU_INFINIBAND:-"true"}
 CEDANA_CHECKPOINT_DIR=${CEDANA_CHECKPOINT_DIR:-"/tmp"}
 CEDANA_CHECKPOINT_STREAMS=${CEDANA_CHECKPOINT_STREAMS:-0}
 
+# The CRIU plugins install to /usr/lib/criu, which is on the read-only root of Container-Optimized
+# OS: no CRIU plugins there. They serve NVIDIA GPUs and InfiniBand.
+if [ "${HOST_OS_ID:-}" = cos ]; then
+    echo "Container-Optimized OS: /usr/lib/criu is read-only, no CRIU nvidia-dev and infiniband plugins"
+    CEDANA_PLUGINS_CRIU_NVIDIA_DEV=false
+    CEDANA_PLUGINS_CRIU_INFINIBAND=false
+fi
+
 echo "Starting cedana plugin setup"
 echo "Config: BUILDS=$CEDANA_PLUGINS_BUILDS NATIVE=$CEDANA_PLUGINS_NATIVE_VERSION CRIU=$CEDANA_PLUGINS_CRIU_VERSION CONTAINERD_RUNTIME=$CEDANA_PLUGINS_CONTAINERD_RUNTIME_VERSION GPU=$CEDANA_PLUGINS_GPU_VERSION STREAMER=$CEDANA_PLUGINS_STREAMER_VERSION"
 echo "Config: CHECKPOINT_DIR=$CEDANA_CHECKPOINT_DIR CHECKPOINT_STREAMS=$CEDANA_CHECKPOINT_STREAMS"
@@ -28,12 +36,47 @@ PLUGINS=" \
 
 PLUGINS_TO_REMOVE=""
 
+# A node whose PCI bus has no NVIDIA device (vendor 0x10de), such as a TPU node, gets no GPU
+# plugin: on Container-Optimized OS its controller cannot load libstdc++, and the full health
+# check then fails. The PCI vendor is there before any driver, so this does not race the GPU
+# Operator. A host with no PCI bus in /sys keeps the GPU plugin.
+has_no_nvidia_pci() {
+    local vendor found=false
+    for vendor in /sys/bus/pci/devices/*/vendor; do
+        [ -r "$vendor" ] || continue
+        found=true
+        [ "$(cat "$vendor")" = 0x10de ] && return 1
+    done
+    [ "$found" = true ]
+}
+if [ "$CEDANA_PLUGINS_GPU_VERSION" != "none" ] && has_no_nvidia_pci; then
+    echo "No NVIDIA PCI device on this node, no GPU plugin"
+    CEDANA_PLUGINS_GPU_VERSION=none
+fi
+
 if [ "$CEDANA_PLUGINS_GPU_VERSION" != "none" ]; then
     echo "GPU plugin enabled (version=$CEDANA_PLUGINS_GPU_VERSION), adding to install list"
     PLUGINS="$PLUGINS gpu@$CEDANA_PLUGINS_GPU_VERSION"
 else
     echo "GPU plugin disabled (CEDANA_PLUGINS_GPU_VERSION=none), marking for removal"
     PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE gpu"
+fi
+
+# The tpu plugin comes only from a plugins image, which the init container copies to the local
+# search path. Install it when 1 directory there has both files, else remove an old copy.
+tpu_found=false
+IFS=: read -ra search_dirs <<<"${CEDANA_PLUGINS_LOCAL_SEARCH_PATH:-}"
+for dir in "${search_dirs[@]}"; do
+    if [ -n "$dir" ] && [ -f "$dir/libcedana-pjrt.so" ] && [ -f "$dir/cedana-pjrt-worker" ]; then
+        tpu_found=true
+    fi
+done
+if [ "$tpu_found" = true ]; then
+    echo "TPU plugin found in the local search path, adding to install list"
+    PLUGINS="$PLUGINS tpu"
+else
+    echo "TPU plugin not in the local search path, marking for removal"
+    PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE tpu"
 fi
 
 if [ "$CEDANA_PLUGINS_CRIU_NVIDIA_DEV" = "true" ]; then
@@ -164,6 +207,28 @@ if [[ "$CEDANA_PLUGINS_BUILDS" != "local" ]]; then
     fi
 else
     echo "Local build mode detected, skipping plugin install/remove"
+fi
+
+# Container-Optimized OS has no shared libraries for CRIU. A plugins image carries them in
+# criu-deps/ of the local search path, which is on the noexec /var. criu finds them through its
+# RUNPATH $ORIGIN/../lib/criu-deps, so they go to criu-deps/ of the plugin library directory,
+# beside the bin/ directory of criu. Ubuntu gets them from its packages (install-deps.sh).
+if [ "${HOST_OS_ID:-}" = cos ] && [[ "$CEDANA_PLUGINS_BUILDS" != "local" ]]; then
+    criu_deps=""
+    IFS=: read -ra search_dirs <<<"${CEDANA_PLUGINS_LOCAL_SEARCH_PATH:-}"
+    for dir in "${search_dirs[@]}"; do
+        if [ -n "$dir" ] && [ -d "$dir/criu-deps" ]; then
+            criu_deps="$dir/criu-deps"
+        fi
+    done
+    if [ -n "$criu_deps" ]; then
+        echo "Copying the CRIU libraries of $criu_deps to ${CEDANA_PLUGINS_LIB_DIR%/}/criu-deps"
+        rm -rf "${CEDANA_PLUGINS_LIB_DIR:?}/criu-deps"
+        mkdir -p "$CEDANA_PLUGINS_LIB_DIR"
+        cp -a "$criu_deps" "${CEDANA_PLUGINS_LIB_DIR%/}/criu-deps"
+    else
+        echo "WARNING: no criu-deps/ in the local search path, CRIU may miss shared libraries" >&2
+    fi
 fi
 
 # Improve streaming performance

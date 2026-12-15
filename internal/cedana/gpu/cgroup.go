@@ -15,26 +15,19 @@ package gpu
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	"github.com/cedana/cedana/pkg/cgroups"
 	criu_client "github.com/cedana/cedana/pkg/criu"
 	"github.com/cedana/cedana/pkg/ptrace"
 	"github.com/rs/zerolog"
-	"golang.org/x/sys/unix"
 )
 
 const HOLD_TIMEOUT = 30 * time.Second
-
-var CGROUPS_MOUNT = "/sys/fs/cgroup"
 
 func (p *pool) freezeWithPtrace(callback *criu_client.NotifyCallback, id string, log zerolog.Logger) {
 	initialize := callback.InitializeDumpFunc
@@ -47,7 +40,7 @@ func (p *pool) freezeWithPtrace(callback *criu_client.NotifyCallback, id string,
 	callback.InitializeDumpFunc = func(ctx context.Context, opts *criu_proto.CriuOpts) error {
 		cgroup, held = "", nil
 
-		if controller := p.Get(id); controller != nil && cgroupFrozen(controller.PID) {
+		if controller := p.Get(id); controller != nil && cgroups.Frozen(controller.PID) {
 			return fmt.Errorf("the GPU controller is frozen, with its container: unfreeze it before dumping")
 		}
 
@@ -76,7 +69,7 @@ func (p *pool) freezeWithPtrace(callback *criu_client.NotifyCallback, id string,
 			}
 
 			var err error
-			held, err = ptrace.Hold(func() ([]int, error) { return cgroupProcs(cgroup) }, skip, HOLD_TIMEOUT)
+			held, err = ptrace.Hold(func() ([]int, error) { return cgroups.Procs(cgroup) }, skip, HOLD_TIMEOUT)
 			if err != nil {
 				return nil, fmt.Errorf("failed to hold the processes outside the dumped tree in %s: %w", cgroup, err)
 			}
@@ -111,70 +104,6 @@ func (p *pool) controllerSessions() map[int]bool {
 		return true
 	})
 	return sessions
-}
-
-func cgroupProcs(root string) ([]int, error) {
-	seen := map[int]bool{}
-	var pids []int
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if path != root && errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
-			return err
-		}
-		if !d.IsDir() {
-			return nil
-		}
-		data, err := os.ReadFile(filepath.Join(path, "cgroup.procs"))
-		if err != nil {
-			if path != root && errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
-			return err
-		}
-		for _, field := range strings.Fields(string(data)) {
-			if pid, err := strconv.Atoi(field); err == nil && !seen[pid] {
-				seen[pid] = true
-				pids = append(pids, pid)
-			}
-		}
-		return nil
-	})
-	return pids, err
-}
-
-func cgroupFrozen(pid uint32) bool {
-	if pid == 0 {
-		return false
-	}
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cgroup", pid))
-	if err != nil {
-		return false
-	}
-
-	var fsStat unix.Statfs_t
-	unified := unix.Statfs(CGROUPS_MOUNT, &fsStat) == nil && fsStat.Type == unix.CGROUP2_SUPER_MAGIC
-
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-		parts := strings.SplitN(line, ":", 3)
-		if len(parts) != 3 {
-			continue
-		}
-		switch {
-		case unified && parts[0] == "0" && parts[1] == "":
-			events, err := os.ReadFile(filepath.Join(CGROUPS_MOUNT, parts[2], "cgroup.events"))
-			return err == nil && strings.Contains(string(events), "frozen 1")
-		case !unified && hasController(parts[1], "freezer"):
-			state, err := os.ReadFile(filepath.Join(CGROUPS_MOUNT, "freezer", parts[2], "freezer.state"))
-			return err == nil && strings.TrimSpace(string(state)) != "THAWED"
-		}
-	}
-	return false
-}
-
-func hasController(list, name string) bool {
-	return slices.Contains(strings.Split(list, ","), name)
 }
 
 func isController(pid int) bool {

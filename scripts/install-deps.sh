@@ -37,6 +37,10 @@ detect_package_manager() {
         id_like=$(. /etc/os-release && echo "${ID_LIKE:-}")
     fi
     case "$id" in
+        cos)
+            echo none
+            return
+            ;;
         debian | ubuntu | pop)
             echo apt
             return
@@ -67,6 +71,13 @@ detect_package_manager() {
 }
 
 PACKAGE_MANAGER=$(detect_package_manager)
+
+# Container-Optimized OS has no package manager. The criu plugin brings the shared libraries
+# of CRIU and finds them through its RUNPATH.
+if [ "$PACKAGE_MANAGER" = none ]; then
+    echo "Container-Optimized OS: no host packages to install"
+    exit 0
+fi
 
 MISSING=()
 if [ "$PACKAGE_MANAGER" = apt ]; then
