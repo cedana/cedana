@@ -1,3 +1,7 @@
+---
+icon: microchip
+---
+
 # Checkpoint/restore with GPUs
 
 {% hint style="warning" %}

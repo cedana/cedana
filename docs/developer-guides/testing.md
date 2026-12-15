@@ -1,3 +1,7 @@
+---
+icon: flask
+---
+
 ## Testing
 
 Tests are configured to run inside a Docker container, ridding the need for tedious setup scripts. This allows for testing locally, during development, without affecting the environment.

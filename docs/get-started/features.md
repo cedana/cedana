@@ -1,3 +1,7 @@
+---
+icon: list-check
+---
+
 # Features
 
 Run `cedana features` (shorthand for `cedana plugin features`) to see the features currently supported by each plugin.

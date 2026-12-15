@@ -1,3 +1,7 @@
+---
+icon: gauge-high
+---
+
 # Profiling
 
 The profiling system tries to be contextual and _invisible_. Profiling data is sent as [gRPC Metadata](https://grpc.io/docs/guides/metadata/). To enable, set `Profiling.Enabled=true` in [configuration](../get-started/configuration.md).

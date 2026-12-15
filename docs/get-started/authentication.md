@@ -1,3 +1,7 @@
+---
+icon: key
+---
+
 ## Authentication
 
 Create an account at [auth.ui.cedana.com](https://auth.ui.cedana.com).

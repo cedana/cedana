@@ -1,3 +1,7 @@
+---
+icon: heart-pulse
+---
+
 ## Health checks
 
 Cedana can be health checked to ensure it fully supports the system and is ready to accept requests.

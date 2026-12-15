@@ -1,3 +1,7 @@
+---
+icon: cloud
+---
+
 # Google Cloud Storage (GCS)
 
 Checkpoint/restore to/from Google Cloud Storage is currently WIP.

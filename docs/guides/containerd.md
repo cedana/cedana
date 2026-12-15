@@ -1,3 +1,7 @@
+---
+icon: cubes
+---
+
 # Checkpoint/restore containerd
 
 ## Prerequisites

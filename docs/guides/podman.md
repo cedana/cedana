@@ -1,3 +1,7 @@
+---
+icon: boxes-stacked
+---
+
 # Checkpoint/restore podman
 
 ## Prerequisites

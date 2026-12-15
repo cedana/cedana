@@ -1,3 +1,7 @@
+---
+icon: book
+---
+
 ## API reference
 
 ### gRPC

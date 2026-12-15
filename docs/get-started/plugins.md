@@ -1,10 +1,14 @@
+---
+icon: puzzle-piece
+---
+
 # Plugins
 
 Plugins extend the support of Cedana's checkpoint/restore to various container runtimes, GPUs, etc. Plugins can either be installed from the online registry or built locally.
 
 ## Online registry
 
-{% hint style="success" %}
+{% hint style="info" %}
 To access released plugins, you need to be authenticated. See [authentication](authentication.md).
 {% endhint %}
 

@@ -1,3 +1,7 @@
+---
+icon: database
+---
+
 # Cedana Storage
 
 Cedana Storage is a global storage for checkpoints that is backed by multiple cloud providers, providing low latency and high availability. This is the fastest way to get started with remote checkpoint/restore, as you only need to be [authenticated](../../get-started/authentication.md) with Cedana.

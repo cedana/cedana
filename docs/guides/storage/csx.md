@@ -1,3 +1,7 @@
+---
+icon: bolt
+---
+
 # Cedana Storage Express (CSX)
 
 Cedana Storage Express (CSX) is Cedana's NFS-backed storage solution. It uses tmpfs, local disk and NFS to efficiently do checkpoint/restore.

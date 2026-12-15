@@ -1,3 +1,7 @@
+---
+icon: box-open
+---
+
 # Checkpoint/restore crun
 
 {% hint style="success" %}

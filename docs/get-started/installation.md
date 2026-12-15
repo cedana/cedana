@@ -1,3 +1,35 @@
+---
+icon: download
+cover:
+  light: ../.gitbook/assets/banner-get-started-light.png
+  dark: ../.gitbook/assets/banner-get-started-dark.png
+coverY: 0
+layout:
+  width: default
+  cover:
+    visible: true
+    size: hero
+    mask: none
+  title:
+    visible: true
+  description:
+    visible: true
+  tableOfContents:
+    visible: true
+  outline:
+    visible: true
+  pagination:
+    visible: true
+  metadata:
+    visible: true
+  tags:
+    visible: true
+  actions:
+    visible: true
+  anchors:
+    visible: true
+---
+
 # Installation
 
 For now, you can either install the daemon from source, or use the released binaries.
@@ -74,7 +106,7 @@ Try `make help` to see all available targets.
 
 ## Install CRIU
 
-{% hint style="success" %}
+{% hint style="info" %}
 To install a plugin from the online registry, you need to be [authenticated](authentication.md). See [plugins](plugins.md) for more information.
 {% endhint %}
 

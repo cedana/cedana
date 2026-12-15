@@ -1,3 +1,7 @@
+---
+icon: floppy-disk
+---
+
 # Checkpoint/restore basics
 
 The Cedana daemon is designed to checkpoint/restore processes as well as containers.

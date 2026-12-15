@@ -1,20 +1,35 @@
 ---
+cover:
+  light: .gitbook/assets/banner-daemon-light.png
+  dark: .gitbook/assets/banner-daemon-dark.png
+coverY: 0
 layout:
+  width: default
+  cover:
+    visible: true
+    size: hero
+    mask: none
   title:
-    visible: false
+    visible: true
   description:
-    visible: false
+    visible: true
   tableOfContents:
     visible: true
   outline:
     visible: true
   pagination:
     visible: true
+  metadata:
+    visible: true
+  tags:
+    visible: true
+  actions:
+    visible: true
+  anchors:
+    visible: true
 ---
 
 # Cedana Daemon
-
-<figure><img src=".gitbook/assets/image (1).png" alt=""><figcaption></figcaption></figure>
 
 Here, you will find information on running the Cedana daemon on your machine, system architecture, and the various features of both the daemon and CLI.
 
