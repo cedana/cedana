@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,7 +57,7 @@ func TestSignAndVerify(t *testing.T) {
 		"file swapped for symlink": {func(dir string) {
 			os.Remove(filepath.Join(dir, "sub", "core.img"))
 			os.Symlink("/etc/hostname", filepath.Join(dir, "sub", "core.img"))
-		}, keys, "is a link"},
+		}, keys, "modified"}, // a link to a file only root can change is read as that file
 		"manifest edited": {func(dir string) {
 			data, _ := os.ReadFile(filepath.Join(dir, MANIFEST_FILE))
 			os.WriteFile(filepath.Join(dir, MANIFEST_FILE), []byte(strings.Replace(string(data), `"ckpt"`, `"evil"`, 1)), 0o644)
@@ -91,13 +92,13 @@ func TestSignAndVerify(t *testing.T) {
 func TestChunks(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "f"), []byte("aaaabbbbcc"), 0o644)
-	files, err := hashDir(dir, 4, nil)
+	files, err := hashDir(dir, 4, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	before := files["f"].Chunks
 	os.WriteFile(filepath.Join(dir, "f"), []byte("aaaabbbbcd"), 0o644)
-	files, _ = hashDir(dir, 4, nil)
+	files, _ = hashDir(dir, 4, nil, false)
 	after := files["f"].Chunks
 	if len(before) != 3 || before[0] != after[0] || before[1] != after[1] || before[2] == after[2] {
 		t.Fatalf("want 3 chunks with only the last one changed: %v %v", before, after)
@@ -139,6 +140,41 @@ func TestSignRefusesLinks(t *testing.T) {
 	os.Symlink("payload.log", filepath.Join(dir, "process_state.json"))
 	if err := Sign(dir, "ckpt", key, ""); err == nil || !strings.Contains(err.Error(), "is a link") {
 		t.Fatalf("want an error with \"is a link\", got: %v", err)
+	}
+}
+
+// Storage may keep a checkpoint's large files elsewhere and leave links to them (CSX's backing
+// files). A restore reads through such a link only where no one but root could change the file.
+func TestVerifyStorageLinks(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "node")
+	if _, err := GenerateKey(key); err != nil {
+		t.Fatal(err)
+	}
+	dir, backing := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(dir, "gpu-mem-0-0"), []byte(strings.Repeat("x", 2500)), 0o600)
+	if err := Sign(dir, "ckpt", key, ""); err != nil {
+		t.Fatal(err)
+	}
+	os.Rename(filepath.Join(dir, "gpu-mem-0-0"), filepath.Join(backing, "gpu-mem-0-0"))
+	os.Symlink(filepath.Join(backing, "gpu-mem-0-0"), filepath.Join(dir, "gpu-mem-0-0"))
+
+	_, err := Verify(dir, key+".pub", false)
+	if os.Geteuid() != 0 {
+		if err == nil || !strings.Contains(err.Error(), "not a file only root can change") {
+			t.Fatalf("a link to a file of this user must be refused, got: %v", err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatalf("a link to a file only root can change must verify: %v", err)
+	}
+	os.WriteFile(filepath.Join(backing, "gpu-mem-0-0"), []byte(strings.Repeat("y", 2500)), 0o600)
+	if _, err := Verify(dir, key+".pub", false); err == nil || !strings.Contains(err.Error(), "modified") {
+		t.Fatalf("changed content behind the link must be refused, got: %v", err)
+	}
+	os.Chmod(backing, 0o777)
+	if _, err := Verify(dir, key+".pub", false); err == nil || !strings.Contains(err.Error(), "not a file only root can change") {
+		t.Fatalf("a link into a directory others can write must be refused, got: %v", err)
 	}
 }
 
@@ -238,4 +274,137 @@ func TestFilesHashedByGPUPlugin(t *testing.T) {
 			t.Fatalf("hashes of a shorter file were accepted: %v", hashed)
 		}
 	})
+}
+
+func TestVerifyStripesInMemory(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "key")
+	if _, err := GenerateKey(key); err != nil {
+		t.Fatal(err)
+	}
+	// Stripes of a piece and a half: every other piece lies across two stripes
+	const stripe = pieceMaxSize * 3 / 2
+	stripes := fmt.Sprintf(".csxram.%d.1.2", stripe)
+	dir := t.TempDir()
+	data := make([]byte, 5*pieceMaxSize+100)
+	for i := range data {
+		data[i] = byte(i / 251)
+	}
+	os.WriteFile(filepath.Join(dir, "pages-1.img"), []byte("pages"), 0o644)
+	os.WriteFile(filepath.Join(dir, "gpu-mem-0-0"), data, 0o644)
+	writePieces(t, dir, "gpu-mem-0-0")
+	_, gpuFiles, err := hashedFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Sign(dir, "ckpt", key, "sha256:00;files="+gpuFiles); err != nil {
+		t.Fatal(err)
+	}
+
+	// What the storage adds afterwards: a copy with the even stripes only
+	memory := make([]byte, len(data))
+	for at := 0; at < len(data); at += 2 * stripe {
+		copy(memory[at:min(at+stripe, len(data))], data[at:])
+	}
+	os.WriteFile(filepath.Join(dir, "gpu-mem-0-0"+stripes), memory, 0o600)
+	for _, gpuChecks := range []bool{false, true} {
+		if _, err := Verify(dir, key+".pub", gpuChecks); err != nil {
+			t.Fatalf("stripes of a file with hashes must be accepted (gpuChecks %v): %v", gpuChecks, err)
+		}
+	}
+
+	memory[2*stripe+5] ^= 1
+	os.WriteFile(filepath.Join(dir, "gpu-mem-0-0"+stripes), memory, 0o600)
+	if _, err := Verify(dir, key+".pub", false); err == nil || !strings.Contains(err.Error(), "stripes kept in memory") {
+		t.Fatalf("changed stripes must be refused, got: %v", err)
+	}
+	memory[2*stripe+5] ^= 1
+	memory[stripe+5] ^= 1 // not a stripe that is read from memory
+	os.WriteFile(filepath.Join(dir, "gpu-mem-0-0"+stripes), memory, 0o600)
+	if _, err := Verify(dir, key+".pub", false); err != nil {
+		t.Fatal(err)
+	}
+
+	os.WriteFile(filepath.Join(dir, "gpu-mem-0-0.csxram.4096.0.1"), memory, 0o600)
+	if _, err := Verify(dir, key+".pub", false); err == nil || !strings.Contains(err.Error(), "added after it was signed") {
+		t.Fatalf("a second set of stripes must be refused, got: %v", err)
+	}
+	os.Remove(filepath.Join(dir, "gpu-mem-0-0.csxram.4096.0.1"))
+	os.WriteFile(filepath.Join(dir, "pages-1.img"+stripes), []byte("pages"), 0o600)
+	if _, err := Verify(dir, key+".pub", false); err == nil || !strings.Contains(err.Error(), "added after it was signed") {
+		t.Fatalf("stripes of a file without hashes must be refused, got: %v", err)
+	}
+}
+
+func TestVerifyChain(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "key")
+	if _, err := GenerateKey(key); err != nil {
+		t.Fatal(err)
+	}
+	// What the GPU plugin writes in a checkpoint made on top of parent
+	chainFile := func(dir, parent string) {
+		out := &bytes.Buffer{}
+		binary.Write(out, binary.LittleEndian, uint32(gpuChainMagic))
+		binary.Write(out, binary.LittleEndian, uint32(1))
+		out.Write(make([]byte, gpuChainIDLen))
+		binary.Write(out, binary.LittleEndian, uint32(len(parent)))
+		out.WriteString(parent)
+		if err := os.WriteFile(filepath.Join(dir, gpuChainFile), out.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkpoint := func(content, parent string, sign bool) string {
+		dir := t.TempDir()
+		os.WriteFile(filepath.Join(dir, "gpu-mem-0-0"), []byte(content), 0o600)
+		chainFile(dir, parent)
+		if sign {
+			if err := Sign(dir, "ckpt", key, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+
+	base := checkpoint("base", "", true)
+	middle := checkpoint("middle", base, true)
+	leaf := checkpoint("leaf", middle, true)
+	if _, err := VerifyChain(leaf, key+".pub", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyChain(leaf, key+".pub", false, func(dir string) bool { return dir != base }); err == nil || !strings.Contains(err.Error(), "not a directory only root can change") {
+		t.Fatalf("a parent that others can change must be refused, got: %v", err)
+	}
+
+	os.WriteFile(filepath.Join(base, "gpu-mem-0-0"), []byte("BASE"), 0o600)
+	if _, err := VerifyChain(leaf, key+".pub", false, nil); err == nil || !strings.Contains(err.Error(), "modified after it was signed") {
+		t.Fatalf("a changed parent must be refused, got: %v", err)
+	}
+	// Signed again by the same key, it is still not the checkpoint that middle was made on
+	os.Remove(filepath.Join(base, MANIFEST_FILE))
+	os.Remove(filepath.Join(base, SIGNATURE_FILE))
+	if err := Sign(base, "ckpt", key, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(base, key+".pub", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyChain(leaf, key+".pub", false, nil); err == nil || !strings.Contains(err.Error(), "not the one this checkpoint was made on top of") {
+		t.Fatalf("another checkpoint in a parent's place must be refused, got: %v", err)
+	}
+
+	unsigned := checkpoint("unsigned", "", false)
+	onUnsigned := checkpoint("leaf", unsigned, true)
+	if _, err := VerifyChain(onUnsigned, key+".pub", false, nil); err == nil || !strings.Contains(err.Error(), "has no signature") {
+		t.Fatalf("an unsigned parent must be refused, got: %v", err)
+	}
+
+	loop := checkpoint("loop", "", true)
+	chainFile(loop, loop)
+	os.Remove(filepath.Join(loop, MANIFEST_FILE))
+	os.Remove(filepath.Join(loop, SIGNATURE_FILE))
+	if err := Sign(loop, "ckpt", key, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyChain(loop, key+".pub", false, nil); err == nil || !strings.Contains(err.Error(), "does not end") {
+		t.Fatalf("a checkpoint that is its own parent must be refused, got: %v", err)
+	}
 }

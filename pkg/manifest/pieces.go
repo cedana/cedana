@@ -76,9 +76,19 @@ func readPieces(path string, size int64) ([]piece, [sha256.Size]byte, error) {
 		header.FileSize != uint64(size) || header.Count != uint64(reader.Len())/uint64(binary.Size(piece{})) {
 		return nil, sum, fmt.Errorf("%s does not hold the hashes of a %d byte file", path, size)
 	}
-	pieces := make([]piece, header.Count)
-	if err := binary.Read(reader, binary.LittleEndian, pieces); err != nil || reader.Len() != 0 {
+	// Decoded by hand: binary.Read takes a third of a second for the million pieces of an
+	// 80 GiB file
+	const pieceSize = 16 + sha256.Size
+	rest := data[len(data)-reader.Len():]
+	if uint64(len(rest)) != header.Count*pieceSize {
 		return nil, sum, fmt.Errorf("%s is not a file of hashes", path)
+	}
+	pieces := make([]piece, header.Count)
+	for i := range pieces {
+		raw := rest[i*pieceSize:]
+		pieces[i].Offset = binary.LittleEndian.Uint64(raw)
+		pieces[i].Len = binary.LittleEndian.Uint64(raw[8:])
+		copy(pieces[i].Digest[:], raw[16:pieceSize])
 	}
 	at := uint64(0)
 	for _, p := range pieces {
@@ -148,6 +158,7 @@ func checkPieces(path string, pieces []piece) error {
 	}
 	defer file.Close()
 
+	defer allCPUs()()
 	g := errgroup.Group{}
 	g.SetLimit(runtime.NumCPU())
 	for _, p := range pieces {
@@ -159,6 +170,57 @@ func checkPieces(path string, pieces []piece) error {
 			}
 			if uint64(n) != p.Len || !bytes.Equal(hash.Sum(nil), p.Digest[:]) {
 				return fmt.Errorf("%d bytes at offset %d differ", p.Len, p.Offset)
+			}
+			return nil
+		})
+	}
+	return g.Wait()
+}
+
+// checkStripes checks the pieces that are at least partly in the stripes of a file that its
+// storage keeps in memory (see stripesOf), reading as a reader of the file would: those
+// stripes from the copy in memory, the others from the file.
+func checkStripes(path, memoryPath string, pieces []piece, stripe, n, k uint64) error {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	memory, err := os.OpenFile(memoryPath, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer memory.Close()
+	inMemory := func(offset uint64) bool {
+		i := offset / stripe
+		return (i+1)*n/k == i*n/k
+	}
+
+	defer allCPUs()()
+	g := errgroup.Group{}
+	g.SetLimit(runtime.NumCPU())
+	for _, p := range pieces {
+		if p.Len == 0 || !inMemory(p.Offset) && !inMemory(p.Offset+p.Len-1) {
+			continue
+		}
+		g.Go(func() error {
+			hash := sha256.New()
+			for offset, end := p.Offset, p.Offset+p.Len; offset < end; {
+				from, stop := file, min(end, (offset/stripe+1)*stripe)
+				if inMemory(offset) {
+					from = memory
+				}
+				n, err := io.Copy(hash, io.NewSectionReader(from, int64(offset), int64(stop-offset)))
+				if err != nil {
+					return err
+				}
+				if uint64(n) != stop-offset {
+					return fmt.Errorf("%d bytes at offset %d are missing", p.Len, p.Offset)
+				}
+				offset = stop
+			}
+			if !bytes.Equal(hash.Sum(nil), p.Digest[:]) {
+				return fmt.Errorf("%d bytes at offset %d differ in the stripes kept in memory", p.Len, p.Offset)
 			}
 			return nil
 		})
