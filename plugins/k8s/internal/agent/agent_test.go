@@ -94,7 +94,7 @@ func work(pod, uid string, tasks ...string) *apiv1.Work {
 	return apiv1.Work_builder{
 		Operation: apiv1.Operation_builder{Id: "op-1"}.Build(),
 		Checkpoint: apiv1.CheckpointWork_builder{
-			CheckpointId: "ckpt-1", CheckpointName: "web", Storage: "s3://bucket",
+			CheckpointId: "ckpt-1", CheckpointName: "web", Storage: "s3://bucket", Spec: []byte(`{"kind":"Pod"}`),
 			Workload: apiv1.Workload_builder{Namespace: "team", Name: "web", Executions: []*apiv1.Execution{exec}}.Build(),
 		}.Build(),
 	}.Build()
@@ -174,7 +174,7 @@ func TestCheckpoint(t *testing.T) {
 			t.Errorf("task checkpoint: %v", task)
 		}
 	}
-	if manifest.GetOperationId() != "op-1" || manifest.GetSource().GetWorkload().GetName() != "web" || manifest.GetSource().GetExecutionId() != "uid-1" {
+	if manifest.GetOperationId() != "op-1" || manifest.GetSource().GetWorkload().GetName() != "web" || manifest.GetSource().GetExecutionId() != "uid-1" || string(manifest.GetSource().GetSpec()) != `{"kind":"Pod"}` {
 		t.Errorf("manifest does not say where it came from: %v", manifest)
 	}
 	if manifest.GetSizeBytes() != 20 || manifest.GetWriter().GetArch() == "" || manifest.GetManifestVersion() == 0 {

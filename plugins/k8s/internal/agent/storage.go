@@ -132,7 +132,7 @@ func checkpointsOf(node string, manifests []*daemon.Manifest) (checkpoints []*ap
 			if source := labels[manifest.LabelWorkload]; source != "" {
 				w := &apiv1.Workload{}
 				if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal([]byte(source), w); err == nil {
-					s := apiv1.CheckpointSource_builder{ClusterId: w.GetClusterId(), Workload: w}.Build()
+					s := apiv1.CheckpointSource_builder{ClusterId: w.GetClusterId(), Workload: w, Spec: []byte(labels[manifest.LabelSpec])}.Build()
 					if len(w.GetExecutions()) == 1 {
 						s.SetExecutionId(w.GetExecutions()[0].GetId())
 					}

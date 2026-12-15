@@ -290,6 +290,7 @@ func (a *Agent) dump(ctx context.Context, id string, work *apiv1.CheckpointWork)
 				manifest.LabelTask:           task.GetId(),
 				manifest.LabelTaskName:       task.GetName(),
 				manifest.LabelWorkload:       string(source),
+				manifest.LabelSpec:           string(work.GetSpec()),
 			},
 		}
 		go func() {
