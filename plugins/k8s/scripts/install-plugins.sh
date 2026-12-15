@@ -36,6 +36,24 @@ PLUGINS=" \
 
 PLUGINS_TO_REMOVE=""
 
+# A node whose PCI bus has no NVIDIA device (vendor 0x10de), such as a TPU node, gets no GPU
+# plugin: on Container-Optimized OS its controller cannot load libstdc++, and the full health
+# check then fails. The PCI vendor is there before any driver, so this does not race the GPU
+# Operator. A host with no PCI bus in /sys keeps the GPU plugin.
+has_no_nvidia_pci() {
+    local vendor found=false
+    for vendor in /sys/bus/pci/devices/*/vendor; do
+        [ -r "$vendor" ] || continue
+        found=true
+        [ "$(cat "$vendor")" = 0x10de ] && return 1
+    done
+    [ "$found" = true ]
+}
+if [ "$CEDANA_PLUGINS_GPU_VERSION" != "none" ] && has_no_nvidia_pci; then
+    echo "No NVIDIA PCI device on this node, no GPU plugin"
+    CEDANA_PLUGINS_GPU_VERSION=none
+fi
+
 if [ "$CEDANA_PLUGINS_GPU_VERSION" != "none" ]; then
     echo "GPU plugin enabled (version=$CEDANA_PLUGINS_GPU_VERSION), adding to install list"
     PLUGINS="$PLUGINS gpu@$CEDANA_PLUGINS_GPU_VERSION"
