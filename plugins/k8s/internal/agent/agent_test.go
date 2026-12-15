@@ -1,10 +1,13 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"strings"
+	"sync"
 	"testing"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
@@ -15,11 +18,44 @@ import (
 	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/profiling"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 )
 
 // A node with one pod, team/web-1 (uid-1), of containers "main" and "sidecar".
-type fakeDaemon struct{ failDump string }
+type fakeDaemon struct {
+	failDump string
+	files    *sync.Map // what is in storage, by path
+}
+
+func (d fakeDaemon) ListPath(_ context.Context, req *daemon.ListPathReq, _ ...grpc.CallOption) (*daemon.ListPathResp, error) {
+	resp := &daemon.ListPathResp{}
+	d.files.Range(func(path, _ any) bool {
+		if name, ok := strings.CutPrefix(path.(string), req.GetPath()+"/"); ok {
+			resp.Entries = append(resp.Entries, &daemon.PathEntry{Name: name})
+		}
+		return true
+	})
+	return resp, nil
+}
+
+func (d fakeDaemon) ReadPath(_ context.Context, req *daemon.ReadPathReq, _ ...grpc.CallOption) (io.ReadCloser, error) {
+	data, ok := d.files.Load(req.GetPath())
+	if !ok {
+		return nil, status.Error(codes.NotFound, req.GetPath())
+	}
+	return io.NopCloser(bytes.NewReader(data.([]byte))), nil
+}
+
+func (d fakeDaemon) DeletePath(_ context.Context, req *daemon.DeletePathReq, _ ...grpc.CallOption) (*daemon.DeletePathResp, error) {
+	if _, ok := d.files.LoadAndDelete(req.GetPath()); !ok {
+		return nil, status.Error(codes.NotFound, req.GetPath())
+	}
+	d.files.Delete(manifest.Path(req.GetPath()))
+	return &daemon.DeletePathResp{}, nil
+}
 
 func (fakeDaemon) Query(_ context.Context, req *daemon.QueryReq, _ ...grpc.CallOption) (*daemon.QueryResp, error) {
 	if req.GetK8S().GetNames()[0] != "web-1" || req.GetK8S().GetNamespace() != "team" {
@@ -43,7 +79,11 @@ func (d fakeDaemon) Dump(_ context.Context, req *daemon.DumpReq, _ ...grpc.CallO
 	if l := req.GetLabels(); l[manifest.LabelCheckpoint] != "ckpt-1" || l[manifest.LabelOperation] != "op-1" || l[manifest.LabelNode] != "n1" || l[manifest.LabelTaskName] == "" {
 		return nil, data, fmt.Errorf("dump does not say which checkpoint it belongs to: %v", l)
 	}
-	return &daemon.DumpResp{Paths: []string{req.GetDir() + "/" + req.GetName()}, Checksum: "sha256:abc"}, data, nil
+	resp := &daemon.DumpResp{Paths: []string{req.GetDir() + "/" + req.GetName()}, Checksum: "sha256:abc"}
+	m, _ := protojson.Marshal(manifest.New(req, resp, resp.Paths[0], 10, nil))
+	d.files.Store(resp.Paths[0], []byte("dump"))
+	d.files.Store(manifest.Path(resp.Paths[0]), m)
+	return resp, data, nil
 }
 
 func work(pod, uid string, tasks ...string) *apiv1.Work {
@@ -60,21 +100,33 @@ func work(pod, uid string, tasks ...string) *apiv1.Work {
 	}.Build()
 }
 
-// serve gives the agent one piece of work and returns what it reported after its hello.
-func serve(t *testing.T, d fakeDaemon, w *apiv1.Work) (manifest *apiv1.Checkpoint, end *apiv1.Operation) {
+// run gives the agent work, one piece after the other, and returns what it reported after its hello.
+func run(t *testing.T, d fakeDaemon, work ...*apiv1.Work) []*apiv1.NodeMessage {
 	t.Helper()
 	a := &Agent{Daemon: d, Node: "n1", ContainerName: func(bundle string) (string, error) { return bundle, nil }}
+	var mu sync.Mutex
 	var sent []*apiv1.NodeMessage
-	pending := []*apiv1.Work{w}
+	answered := make(chan struct{}, len(work))
+	given := 0
 	err := a.Serve(context.Background(),
-		func(m *apiv1.NodeMessage) error { sent = append(sent, m); return nil },
+		func(m *apiv1.NodeMessage) error {
+			mu.Lock()
+			sent = append(sent, m)
+			mu.Unlock()
+			if m.HasOperation() || m.HasStorage() {
+				answered <- struct{}{}
+			}
+			return nil
+		},
 		func() (*apiv1.Work, error) {
-			if len(pending) == 0 {
+			if given > 0 {
+				<-answered // the piece before is done
+			}
+			if given == len(work) {
 				return nil, io.EOF
 			}
-			w := pending[0]
-			pending = nil
-			return w, nil
+			given++
+			return work[given-1], nil
 		})
 	if err != io.EOF {
 		t.Fatal(err)
@@ -82,7 +134,17 @@ func serve(t *testing.T, d fakeDaemon, w *apiv1.Work) (manifest *apiv1.Checkpoin
 	if len(sent) == 0 || sent[0].GetHello().GetNode() != "n1" {
 		t.Fatalf("the first message should be the hello: %v", sent)
 	}
-	for _, m := range sent[1:] {
+	return sent[1:]
+}
+
+// serve gives the agent one checkpoint to write and returns what it reported.
+func serve(t *testing.T, d fakeDaemon, w *apiv1.Work) (manifest *apiv1.Checkpoint, end *apiv1.Operation) {
+	t.Helper()
+	if d.files == nil {
+		d.files = &sync.Map{}
+	}
+	sent := run(t, d, w)
+	for _, m := range sent {
 		if m.HasCheckpoint() {
 			manifest = m.GetCheckpoint()
 		}
@@ -108,9 +170,44 @@ func TestCheckpoint(t *testing.T) {
 		t.Fatalf("manifest: %v", manifest)
 	}
 	for _, task := range manifest.GetTasks() {
-		if task.GetPath() != "s3://bucket/ckpt-1-"+task.GetTaskName() || task.GetNode() != "n1" || task.GetChecksum() != "sha256:abc" {
+		if task.GetPath() != "s3://bucket/ckpt-1-"+task.GetTaskName() || task.GetNode() != "n1" || task.GetChecksum() != "sha256:abc" || task.GetNodeLocal() {
 			t.Errorf("task checkpoint: %v", task)
 		}
+	}
+	if manifest.GetOperationId() != "op-1" || manifest.GetSource().GetWorkload().GetName() != "web" || manifest.GetSource().GetExecutionId() != "uid-1" {
+		t.Errorf("manifest does not say where it came from: %v", manifest)
+	}
+	if manifest.GetSizeBytes() != 20 || manifest.GetWriter().GetArch() == "" || manifest.GetManifestVersion() == 0 {
+		t.Errorf("manifest: %v", manifest)
+	}
+}
+
+func TestStorage(t *testing.T) {
+	d := fakeDaemon{files: &sync.Map{}}
+	serve(t, d, work("web-1", "uid-1", "main", "sidecar"))
+	d.files.Store("s3://bucket/broken"+manifest.Suffix, []byte("{"))
+	d.files.Store("s3://bucket/lone", []byte("dump"))
+	lone, _ := protojson.Marshal(&daemon.Manifest{Version: 1, Name: "lone", Path: "s3://bucket/lone"})
+	d.files.Store("s3://bucket/lone"+manifest.Suffix, lone)
+
+	scan := apiv1.Work_builder{Storage: apiv1.StorageWork_builder{Id: "w1", Scan: proto.String("s3://bucket")}.Build()}.Build()
+	sent := run(t, d, scan)
+	if len(sent) != 1 || sent[0].GetStorage().GetId() != "w1" || sent[0].GetStorage().GetError() != "" || sent[0].GetStorage().GetDirectory() != "s3://bucket" {
+		t.Fatalf("scan: %v", sent)
+	}
+	found := sent[0].GetStorage().GetCheckpoints()
+	if len(found) != 2 || found[0].GetId() != "ckpt-1" || len(found[0].GetTasks()) != 2 || found[1].GetId() != "lone" || found[1].GetName() != "lone" {
+		t.Fatalf("scan should find the checkpoint of two dumps and the unlabelled dump, and skip the broken manifest: %v", found)
+	}
+
+	paths := []string{found[0].GetTasks()[0].GetPath(), found[0].GetTasks()[1].GetPath(), "s3://bucket/gone"}
+	del := apiv1.Work_builder{Storage: apiv1.StorageWork_builder{Id: "w2", Delete: apiv1.CheckpointPaths_builder{Paths: paths}.Build()}.Build()}.Build()
+	sent = run(t, d, del, scan)
+	if len(sent) != 2 || sent[0].GetStorage().GetId() != "w2" || sent[0].GetStorage().GetError() != "" {
+		t.Fatalf("delete, with one path already gone: %v", sent)
+	}
+	if left := sent[1].GetStorage().GetCheckpoints(); len(left) != 1 || left[0].GetId() != "lone" {
+		t.Errorf("after the delete: %v", left)
 	}
 }
 

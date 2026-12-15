@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -49,10 +50,13 @@ var defaultDumpOpts = &criu.CriuOpts{
 	ManageCgroupsMode: criu.CriuCgMode_CG_NONE.Enum(),
 }
 
-// Dumps and looks up containers on this node. The daemon's client.
+// Dumps and looks up containers on this node, and reaches checkpoint storage. The daemon's client.
 type Daemon interface {
 	Query(ctx context.Context, args *daemon.QueryReq, opts ...grpc.CallOption) (*daemon.QueryResp, error)
 	Dump(ctx context.Context, args *daemon.DumpReq, opts ...grpc.CallOption) (*daemon.DumpResp, *profiling.Data, error)
+	ListPath(ctx context.Context, args *daemon.ListPathReq, opts ...grpc.CallOption) (*daemon.ListPathResp, error)
+	ReadPath(ctx context.Context, args *daemon.ReadPathReq, opts ...grpc.CallOption) (io.ReadCloser, error)
+	DeletePath(ctx context.Context, args *daemon.DeletePathReq, opts ...grpc.CallOption) (*daemon.DeletePathResp, error)
 }
 
 var _ Daemon = (*client.Client)(nil)
@@ -135,6 +139,8 @@ func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, 
 				cancel()
 			}
 			a.mu.Unlock()
+		case work.HasStorage():
+			wg.Go(func() { a.storage(ctx, work.GetStorage()) })
 		case work.HasCheckpoint():
 			opCtx, cancel := context.WithCancel(ctx)
 			a.mu.Lock()
@@ -167,7 +173,7 @@ func failed(reason apiv1.FailureReason, format string, a ...any) error {
 // dump, then the operation's end and, when it succeeded, the manifest of what was written.
 func (a *Agent) checkpoint(ctx context.Context, id string, work *apiv1.CheckpointWork) {
 	log := log.With().Str("operation_id", id).Str("checkpoint_id", work.GetCheckpointId()).Logger()
-	tasks, stages, err := a.dump(ctx, id, work)
+	paths, stages, err := a.dump(ctx, id, work)
 
 	report := apiv1.Operation_builder{Id: id, CheckpointId: work.GetCheckpointId(), Stages: stages, State: apiv1.OperationState_OPERATION_STATE_SUCCEEDED}.Build()
 	if err != nil {
@@ -182,11 +188,22 @@ func (a *Agent) checkpoint(ctx context.Context, id string, work *apiv1.Checkpoin
 		report.SetMessage(err.Error())
 		log.Error().Err(err).Msg("checkpoint failed")
 	} else {
-		log.Info().Int("tasks", len(tasks)).Msg("checkpoint written")
-		a.report(ctx, apiv1.NodeMessage_builder{Checkpoint: apiv1.Checkpoint_builder{
-			Id: work.GetCheckpointId(), Name: work.GetCheckpointName(), OperationId: id, Tasks: tasks,
-			State: apiv1.CheckpointState_CHECKPOINT_STATE_READY,
-		}.Build()}.Build())
+		log.Info().Int("tasks", len(paths)).Msg("checkpoint written")
+		// What is reported is what storage holds. While an upload is still going there is no
+		// manifest yet, and the spoke finds the checkpoint the next time it scans storage.
+		var manifests []*daemon.Manifest
+		for _, path := range paths {
+			m, err := a.manifest(ctx, manifest.Path(path))
+			if err != nil {
+				log.Debug().Err(err).Str("path", path).Msg("no manifest yet")
+				manifests = nil
+				break
+			}
+			manifests = append(manifests, m)
+		}
+		if checkpoints := checkpointsOf(a.Node, manifests); len(checkpoints) == 1 {
+			a.report(ctx, apiv1.NodeMessage_builder{Checkpoint: checkpoints[0]}.Build())
+		}
 	}
 	a.report(ctx, apiv1.NodeMessage_builder{Operation: report}.Build())
 }
@@ -210,7 +227,8 @@ func (a *Agent) report(ctx context.Context, msg *apiv1.NodeMessage) {
 	log.Error().Err(err).Str("operation_id", msg.GetOperation().GetId()).Msg("could not report to the spoke")
 }
 
-func (a *Agent) dump(ctx context.Context, id string, work *apiv1.CheckpointWork) (tasks []*apiv1.TaskCheckpoint, stages []*apiv1.Stage, err error) {
+// dump returns where each task's dump was written.
+func (a *Agent) dump(ctx context.Context, id string, work *apiv1.CheckpointWork) (paths []string, stages []*apiv1.Stage, err error) {
 	w := work.GetWorkload()
 	if len(w.GetExecutions()) != 1 {
 		return nil, nil, failed(apiv1.FailureReason_FAILURE_REASON_INTERNAL, "the work names %d executions, not one", len(w.GetExecutions()))
@@ -245,7 +263,7 @@ func (a *Agent) dump(ctx context.Context, id string, work *apiv1.CheckpointWork)
 	}
 
 	type result struct {
-		task   *apiv1.TaskCheckpoint
+		path   string
 		stages []*apiv1.Stage
 		err    error
 	}
@@ -278,10 +296,7 @@ func (a *Agent) dump(ctx context.Context, id string, work *apiv1.CheckpointWork)
 			resp, data, err := a.Daemon.Dump(ctx, req)
 			r := result{stages: stagesOf(data, task.GetId()), err: err}
 			if err == nil {
-				r.task = apiv1.TaskCheckpoint_builder{
-					TaskId: task.GetId(), TaskName: task.GetName(), Node: a.Node, Path: resp.GetPaths()[0],
-					Checksum: resp.GetChecksum(), Gpu: resp.GetState().GetGPUEnabled(),
-				}.Build()
+				r.path = resp.GetPaths()[0]
 			}
 			results <- r
 		}()
@@ -293,9 +308,9 @@ func (a *Agent) dump(ctx context.Context, id string, work *apiv1.CheckpointWork)
 			err = errors.Join(err, r.err)
 			continue
 		}
-		tasks = append(tasks, r.task)
+		paths = append(paths, r.path)
 	}
-	return tasks, stages, err
+	return paths, stages, err
 }
 
 // stagesOf flattens a dump's profile into the operation's stages: the parts that took time one

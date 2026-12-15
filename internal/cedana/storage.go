@@ -13,6 +13,7 @@ import (
 	"github.com/cedana/cedana/internal/cedana/filesystem"
 	"github.com/cedana/cedana/pkg/features"
 	cedana_io "github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/manifest"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -34,6 +35,15 @@ func (s *Server) DeletePath(ctx context.Context, req *daemon.DeletePathReq) (*da
 	storage, err := storageForPath(ctx, checkpointPath)
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, err.Error())
+	}
+
+	// The manifest goes first: without it what is left is known to be incomplete.
+	manifestPath := manifest.Path(checkpointPath)
+	if err := storage.Delete(ctx, manifestPath); err != nil {
+		if file, openErr := storage.Open(ctx, manifestPath); openErr == nil {
+			file.Close()
+			return nil, status.Errorf(codes.Internal, "failed to delete %s: %v", manifestPath, err)
+		}
 	}
 
 	err = storage.Delete(ctx, checkpointPath)

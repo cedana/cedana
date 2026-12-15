@@ -92,10 +92,18 @@ func Read(ctx context.Context, storage cedana_io.Storage, dump string) (*daemon.
 	if err != nil {
 		return nil, err
 	}
+	m, err := Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("invalid manifest %s: %w", Path(dump), err)
+	}
+	return m, nil
+}
+
+func Parse(data []byte) (*daemon.Manifest, error) {
 	m := &daemon.Manifest{}
 	// A newer release may have added fields; the version decides whether that matters.
 	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(data, m); err != nil {
-		return nil, fmt.Errorf("invalid manifest %s: %w", Path(dump), err)
+		return nil, err
 	}
 	return m, nil
 }

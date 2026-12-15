@@ -1,0 +1,165 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"io"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
+	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
+	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/pkg/manifest"
+	"github.com/rs/zerolog/log"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+// How many manifests are read from storage at a time.
+const SCAN_PARALLELISM = 16
+
+// storage does the work in checkpoint storage and answers once.
+func (a *Agent) storage(ctx context.Context, work *apiv1.StorageWork) {
+	result := apiv1.StorageResult_builder{Id: work.GetId()}.Build()
+	var err error
+	switch {
+	case work.HasScan():
+		dir := work.GetScan()
+		if dir == "" {
+			dir = config.Global.Checkpoint.Dir
+		}
+		result.SetDirectory(dir)
+		var manifests []*daemon.Manifest
+		manifests, err = a.manifests(ctx, dir)
+		result.SetCheckpoints(checkpointsOf(a.Node, manifests))
+	case work.HasDelete():
+		for _, path := range work.GetDelete().GetPaths() {
+			// Gone already is what was asked for.
+			if _, e := a.Daemon.DeletePath(ctx, &daemon.DeletePathReq{Path: path}); e != nil && status.Code(e) != codes.NotFound {
+				err = errors.Join(err, e)
+			}
+		}
+	}
+	if err != nil {
+		result.SetError(err.Error())
+		log.Error().Err(err).Str("work_id", work.GetId()).Msg("storage work failed")
+	}
+	a.report(ctx, apiv1.NodeMessage_builder{Storage: result}.Build())
+}
+
+// manifests reads every manifest in dir. One that cannot be read is skipped: its dump is as good
+// as incomplete, and it must not hide the others.
+func (a *Agent) manifests(ctx context.Context, dir string) (manifests []*daemon.Manifest, err error) {
+	list, err := a.Daemon.ListPath(ctx, &daemon.ListPathReq{Path: dir})
+	if err != nil {
+		return nil, err
+	}
+	var (
+		mu    sync.Mutex
+		wg    sync.WaitGroup
+		slots = make(chan struct{}, SCAN_PARALLELISM)
+	)
+	for _, entry := range list.GetEntries() {
+		if !strings.HasSuffix(entry.GetName(), manifest.Suffix) {
+			continue
+		}
+		path := strings.TrimRight(dir, "/") + "/" + entry.GetName() // not filepath.Join, which eats a slash of "://"
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			m, err := a.manifest(ctx, path)
+			if err != nil {
+				log.Warn().Err(err).Str("path", path).Msg("skipping unreadable manifest")
+				return
+			}
+			mu.Lock()
+			manifests = append(manifests, m)
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	return manifests, ctx.Err()
+}
+
+func (a *Agent) manifest(ctx context.Context, path string) (*daemon.Manifest, error) {
+	file, err := a.Daemon.ReadPath(ctx, &daemon.ReadPathReq{Path: path})
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return nil, err
+	}
+	return manifest.Parse(data)
+}
+
+// checkpointsOf puts the dumps back together into checkpoints: the dumps of one checkpoint share
+// its id as a label. A dump nobody labelled is a checkpoint of its own, under its name.
+func checkpointsOf(node string, manifests []*daemon.Manifest) (checkpoints []*apiv1.Checkpoint) {
+	byID := map[string]*apiv1.Checkpoint{}
+	for _, m := range manifests {
+		labels := m.GetLabels()
+		id := labels[manifest.LabelCheckpoint]
+		if id == "" {
+			id = m.GetName()
+		}
+		c := byID[id]
+		if c == nil {
+			name := labels[manifest.LabelCheckpointName]
+			if name == "" {
+				name = m.GetName()
+			}
+			versions := map[string]string{"cedana": m.GetWriter().GetCedana()}
+			for plugin, version := range m.GetWriter().GetPlugins() {
+				versions[plugin] = version
+			}
+			c = apiv1.Checkpoint_builder{
+				Id: id, Name: name, OperationId: labels[manifest.LabelOperation],
+				State:           apiv1.CheckpointState_CHECKPOINT_STATE_READY,
+				CreatedAt:       timestamppb.New(time.Unix(m.GetCreatedAt(), 0)),
+				ManifestVersion: m.GetVersion(),
+				Writer: apiv1.Writer_builder{
+					Release: m.GetWriter().GetCedana(), Versions: versions, Kernel: m.GetWriter().GetKernel(),
+					Arch: m.GetWriter().GetArch(), GpuDriver: m.GetWriter().GetGPUDriver(),
+				}.Build(),
+			}.Build()
+			if source := labels[manifest.LabelWorkload]; source != "" {
+				w := &apiv1.Workload{}
+				if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal([]byte(source), w); err == nil {
+					s := apiv1.CheckpointSource_builder{ClusterId: w.GetClusterId(), Workload: w}.Build()
+					if len(w.GetExecutions()) == 1 {
+						s.SetExecutionId(w.GetExecutions()[0].GetId())
+					}
+					c.SetSource(s)
+				}
+			}
+			byID[id] = c
+			checkpoints = append(checkpoints, c)
+		}
+		if at := time.Unix(m.GetCreatedAt(), 0); at.Before(c.GetCreatedAt().AsTime()) {
+			c.SetCreatedAt(timestamppb.New(at))
+		}
+		c.SetSizeBytes(c.GetSizeBytes() + m.GetSize())
+		on := labels[manifest.LabelNode]
+		if on == "" {
+			on = node
+		}
+		c.SetTasks(append(c.GetTasks(), apiv1.TaskCheckpoint_builder{
+			TaskId: labels[manifest.LabelTask], TaskName: labels[manifest.LabelTaskName], Node: on,
+			Path: m.GetPath(), NodeLocal: !strings.Contains(m.GetPath(), "://"),
+			Checksum: m.GetChecksum(), SizeBytes: m.GetSize(), Gpu: m.GetGPU(),
+		}.Build()))
+	}
+	sort.Slice(checkpoints, func(i, j int) bool { return checkpoints[i].GetId() < checkpoints[j].GetId() })
+	for _, c := range checkpoints {
+		tasks := c.GetTasks()
+		sort.Slice(tasks, func(i, j int) bool { return tasks[i].GetPath() < tasks[j].GetPath() })
+	}
+	return checkpoints
+}

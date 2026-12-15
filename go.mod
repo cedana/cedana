@@ -6,9 +6,9 @@ require (
 	buf.build/gen/go/cedana/cedana-gpu/grpc/go v1.6.2-00000000000000-450cb698e172.1
 	buf.build/gen/go/cedana/cedana-gpu/protocolbuffers/go v1.36.12-00000000000000-450cb698e172.2
 	buf.build/gen/go/cedana/cedana-image-streamer/protocolbuffers/go v1.36.11-20260909161930-d6957fd0778a.1
-	buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-837943b12cfc.1
-	buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-837943b12cfc.2
-	buf.build/gen/go/cedana/criu/protocolbuffers/go v1.36.12-00000000000000-b74d62b92b74.2
+	buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-5436e9eb614e.1
+	buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-5436e9eb614e.2
+	buf.build/gen/go/cedana/criu/protocolbuffers/go v1.36.12-00000000000000-f1924fc8a7d0.2
 	github.com/aws/aws-sdk-go-v2 v1.41.5
 	github.com/aws/aws-sdk-go-v2/config v1.31.12
 	github.com/aws/aws-sdk-go-v2/credentials v1.18.16
