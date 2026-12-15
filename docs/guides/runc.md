@@ -4,7 +4,7 @@ icon: cube
 
 # Checkpoint/restore runc
 
-{% hint style="success" %}
+{% hint style="info" icon="circle-check" %}
 Containers checkpointed or restored with Cedana remain fully manageable with the runc CLI (`runc state`, `runc kill`, `runc delete`, etc.).
 {% endhint %}
 
@@ -78,6 +78,6 @@ cedana dump job <job_id>
 cedana restore job --attach <job_id>
 ```
 
-{% hint style="info" %}
+{% hint style="info" icon="terminal" %}
 For all available CLI options, see [CLI reference](../references/cli/cedana.md). Directly interacting with daemon is also possible through gRPC, see [API reference](../references/api.md).
 {% endhint %}

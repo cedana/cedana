@@ -59,7 +59,7 @@ This will automatically restore from the latest checkpoint for `my-job-1`, which
 
 All compression algorithms supported for basic checkpoint/restore are supported. See [compression](../basics.md#compression) for more information.
 
-{% hint style="info" %}
+{% hint style="info" icon="gauge-high" %}
 For better performance when remote checkpointing/restoring large processes/containers, especially when using [checkpoint/restore with GPUs](../gpu.md), always use compression. The `lz4` compression algorithm is a good compromise between speed and compression ratio.
 {% endhint %}
 

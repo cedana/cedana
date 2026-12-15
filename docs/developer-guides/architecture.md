@@ -52,7 +52,7 @@ Symbols that can be exported by a plugin are well-typed and are defined in `pkg/
 
 A useful helper command is `cedana features` (alias of `cedana plugin features`), which lists all the features supported by all the plugins. This is useful for debugging, when implementing a new feature, or when you want to know what a plugin supports. Use the `--errors` flag to also output all errors encountered while loading the plugins.
 
-{% hint style="info" %}
+{% hint style="info" icon="book-open" %}
 See [features](../get-started/features.md) for more info.
 {% endhint %}
 

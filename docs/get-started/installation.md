@@ -52,7 +52,7 @@ yum install -y libnet-devel protobuf-c-devel libnl3-devel libbsd-devel libcap-de
 
 ## Download latest release
 
-{% hint style="info" %}
+{% hint style="info" icon="microchip" %}
 Cedana is supported on both linux/amd64 and linux/arm64 platforms.
 {% endhint %}
 
@@ -80,7 +80,7 @@ export CEDANA_AUTH_TOKEN=your_auth_token
 curl -fsSL "${CEDANA_URL}/install?build=alpha&version=main" -H "Authorization: Bearer ${CEDANA_AUTH_TOKEN}" | sudo -E bash
 ```
 
-{% hint style="info" %}
+{% hint style="info" icon="download" %}
 You can also find the latest binaries at [releases](https://github.com/cedana/cedana/releases). Ensure `/usr/local/bin` is in your `PATH`.
 {% endhint %}
 
@@ -100,13 +100,13 @@ make cedana
 make install
 ```
 
-{% hint style="info" %}
+{% hint style="info" icon="lightbulb" %}
 Try `make help` to see all available targets.
 {% endhint %}
 
 ## Install CRIU
 
-{% hint style="info" %}
+{% hint style="info" icon="key" %}
 To install a plugin from the online registry, you need to be [authenticated](authentication.md). See [plugins](plugins.md) for more information.
 {% endhint %}
 
@@ -118,7 +118,7 @@ sudo cedana plugin install criu
 
 This version of CRIU is not a requirement for Cedana, but it is recommended for certain features, such as [checkpoint/restore streamer](../guides/streamer.md).
 
-{% hint style="info" %}
+{% hint style="info" icon="book-open" %}
 To install CRIU independently, see the [CRIU installation guide](https://criu.org/Installation).
 {% endhint %}
 
@@ -144,7 +144,7 @@ If you're a _systemd_ user, you may also install it as a service (if built from 
 make install-service
 ```
 
-{% hint style="info" %}
+{% hint style="info" icon="lightbulb" %}
 Try `make help` to see all available targets.
 {% endhint %}
 

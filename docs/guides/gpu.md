@@ -44,7 +44,7 @@ Check out [Cedana vs. CRIU CUDA for GPU Checkpoint/Restore](https://app.gitbook.
 
 ### Single process
 
-{% hint style="info" %}
+{% hint style="info" icon="microchip" %}
 Cedana GPU checkpoint/restore is only possible for managed processes/containers, i.e., those that are spawned using `cedana run --gpu-enabled` or managed using `cedana manage --gpu-enabled` (see [managed process/container](managed.md)). If you don't want to run as a managed process/container, you can use `ceadna run --no-server` that will spawn the process/container as a child process of the CLI instead of the daemon.
 {% endhint %}
 
@@ -87,6 +87,6 @@ You can checkpoint/restore normally as you do for CPU workloads. See [checkpoint
 
 This is currently not supported. You should use the Cedana GPU plugin for multi-process/node workloads.
 
-{% hint style="info" %}
+{% hint style="info" icon="terminal" %}
 For all available CLI options, see [CLI reference](../references/cli/cedana.md). Directly interacting with daemon is also possible through gRPC, see [API reference](../references/api.md).
 {% endhint %}

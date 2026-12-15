@@ -162,7 +162,7 @@ sudo podman run -d --runtime cedana --gpus <gpus> --annotation cedana.ai/checkpo
 
 A checkpoint does not record the container's GPUs, so pass `--gpus` again on restore. The checkpointed GPU state is restored onto the given GPUs.
 
-{% hint style="info" %}
+{% hint style="info" icon="microchip" %}
 Instead of podman's `--gpus` (podman 5.0+), GPUs can also be added with CDI, e.g. `--device nvidia.com/gpu=<N>`, for both run and restore.
 {% endhint %}
 
@@ -200,6 +200,6 @@ The runtime is detected per-container. A checkpoint records the container's runt
 
 Checkpoints automatically include the container's read/write layer (rootfs) in the dump, if podman's storage driver is `overlay` (the default). Any changes made to the container's rootfs before checkpointing will be preserved and restored. For other storage drivers (e.g. `vfs`), the read/write layer is skipped gracefully.
 
-{% hint style="info" %}
+{% hint style="info" icon="terminal" %}
 For all available CLI options, see [CLI reference](../references/cli/cedana.md). Directly interacting with daemon is also possible through gRPC, see [API reference](../references/api.md).
 {% endhint %}

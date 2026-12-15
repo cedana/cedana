@@ -35,7 +35,7 @@ Here, you will find information on running the Cedana daemon on your machine, sy
 
 The daemon is designed to manage the lifecycle of processes/containers, including checkpoint/restore, in the larger Cedana system. However, it can be installed and used independently as a checkpoint/restore tool with its convenient defaults and a friendly command-line interface.
 
-{% hint style="info" %}
+{% hint style="info" icon="book-open" %}
 For detailed documentation on our managed Kubernetes or the larger Cedana system, please see [here](https://docs.cedana.ai).
 {% endhint %}
 
@@ -81,7 +81,7 @@ cedana restore job --attach personal_hopper9
 
 For specific usage, check out the [guides](./#guides). For information on architecture or to get started with contributing, check out the [developer guides](./#developer-guides).
 
-{% hint style="info" %}
+{% hint style="info" icon="terminal" %}
 For all available CLI options, see [CLI reference](references/cli/cedana.md). Directly interacting with daemon is also possible through gRPC, see [API reference](references/api.md).
 {% endhint %}
 

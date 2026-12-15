@@ -4,7 +4,7 @@ icon: box-open
 
 # Checkpoint/restore crun
 
-{% hint style="success" %}
+{% hint style="info" icon="circle-check" %}
 crun is CLI-compatible with runc, so checkpoint/restore for crun containers works just like for [runc](runc.md) containers. Containers checkpointed or restored with Cedana remain fully manageable with the crun CLI (`crun state`, `crun kill`, `crun delete`, etc.).
 {% endhint %}
 
@@ -82,6 +82,6 @@ cedana restore job --attach <job_id>
 
 crun containers created through containerd (with a runtime configured with `BinaryName = "crun"`) are automatically detected and handled by the crun plugin when checkpointing/restoring through the [containerd plugin](containerd.md).
 
-{% hint style="info" %}
+{% hint style="info" icon="terminal" %}
 For all available CLI options, see [CLI reference](../references/cli/cedana.md). Directly interacting with daemon is also possible through gRPC, see [API reference](../references/api.md).
 {% endhint %}
