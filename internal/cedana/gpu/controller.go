@@ -1139,9 +1139,9 @@ func (d *DumpChecksum) Wait() string {
 // reads, so that signing and verifying a checkpoint need not read them again.
 func fileHashes() string {
 	switch {
-	case config.Global.Checkpoint.Verify == "warn":
+	case config.Global.Checkpoint.Signing == "warn":
 		return "warn" // a file that differs is logged
-	case config.Global.Checkpoint.Verify == "require", config.Global.Checkpoint.SigningKey != "":
+	case config.Global.Checkpoint.Signing == "require", config.Global.Checkpoint.SigningKey != "":
 		return "1"
 	}
 	return "0"
@@ -1155,10 +1155,10 @@ func checkFiles(ctx context.Context, verify *gpu.VerifySummary) error {
 		return nil
 	}
 	err := fmt.Errorf("the GPU plugin did not check the checkpoint's files against their signed hashes (is it older than the one that made the checkpoint?)")
-	if config.Global.Checkpoint.Verify == "require" {
+	if config.Global.Checkpoint.Signing == "require" {
 		return err
 	}
-	log.Warn().Err(err).Msg("continuing: checkpoint.verify is not \"require\"")
+	log.Warn().Err(err).Msg("continuing: checkpoint.signing is not \"require\"")
 	return nil
 }
 

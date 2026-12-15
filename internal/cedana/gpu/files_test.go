@@ -12,8 +12,8 @@ import (
 // A restore from a signed checkpoint stands only if the plugin reports having checked the
 // files the daemon left to it.
 func TestCheckFiles(t *testing.T) {
-	before := config.Global.Checkpoint.Verify
-	defer func() { config.Global.Checkpoint.Verify = before }()
+	before := config.Global.Checkpoint.Signing
+	defer func() { config.Global.Checkpoint.Signing = before }()
 
 	signed := context.WithValue(context.Background(), keys.GPU_EXPECTED_FILES_CONTEXT_KEY, "sha256:aa")
 	cases := []struct {
@@ -31,7 +31,7 @@ func TestCheckFiles(t *testing.T) {
 		{"nothing left to the plugin", context.Background(), "require", "", false},
 	}
 	for _, c := range cases {
-		config.Global.Checkpoint.Verify = c.mode
+		config.Global.Checkpoint.Signing = c.mode
 		err := checkFiles(c.ctx, &gpu.VerifySummary{Checksum: c.checksum})
 		if (err != nil) != c.fails {
 			t.Errorf("%s: got %v", c.name, err)

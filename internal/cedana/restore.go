@@ -193,11 +193,11 @@ func pluginRestoreStorage(next types.Restore) types.Restore {
 		filesystem := filesystem.RestoreFilesystem
 		if streams > 1 {
 			// shortcut: streamed checkpoints are not signed, sign each stream when they need to be
-			switch config.Global.Checkpoint.Verify {
+			switch config.Global.Checkpoint.Signing {
 			case "require":
-				return nil, status.Error(codes.PermissionDenied, "refusing to restore: a streamed checkpoint cannot be verified (checkpoint.verify is \"require\")")
+				return nil, status.Error(codes.PermissionDenied, "refusing to restore: a streamed checkpoint cannot be verified (checkpoint.signing is \"require\")")
 			case "warn":
-				log.Warn().Msg("streamed checkpoint cannot be verified, restoring anyway (checkpoint.verify is \"warn\")")
+				log.Warn().Msg("streamed checkpoint cannot be verified, restoring anyway (checkpoint.signing is \"warn\")")
 			}
 			filesystem = streamer.RestoreFilesystem(streams)
 		}

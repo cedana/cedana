@@ -110,7 +110,7 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 		}
 
 		// Nothing has read the checkpoint's contents yet
-		if mode := config.Global.Checkpoint.Verify; mode == "warn" || mode == "require" {
+		if mode := config.Global.Checkpoint.Signing; mode == "warn" || mode == "require" {
 			// A dump directory belongs to the dumped process's user, who could change a file
 			// between the check below and its use, also through a descriptor opened earlier.
 			if !rootOnly(imagesDirectory) {
@@ -125,17 +125,19 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 				}
 				imagesDirectory = private
 			}
-			signed, err := manifest.Verify(imagesDirectory, config.Global.Checkpoint.TrustedKeys, true)
+			// An incremental GPU checkpoint is restored on top of the ones before it, which stay
+			// where they were dumped: those are verified as well
+			signed, err := manifest.VerifyChain(imagesDirectory, config.Global.Checkpoint.TrustedKeys, true, rootOnly)
 			if err == nil {
 				ctx = context.WithValue(ctx, keys.GPU_EXPECTED_FILES_CONTEXT_KEY, signed.GPUFiles)
 				log.Info().Str("name", signed.Name).Str("host", signed.Host).Time("created", signed.Created).Msg("checkpoint signature verified")
 			} else if mode == "require" {
 				return nil, status.Errorf(codes.PermissionDenied, "refusing to restore: %v", err)
 			} else {
-				log.Warn().Err(err).Msg("checkpoint failed verification, restoring anyway (checkpoint.verify is \"warn\")")
+				log.Warn().Err(err).Msg("checkpoint failed verification, restoring anyway (checkpoint.signing is \"warn\")")
 			}
 		} else if mode != "" && mode != "off" {
-			return nil, status.Errorf(codes.InvalidArgument, "invalid checkpoint.verify %q (off, warn, require)", mode)
+			return nil, status.Errorf(codes.InvalidArgument, "invalid checkpoint.signing %q (off, warn, require)", mode)
 		}
 
 		dir, err := os.Open(imagesDirectory)
@@ -160,33 +162,24 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 	}
 }
 
-// rootOnly reports whether only root can change the checkpoint in dir: root owns the
-// directory, everything in it and every directory above it, and none is writable by others
-// (a sticky directory above it, like /tmp, is fine).
+// rootOnly reports whether only root can change the checkpoint in dir: the directory (see
+// manifest.RootOnly) and everything in it. A link in it is judged by manifest.Verify.
 func rootOnly(dir string) bool {
-	private := func(info fs.FileInfo, sticky bool) bool {
-		stat, ok := info.Sys().(*syscall.Stat_t)
-		writable := info.Mode().Perm()&0o022 != 0 && info.Mode()&fs.ModeSymlink == 0
-		return ok && stat.Uid == 0 && (!writable || sticky && info.Mode()&fs.ModeSticky != 0)
-	}
-	dir, err := filepath.Abs(dir)
-	if err != nil {
+	if !manifest.RootOnly(dir) {
 		return false
 	}
-	for parent := filepath.Dir(dir); ; parent = filepath.Dir(parent) {
-		if info, err := os.Lstat(parent); err != nil || !info.IsDir() || !private(info, true) {
-			return false
-		}
-		if parent == "/" {
-			break
-		}
-	}
-	return filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if info, err := d.Info(); err != nil || !private(info, false) {
-			return errors.Join(err, fs.ErrPermission)
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		writable := info.Mode().Perm()&0o022 != 0 && info.Mode()&fs.ModeSymlink == 0
+		if !ok || stat.Uid != 0 || writable {
+			return fs.ErrPermission
 		}
 		return nil
 	}) == nil

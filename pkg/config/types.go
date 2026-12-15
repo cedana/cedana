@@ -104,9 +104,9 @@ type (
 		// TrustedKeys is the path to a public key file, or to a directory of them (*.pub), whose
 		// checkpoints may be restored
 		TrustedKeys string `json:"trusted_keys" key:"trusted_keys" yaml:"trusted_keys" mapstructure:"trusted_keys"`
-		// Verify sets what a restore does with a checkpoint that is not signed by a trusted key,
-		// or was changed since: "off" (default) does not check, "warn" logs it, "require" refuses.
-		Verify string `json:"verify" key:"verify" yaml:"verify" mapstructure:"verify"`
+		// Signing sets what a restore does with a checkpoint that is not signed by a trusted key, or was
+		// changed since: "off" (default), "warn" logs it, "require" refuses. (GPU state: gpu.verify.)
+		Signing string `json:"signing" key:"signing" yaml:"signing" mapstructure:"signing"`
 	}
 
 	DB struct {
