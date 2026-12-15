@@ -36,11 +36,6 @@ on:
         description: "JSON list of platforms to run tests on (K3s, EKS, GKE, Nebius). Cloud platforms share a cluster, so their jobs are serialized with a concurrency group."
         required: false
         default: '["K3s"]'
-      upgrade:
-        type: boolean
-        description: "Start one K3s job from the latest released chart, and run its suite after upgrading to this one"
-        required: false
-        default: false
       soak:
         type: boolean
         description: "Also run the soak tests (each checkpoint/restore many times, to catch 1-in-N failures)"
@@ -310,8 +305,6 @@ jobs:
           CONTAINERD_VERSION: ${{ matrix.containerd_version || '' }}
           # Soak tests run on K3s only: cloud clusters are shared
           SOAK: ${{ (inputs.soak && matrix.platform == 'K3s') && '1' || '0' }}
-          # This job's suite then runs on an install upgraded from the latest release
-          UPGRADE: ${{ (inputs.upgrade && matrix.platform == 'K3s' && matrix.compute == 'CPU' && matrix.cr == 'default' && matrix.k3s_containerd == 'external') && '1' || '0' }}
           GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
           STREAMER: ${{ matrix.cr == 'streamer' && 'true' || 'false' }}
           LARGE: ${{ (inputs.large && matrix.platform != 'K3s') && '1' || '0' }} # K3s is only for small tests
@@ -380,14 +373,6 @@ jobs:
               SPOKE_DIGEST=$SPOKE_DIGEST \
               HELM_CHART=$HELM_CHART
           }
-
-          # The suite then starts from the latest released chart, and runs on it upgraded to
-          # this one (see setup_suite.bash)
-          if [ "$UPGRADE" = "1" ]; then
-            export UPGRADE_FROM_CHART=latest
-          else
-            TAGS="${TAGS},!upgrade"
-          fi
 
           run_suite TAGS=$TAGS PARALLELISM=$PARALLELISM RETRIES=$RETRIES
 

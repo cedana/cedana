@@ -29,8 +29,6 @@
 #                                     /cedana-samples/.image, else cedana/cedana-samples:cuda-lite)
 #   SPOKE_REPO                      - Image of the spoke (with SPOKE_DIGEST or SPOKE_TAG), the chart's if not set;
 #                                     HELPER_REPO, HELPER_DIGEST and HELPER_TAG likewise for the helper
-#   UPGRADE_FROM_CHART              - If set (e.g. "latest"), install that released chart and upgrade to this
-#                                     one: the suite runs after the upgrade (see upgrade.bats)
 
 ################################################################################
 # Setup and Configuration
@@ -89,8 +87,7 @@ setup_suite() {
     # Install Cedana helm chart unless skipped
     if [ "${SKIP_HELM:-0}" != "1" ]; then
         helm_uninstall_cedana "$CEDANA_NAMESPACE"
-        # With UPGRADE_FROM_CHART, start from that released chart, upgraded to this one below
-        helm_install_cedana "$CLUSTER_NAME" "$CEDANA_NAMESPACE" "${UPGRADE_FROM_CHART:-}"
+        helm_install_cedana "$CLUSTER_NAME" "$CEDANA_NAMESPACE"
     else
         debug_log "Skipping helm install (SKIP_HELM=1)"
     fi
@@ -107,12 +104,6 @@ setup_suite() {
     # Create test namespace
     delete_namespace "$NAMESPACE"
     create_namespace "$NAMESPACE"
-
-    # The suite then runs on the upgraded install, and upgrade.bats checks the upgrade itself
-    if [ -n "${UPGRADE_FROM_CHART:-}" ] && [ "${SKIP_HELM:-0}" != "1" ]; then
-        helm_upgrade_cedana "$CLUSTER_NAME" "$CEDANA_NAMESPACE" || return 1
-        wait_for_ready "$CEDANA_NAMESPACE" 300
-    fi
 
     setup_spoke_access
 }

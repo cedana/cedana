@@ -46,11 +46,6 @@ on:
         description: "Also run kubernetes tests on cloud platforms (EKS, GKE, and Nebius with large). They share a cluster per platform across all runs and repos, so runs queue behind each other."
         required: false
         default: false
-      upgrade:
-        type: boolean
-        description: "Start one K3s job from the latest released chart, and run its suite after upgrading to this one"
-        required: false
-        default: false
       soak:
         type: boolean
         description: "Also run the soak tests (each checkpoint/restore many times, to catch 1-in-N failures)"
@@ -545,7 +540,6 @@ jobs:
       test_image_cuda: ${{ inputs.test_image_cuda }}
       debug: ${{ inputs.debug }}
       platforms: ${{ !inputs.cloud_kubernetes && '["K3s"]' || (inputs.large && '["K3s", "EKS", "GKE", "Nebius"]' || '["K3s", "EKS", "GKE"]') }} # Nebius only runs large tests
-      upgrade: ${{ inputs.upgrade }}
       soak: ${{ inputs.soak }}
       large: ${{ inputs.large }} # K3s is only for small tests, regardless
       runner: ${{ inputs.runner }}
