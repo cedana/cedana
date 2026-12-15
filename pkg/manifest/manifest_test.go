@@ -187,7 +187,8 @@ func writePieces(t *testing.T, dir, name string) {
 	}
 	out := &bytes.Buffer{}
 	count := (len(data) + pieceMaxSize - 1) / pieceMaxSize
-	binary.Write(out, binary.LittleEndian, piecesHeader{piecesMagic, piecesVersion, uint64(count), uint64(len(data))})
+	binary.Write(out, binary.LittleEndian, [2]uint32{piecesMagic, piecesVersion})
+	binary.Write(out, binary.LittleEndian, [2]uint64{uint64(count), uint64(len(data))})
 	for at := 0; at < len(data); at += pieceMaxSize {
 		part := data[at:min(at+pieceMaxSize, len(data))]
 		binary.Write(out, binary.LittleEndian, piece{uint64(at), uint64(len(part)), sha256.Sum256(part)})
@@ -323,6 +324,28 @@ func TestVerifyStripesInMemory(t *testing.T) {
 	if _, err := Verify(dir, key+".pub", false); err != nil {
 		t.Fatal(err)
 	}
+
+	// Small stripes: a piece that starts and ends in stripes read from the backing store has
+	// stripes read from memory in between
+	os.Remove(filepath.Join(dir, "gpu-mem-0-0"+stripes))
+	small := "gpu-mem-0-0.csxram.4096.2.3"
+	layout, _ := parseStripes(small)
+	if layout.inMemory(16) || !layout.inMemory(18) || layout.inMemory(31) {
+		t.Fatal("the second piece must start and end on the backing store")
+	}
+	copy(memory, data)
+	memory[18*4096+5] ^= 1
+	os.WriteFile(filepath.Join(dir, small), memory, 0o600)
+	if _, err := Verify(dir, key+".pub", false); err == nil || !strings.Contains(err.Error(), "stripes kept in memory") {
+		t.Fatalf("a changed stripe inside a piece must be refused, got: %v", err)
+	}
+	memory[18*4096+5] ^= 1
+	memory[16*4096+5] ^= 1 // read from the backing store
+	os.WriteFile(filepath.Join(dir, small), memory, 0o600)
+	if _, err := Verify(dir, key+".pub", false); err != nil {
+		t.Fatal(err)
+	}
+	os.Rename(filepath.Join(dir, small), filepath.Join(dir, "gpu-mem-0-0"+stripes))
 
 	os.WriteFile(filepath.Join(dir, "gpu-mem-0-0.csxram.4096.0.1"), memory, 0o600)
 	if _, err := Verify(dir, key+".pub", false); err == nil || !strings.Contains(err.Error(), "added after it was signed") {
