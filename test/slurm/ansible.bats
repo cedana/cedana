@@ -289,21 +289,22 @@ LOGIN_01="slurm-login-01"
     [[ "$output" == *--cedana-restore-job* ]]
 }
 
-# Puts back plugstack.conf after the test below, even if it failed: a required plugin that fails
-# to load breaks every sbatch on the node.
+# Puts back plugstack.conf after the test below, even if it failed.
 teardown() {
     docker exec "$LOGIN_01" sh -c '
         [ -f /etc/slurm/plugstack.conf.cedana-test ] || exit 0
         mv -f /etc/slurm/plugstack.conf.cedana-test /etc/slurm/plugstack.conf' || true
 }
 
-@test "Ansible: spank_cedana.so refuses an unknown plugstack.conf argument" {
+@test "Ansible: an unknown plugstack.conf argument refuses --cedana jobs, and only those" {
     docker exec "$LOGIN_01" sh -c '
         cp -p /etc/slurm/plugstack.conf /etc/slurm/plugstack.conf.cedana-test
         sed -i -E "s#^([[:space:]]*required[[:space:]]+[^[:space:]]*/spank_cedana\.so).*#\1 unprivileged=maybe#" /etc/slurm/plugstack.conf'
     run docker exec "$LOGIN_01" sbatch --help
+    [ "$status" -eq 0 ]
+    run docker exec "$LOGIN_01" sbatch --cedana -J cedana-refused-arg --wrap true
     [ "$status" -ne 0 ]
-    [[ "$output" == *"unknown argument 'unprivileged=maybe'"* ]]
+    [[ "$output" == *"invalid argument 'unprivileged=maybe'"* ]]
 }
 
 # The plugin refuses these at submission, so no job is created.
