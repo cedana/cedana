@@ -4,10 +4,10 @@ buf.build/gen/go/cedana/cedana-gpu/protocolbuffers/go v1.36.12-00000000000000-45
 buf.build/gen/go/cedana/cedana-gpu/protocolbuffers/go v1.36.12-00000000000000-450cb698e172.2/go.mod h1:QYzc9NgAsGt0mAfdkjfVrH7nX3GL242JTfzqYC1wiq4=
 buf.build/gen/go/cedana/cedana-image-streamer/protocolbuffers/go v1.36.11-20260909161930-d6957fd0778a.1 h1:CezzVGtRhWTwz0N6CighuSh7VTeT/IJtNNa+KwOgWp0=
 buf.build/gen/go/cedana/cedana-image-streamer/protocolbuffers/go v1.36.11-20260909161930-d6957fd0778a.1/go.mod h1:kV15BFc7NMSZ8iS0sr37eQoVFeeX616LLi5HCr9zDMI=
-buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-81ed69d7db3f.1 h1:5iw8oXVh47B/eDfTf+wQN27qZQPGfqUZTgRqrguGi9E=
-buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-81ed69d7db3f.1/go.mod h1:7i4zjsUA84h1cS6hvOEZ5wyLe56/h4VnkA4/GazScI0=
-buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-81ed69d7db3f.2 h1:Sh3its00Doyai6WFS4SLqZ3Yr7RlEN3Anmyiqv0dCFA=
-buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-81ed69d7db3f.2/go.mod h1:yDapxo+F/k9CyPn05opD8jfziutZqA8DUk3eJJf71UU=
+buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-08c636062a01.1 h1:M7LT/MWRPX2NvLke0CzAihXh0LrpHHHla4KZxc6jUVk=
+buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-08c636062a01.1/go.mod h1:TR/9YFrWWoPfG+LviFheBs0A/vXQYAZ2G1/K/wFRy7s=
+buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-08c636062a01.2 h1:MLERbnaFe5X4uYj4J/oy3XYtIQ4n7JGuyLgeN/IbZ6Q=
+buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-08c636062a01.2/go.mod h1:0D9gNMLwAKnu2TwgnsZFoxaakNQ1Nb0W3GTVepsfXaI=
 buf.build/gen/go/cedana/criu/protocolbuffers/go v1.36.12-00000000000000-2996a10619b8.2 h1:wOtLKfOnmT1R8F14DzRqMrEADpsvQ711NctSkHrkDzk=
 buf.build/gen/go/cedana/criu/protocolbuffers/go v1.36.12-00000000000000-2996a10619b8.2/go.mod h1:o98Koki525dQuXUFPp8RwuyZ18vJ1gdJ7nAKaUtcXPM=
 cloud.google.com/go v0.26.0/go.mod h1:aQUYkXzVsufM+DwF1aE+0xfcU+56JwCaLick0ClmMTw=
@@ -261,8 +261,6 @@ github.com/power-devops/perfstat v0.0.0-20240221224432-82ca36839d55/go.mod h1:Om
 github.com/prometheus/client_model v0.0.0-20190812154241-14fe0d1b01d4/go.mod h1:xMI15A0UPsDsEKsMN9yxemIoYk6Tm2C1GtYGdfGttqA=
 github.com/prometheus/procfs v0.10.1 h1:kYK1Va/YMlutzCGazswoHKo//tZVlFpKYh+PymziUAg=
 github.com/prometheus/procfs v0.10.1/go.mod h1:nwNm2aOCAYw8uTR/9bWRREkZFxAUcWzPHWJq+XBB/FM=
-github.com/rabbitmq/amqp091-go v1.10.0 h1:STpn5XsHlHGcecLmMFCtg7mqq0RnD+zFr4uzukfVhBw=
-github.com/rabbitmq/amqp091-go v1.10.0/go.mod h1:Hy4jKW5kQART1u+JkDTF9YYOQUHXqMuhrgxOEeS7G4o=
 github.com/rb-go/namegen v1.1.0 h1:AmVdO2kM7ayaTRjpBSqKILAnT1xC4sKD01spJ7qnGbA=
 github.com/rb-go/namegen v1.1.0/go.mod h1:whb/fzz/7xbi6EgHw/zOqPS150h2efUptbJh1XFGyhA=
 github.com/rivo/uniseg v0.2.0/go.mod h1:J6wj4VEh+S6ZtnVlnTBMWIodfgj8LQOQFoIToxlJtxc=
@@ -319,8 +317,6 @@ github.com/vishvananda/netlink v1.3.0 h1:X7l42GfcV4S6E4vHTsw48qbrV+9PVojNfIhZcwQ
 github.com/vishvananda/netlink v1.3.0/go.mod h1:i6NetklAujEcC6fK0JPjT8qSwWyO0HLn4UKG+hGqeJs=
 github.com/vishvananda/netns v0.0.4 h1:Oeaw1EM2JMxD51g9uhtC0D7erkIjgmj8+JZc26m1YX8=
 github.com/vishvananda/netns v0.0.4/go.mod h1:SpkAiCQRtJ6TvvxPnOSyH3BMl6unz3xZlaprSwhNNJM=
-github.com/wagslane/go-rabbitmq v0.15.0 h1:KibShYLLeDYc3C5fnx+BjiHJLJdL6D5/BysgcRJknRE=
-github.com/wagslane/go-rabbitmq v0.15.0/go.mod h1:ts7Di9tkLMyI0Z6/aA6T78zQkKDNrtApVis1qqMjqu4=
 github.com/xeonx/timeago v1.0.0-rc5 h1:pwcQGpaH3eLfPtXeyPA4DmHWjoQt0Ea7/++FwpxqLxg=
 github.com/xeonx/timeago v1.0.0-rc5/go.mod h1:qDLrYEFynLO7y5Ho7w3GwgtYgpy5UfhcXIIQvMKVDkA=
 github.com/yuin/goldmark v1.1.27/go.mod h1:3hX8gzYuyVAZsxl0MRgGTJEmQBFcNTphYh9decYSb74=

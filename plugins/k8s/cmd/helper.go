@@ -18,24 +18,19 @@ import (
 	"github.com/cedana/cedana/pkg/metrics"
 	"github.com/cedana/cedana/pkg/script"
 	"github.com/cedana/cedana/pkg/version"
-	"github.com/cedana/cedana/plugins/k8s/internal/eventstream"
+	"github.com/cedana/cedana/plugins/k8s/internal/agent"
 	k8scripts "github.com/cedana/cedana/plugins/k8s/scripts"
 	"github.com/cedana/cedana/scripts"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
-
-	propagatorsdk "github.com/cedana/cedana-propagator-sdk/go"
 )
 
 const DAEMON_LOG_PATH = "/host/var/log/cedana-daemon.log"
 
 var containerdAddress = "/run/containerd/containerd.sock"
 
-var (
-	cedana     *client.Client
-	propagator *propagatorsdk.ApiClient
-)
+var cedana *client.Client
 
 func init() {
 	HelperCmd.AddCommand(setupCmd)
@@ -103,8 +98,6 @@ var setupCmd = &cobra.Command{
 			return fmt.Errorf("error creating client: %w", err)
 		}
 		defer cedana.Close()
-
-		propagator = propagatorsdk.NewClient(config.Global.Connection.URL, config.Global.Connection.AuthToken)
 
 		runHelper(ctx)
 
@@ -185,31 +178,29 @@ var destroyCmd = &cobra.Command{
 	},
 }
 
-// Backoff bounds for reconnecting to the event stream. A connection that stayed
-// up for EVENT_STREAM_HEALTHY_AFTER is considered healthy, so the backoff resets.
+// Backoff bounds for reconnecting to the spoke. A connection that stayed up for
+// SPOKE_HEALTHY_AFTER is considered healthy, so the backoff resets.
 const (
-	EVENT_STREAM_MIN_BACKOFF   = 1 * time.Second
-	EVENT_STREAM_MAX_BACKOFF   = 2 * time.Minute
-	EVENT_STREAM_HEALTHY_AFTER = 5 * time.Minute
+	SPOKE_MIN_BACKOFF   = 1 * time.Second
+	SPOKE_MAX_BACKOFF   = 2 * time.Minute
+	SPOKE_HEALTHY_AFTER = 5 * time.Minute
 )
 
 // runHelper blocks until ctx is done, then stops the daemon on the host.
-// Event stream and log tailing failures are retried, never fatal: the helper
+// Spoke connection and log tailing failures are retried, never fatal: the helper
 // exiting would restart the pod, which re-runs setup and stops the daemon on
-// every restart, taking down cedana on the node for something only the
-// checkpoint/restore control plane depends on.
+// every restart, taking down cedana on the node for something only requests
+// through the spoke depend on.
 func runHelper(ctx context.Context) {
-	log.Info().Str("URL", config.Global.Connection.URL).Msgf("starting helper")
+	log.Info().Str("spoke", config.Global.K8s.Spoke).Msgf("starting helper")
 
 	wg := &sync.WaitGroup{}
-	wg.Go(func() { superviseEventStream(ctx) })
+	wg.Go(func() { superviseAgent(ctx) })
 	wg.Go(func() { tailDaemonLogs(ctx) })
 
 	<-ctx.Done()
 	log.Info().Err(ctx.Err()).Msg("stopping daemon")
 
-	// Stop the daemon before waiting on the event stream, which may be stuck
-	// dialing rabbitmq (not cancellable) for up to the dial timeout.
 	err := script.Run(context.WithoutCancel(ctx), script.Chroot("/host", scripts.ResetService))
 	if err != nil {
 		log.Error().Err(err).Msg("error stopping daemon")
@@ -218,77 +209,36 @@ func runHelper(ctx context.Context) {
 	wg.Wait()
 }
 
-// superviseEventStream keeps the event stream running until ctx is done,
-// reconnecting with exponential backoff whenever it fails.
-func superviseEventStream(ctx context.Context) {
-	backoff := EVENT_STREAM_MIN_BACKOFF
+// superviseAgent keeps this node connected to its cluster's spoke until ctx is
+// done, reconnecting with exponential backoff whenever the stream breaks.
+func superviseAgent(ctx context.Context) {
+	if config.Global.K8s.Spoke == "" {
+		log.Warn().Msg("no spoke configured (k8s.spoke): this node takes no checkpoint requests")
+		return
+	}
+	backoff := SPOKE_MIN_BACKOFF
 	for {
 		started := time.Now()
-		err := runEventStream(ctx)
+		err := agent.Run(ctx, cedana, config.Global.K8s.Spoke, containerdAddress)
 		if ctx.Err() != nil {
 			return
 		}
-		if time.Since(started) >= EVENT_STREAM_HEALTHY_AFTER {
-			backoff = EVENT_STREAM_MIN_BACKOFF
+		if time.Since(started) >= SPOKE_HEALTHY_AFTER {
+			backoff = SPOKE_MIN_BACKOFF
 		}
-		// Retries are expected while the broker blips; only a stream that has been
+		// Retries are expected while the spoke restarts; only a connection that has been
 		// down long enough to reach the backoff cap is worth alerting on.
 		event := log.Warn()
-		if backoff == EVENT_STREAM_MAX_BACKOFF {
+		if backoff == SPOKE_MAX_BACKOFF {
 			event = log.Error()
 		}
-		event.Err(err).Dur("retry_in", backoff).Msg("event stream stopped, reconnecting")
+		event.Err(err).Dur("retry_in", backoff).Msg("connection to the spoke stopped, reconnecting")
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(backoff):
 		}
-		backoff = min(backoff*2, EVENT_STREAM_MAX_BACKOFF)
-	}
-}
-
-// runEventStream connects to the event stream and serves it until ctx is done
-// or a publisher/consumer fails.
-func runEventStream(ctx context.Context) error {
-	if config.Global.K8s.Transport == "poll" {
-		log.Debug().Msg("polling for checkpoint requests")
-		return eventstream.Poll(ctx, cedana, propagator, containerdAddress)
-	}
-	stream, err := eventstream.New(ctx, cedana, propagator, containerdAddress)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err := stream.Close(); err != nil {
-			log.Error().Err(err).Msg("failed to close checkpoint event stream")
-		}
-	}()
-
-	log.Debug().Msg("listening on event stream for checkpoint requests")
-	err = stream.StartCheckpointsPublisher(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to setup checkpoint publisher: %w", err)
-	}
-	consumerErr := make(chan error, 2)
-	go func() {
-		consumerErr <- stream.StartCheckpointsConsumer(ctx)
-	}()
-	if config.Global.Connection.ClusterID != "" {
-		go func() {
-			consumerErr <- stream.StartFilesConsumer(ctx)
-		}()
-	} else {
-		log.Warn().Msg("cluster id not configured, checkpoint file and delete requests will not be served")
-	}
-
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case err := <-consumerErr:
-		if err == nil {
-			err = fmt.Errorf("consumer closed")
-		}
-		return fmt.Errorf("rabbitmq consumers stopped: %w", err)
+		backoff = min(backoff*2, SPOKE_MAX_BACKOFF)
 	}
 }
 

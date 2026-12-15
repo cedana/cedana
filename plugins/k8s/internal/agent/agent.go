@@ -1,0 +1,301 @@
+// Package agent is this node's side of the stream to its cluster's spoke: it takes the checkpoint
+// work the spoke sends, runs it through the daemon on this node, and reports how it went.
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"buf.build/gen/go/cedana/cedana/grpc/go/propagator/v1/propagatorv1grpc"
+	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
+	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/containerd"
+	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/k8s"
+	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
+	"buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	"github.com/cedana/cedana/pkg/barrier"
+	"github.com/cedana/cedana/pkg/client"
+	"github.com/cedana/cedana/pkg/profiling"
+	"github.com/cedana/cedana/pkg/version"
+	"github.com/cedana/cedana/plugins/runc/pkg/runc"
+	"github.com/rs/zerolog/log"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
+)
+
+const (
+	// HOST_ROOT is where the helper pod mounts the node's root filesystem.
+	HOST_ROOT = "/host"
+	// The helper pod's own identity, which the spoke checks with the cluster.
+	TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	// Set by the kubelet's CRI on each container's OCI spec.
+	CONTAINER_NAME_ANNOTATION = "io.kubernetes.cri.container-name"
+)
+
+var defaultDumpOpts = &criu.CriuOpts{
+	LeaveRunning:      proto.Bool(true),
+	TcpEstablished:    proto.Bool(true),
+	TcpSkipInFlight:   proto.Bool(true),
+	LinkRemap:         proto.Bool(true),
+	ManageCgroups:     proto.Bool(true),
+	ManageCgroupsMode: criu.CriuCgMode_CG_NONE.Enum(),
+}
+
+// Dumps and looks up containers on this node. The daemon's client.
+type Daemon interface {
+	Query(ctx context.Context, args *daemon.QueryReq, opts ...grpc.CallOption) (*daemon.QueryResp, error)
+	Dump(ctx context.Context, args *daemon.DumpReq, opts ...grpc.CallOption) (*daemon.DumpResp, *profiling.Data, error)
+}
+
+var _ Daemon = (*client.Client)(nil)
+
+type Agent struct {
+	Daemon            Daemon
+	Node              string
+	ContainerdAddress string
+	// Name of a container, from its OCI bundle.
+	ContainerName func(bundle string) (string, error)
+
+	send    func(*apiv1.NodeMessage) error
+	mu      sync.Mutex // serializes send, and guards cancels
+	cancels map[string]context.CancelFunc
+}
+
+// Run holds the stream to the spoke at address until it breaks or ctx is done.
+func Run(ctx context.Context, cedana *client.Client, address, containerdAddress string) error {
+	node := os.Getenv("NODE_NAME")
+	if node == "" {
+		var err error
+		if node, err = os.Hostname(); err != nil { // the helper runs with the host's network namespace
+			return err
+		}
+	}
+	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithPerRPCCredentials(podToken{}))
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	stream, err := propagatorv1grpc.NewNodeAgentClient(conn).Connect(ctx)
+	if err != nil {
+		return err
+	}
+	a := &Agent{Daemon: cedana, Node: node, ContainerdAddress: containerdAddress, ContainerName: containerName}
+	return a.Serve(ctx, stream.Send, stream.Recv)
+}
+
+func containerName(bundle string) (string, error) {
+	spec, err := runc.LoadSpec(filepath.Join(HOST_ROOT, bundle, "config.json"))
+	if err != nil {
+		return "", err
+	}
+	return spec.Annotations[CONTAINER_NAME_ANNOTATION], nil
+}
+
+// The pod's service account token, read for each call as the kubelet rotates it.
+type podToken struct{}
+
+func (podToken) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	token, err := os.ReadFile(TOKEN_PATH)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{"authorization": "Bearer " + string(token)}, nil
+}
+
+func (podToken) RequireTransportSecurity() bool { return false }
+
+// Serve says hello and then does the work that arrives, until recv fails.
+func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, recv func() (*apiv1.Work, error)) error {
+	a.send, a.cancels = send, map[string]context.CancelFunc{}
+	hello := apiv1.NodeHello_builder{Node: a.Node, Versions: map[string]string{"cedana": version.Version}}.Build()
+	if err := send(apiv1.NodeMessage_builder{Hello: hello}.Build()); err != nil {
+		return err
+	}
+	log.Info().Str("node", a.Node).Msg("connected to the spoke")
+	wg := sync.WaitGroup{}
+	defer wg.Wait() // work in flight finishes and tries to report, even as the stream goes
+	for {
+		work, err := recv()
+		if err != nil {
+			return err
+		}
+		id := work.GetOperation().GetId()
+		switch {
+		case work.GetCancel():
+			a.mu.Lock()
+			if cancel := a.cancels[id]; cancel != nil {
+				cancel()
+			}
+			a.mu.Unlock()
+		case work.HasCheckpoint():
+			opCtx, cancel := context.WithCancel(ctx)
+			a.mu.Lock()
+			a.cancels[id] = cancel
+			a.mu.Unlock()
+			wg.Go(func() {
+				defer cancel()
+				a.checkpoint(opCtx, id, work.GetCheckpoint())
+				a.mu.Lock()
+				delete(a.cancels, id)
+				a.mu.Unlock()
+			})
+		}
+	}
+}
+
+// A failure with the reason the spoke shows for it.
+type failure struct {
+	reason apiv1.FailureReason
+	err    error
+}
+
+func (f *failure) Error() string { return f.err.Error() }
+
+func failed(reason apiv1.FailureReason, format string, a ...any) error {
+	return &failure{reason, fmt.Errorf(format, a...)}
+}
+
+// checkpoint dumps this node's tasks of the execution and reports the outcome: the stages of each
+// dump, then the operation's end and, when it succeeded, the manifest of what was written.
+func (a *Agent) checkpoint(ctx context.Context, id string, work *apiv1.CheckpointWork) {
+	log := log.With().Str("operation_id", id).Str("checkpoint_id", work.GetCheckpointId()).Logger()
+	tasks, stages, err := a.dump(ctx, id, work)
+
+	report := apiv1.Operation_builder{Id: id, CheckpointId: work.GetCheckpointId(), Stages: stages, State: apiv1.OperationState_OPERATION_STATE_SUCCEEDED}.Build()
+	if err != nil {
+		report.SetState(apiv1.OperationState_OPERATION_STATE_FAILED)
+		report.SetFailureReason(apiv1.FailureReason_FAILURE_REASON_INTERNAL)
+		if f := (*failure)(nil); errors.As(err, &f) {
+			report.SetFailureReason(f.reason)
+		}
+		if ctx.Err() != nil {
+			report.SetState(apiv1.OperationState_OPERATION_STATE_CANCELLED)
+		}
+		report.SetMessage(err.Error())
+		log.Error().Err(err).Msg("checkpoint failed")
+	} else {
+		log.Info().Int("tasks", len(tasks)).Msg("checkpoint written")
+		a.report(ctx, apiv1.NodeMessage_builder{Checkpoint: apiv1.Checkpoint_builder{
+			Id: work.GetCheckpointId(), Name: work.GetCheckpointName(), OperationId: id, Tasks: tasks,
+			State: apiv1.CheckpointState_CHECKPOINT_STATE_READY,
+		}.Build()}.Build())
+	}
+	a.report(ctx, apiv1.NodeMessage_builder{Operation: report}.Build())
+}
+
+// report sends msg, trying again for a while: an end the spoke never hears leaves the operation
+// open until its deadline.
+func (a *Agent) report(ctx context.Context, msg *apiv1.NodeMessage) {
+	var err error
+	for try := range 3 {
+		a.mu.Lock()
+		err = a.send(msg)
+		a.mu.Unlock()
+		if err == nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Duration(try+1) * 2 * time.Second):
+		}
+	}
+	log.Error().Err(err).Str("operation_id", msg.GetOperation().GetId()).Msg("could not report to the spoke")
+}
+
+func (a *Agent) dump(ctx context.Context, id string, work *apiv1.CheckpointWork) (tasks []*apiv1.TaskCheckpoint, stages []*apiv1.Stage, err error) {
+	w := work.GetWorkload()
+	if len(w.GetExecutions()) != 1 {
+		return nil, nil, failed(apiv1.FailureReason_FAILURE_REASON_INTERNAL, "the work names %d executions, not one", len(w.GetExecutions()))
+	}
+	exec := w.GetExecutions()[0]
+	resp, err := a.Daemon.Query(ctx, &daemon.QueryReq{Type: "k8s", K8S: &k8s.QueryReq{
+		Names: []string{exec.GetName()}, Namespace: w.GetNamespace(), ContainerType: "container",
+	}})
+	if err != nil {
+		return nil, nil, fmt.Errorf("query the pod: %w", err)
+	}
+	if len(resp.GetK8S().GetPods()) == 0 {
+		return nil, nil, failed(apiv1.FailureReason_FAILURE_REASON_NOT_FOUND, "no pod %s/%s on %s", w.GetNamespace(), exec.GetName(), a.Node)
+	}
+	pod := resp.GetK8S().GetPods()[0]
+	if pod.GetUID() != exec.GetId() {
+		return nil, nil, failed(apiv1.FailureReason_FAILURE_REASON_ID_MISMATCH, "pod %s/%s is now %s, not %s", w.GetNamespace(), exec.GetName(), pod.GetUID(), exec.GetId())
+	}
+	containers := map[string]*containerd.Containerd{}
+	for _, c := range pod.GetContainerd() {
+		name, err := a.ContainerName(c.GetRunc().GetBundle())
+		if err != nil {
+			return nil, nil, fmt.Errorf("read the spec of container %s: %w", c.GetID(), err)
+		}
+		containers[name] = c
+	}
+
+	type result struct {
+		task   *apiv1.TaskCheckpoint
+		stages []*apiv1.Stage
+		err    error
+	}
+	// The daemon holds each container's dump right after CRIU has seized its processes, until
+	// every container's has, so they are all stopped at the same moment.
+	if n := len(exec.GetTasks()); n > 1 {
+		ctx = barrier.WithGroup(ctx, id, n)
+	}
+	results := make(chan result, len(exec.GetTasks()))
+	for _, task := range exec.GetTasks() {
+		c := containers[task.GetName()]
+		if c == nil {
+			return nil, nil, failed(apiv1.FailureReason_FAILURE_REASON_NOT_FOUND, "pod %s has no container %s on %s", exec.GetName(), task.GetName(), a.Node)
+		}
+		c.Address, c.Image = a.ContainerdAddress, nil
+		req := &daemon.DumpReq{
+			Name: work.GetCheckpointId() + "-" + task.GetName(), Type: "containerd", Dir: work.GetStorage(),
+			Criu: defaultDumpOpts, Details: &daemon.Details{Containerd: c},
+		}
+		go func() {
+			resp, data, err := a.Daemon.Dump(ctx, req)
+			r := result{stages: stagesOf(data, task.GetId()), err: err}
+			if err == nil {
+				r.task = apiv1.TaskCheckpoint_builder{
+					TaskId: task.GetId(), TaskName: task.GetName(), Node: a.Node, Path: resp.GetPaths()[0],
+					Checksum: resp.GetChecksum(), Gpu: resp.GetState().GetGPUEnabled(),
+				}.Build()
+			}
+			results <- r
+		}()
+	}
+	for range exec.GetTasks() {
+		r := <-results
+		stages = append(stages, r.stages...)
+		if r.err != nil {
+			err = errors.Join(err, r.err)
+			continue
+		}
+		tasks = append(tasks, r.task)
+	}
+	return tasks, stages, err
+}
+
+// stagesOf flattens a dump's profile into the operation's stages: the parts that took time one
+// after another, without the ones that only repeat another's.
+func stagesOf(data *profiling.Data, taskID string) (stages []*apiv1.Stage) {
+	if data == nil {
+		return nil
+	}
+	profiling.Clean(data)
+	profiling.Flatten(data)
+	for _, c := range data.Components {
+		if c.Redundant {
+			continue
+		}
+		stages = append(stages, apiv1.Stage_builder{
+			Name: c.Name, TaskId: taskID, Duration: durationpb.New(time.Duration(c.Duration)), Bytes: c.IO,
+		}.Build())
+	}
+	return stages
+}
