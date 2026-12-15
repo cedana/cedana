@@ -1,0 +1,29 @@
+{
+  "plan_version": 1,
+  "generated": "2026-12-14",
+  "generator": "hand",
+  "sequences": [
+    {
+      "id": "array-identity",
+      "hypothesis": "Nothing in cedana-slurm handles job arrays: submit.go emits no --array when it rebuilds the job. A restored array task should therefore come back without its array identity, so the envelope comparison before the dump and after the restore differs on ArrayJobId and ArrayTaskId. This is the planted positive control: if the probe does not report it, the probe is not working.",
+      "jobs": [
+        {
+          "id": "a",
+          "workload": { "class": "sample", "path": "cpu/counting.sbatch" },
+          "envelope": {
+            "cpus_per_task": 1,
+            "mem": "100M",
+            "time": 10,
+            "array": "0-1"
+          },
+          "cr": {
+            "method": "command",
+            "sequence": "SUBMIT_DUMP_RESTORE",
+            "dump_wait": 20,
+            "dump_timeout": 180
+          }
+        }
+      ]
+    }
+  ]
+}

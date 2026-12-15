@@ -1,0 +1,36 @@
+{
+  "plan_version": 1,
+  "generated": "2026-12-14",
+  "generator": "hand",
+  "sequences": [
+    {
+      "id": "gpu-booking-residue",
+      "hypothesis": "Job a is cancelled while its dump is in flight, so the GPU booking it holds may never be released. Job b requests the same GRES immediately afterwards and should still be allocated and run to steady state. If the booking leaked, b fails to acquire the device and the residue comparison after a is non-empty.",
+      "jobs": [
+        {
+          "id": "a",
+          "workload": { "class": "sample", "path": "gpu/cuda-vector-add.sbatch" },
+          "envelope": { "cpus_per_task": 2, "mem": "4G", "gres": "gpu:1", "time": 10 },
+          "cr": {
+            "method": "command",
+            "sequence": "SUBMIT_DUMP",
+            "dump_wait": 20,
+            "dump_timeout": 180
+          },
+          "events": [{ "kind": "scancel", "at": "during_dump", "actor": "user" }]
+        },
+        {
+          "id": "b",
+          "workload": { "class": "sample", "path": "gpu/cuda-vector-add.sbatch" },
+          "envelope": { "cpus_per_task": 2, "mem": "4G", "gres": "gpu:1", "time": 10 },
+          "cr": {
+            "method": "command",
+            "sequence": "SUBMIT_DUMP_RESTORE",
+            "dump_wait": 20,
+            "dump_timeout": 180
+          }
+        }
+      ]
+    }
+  ]
+}
