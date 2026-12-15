@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -314,21 +315,35 @@ func (a *Agent) dump(ctx context.Context, id string, work *apiv1.CheckpointWork)
 	return paths, stages, err
 }
 
-// stagesOf flattens a dump's profile into the operation's stages: the parts that took time one
-// after another, without the ones that only repeat another's.
+// The stage for what a dump does around its named parts: finding the container and reading its state.
+const PREPARE_STAGE = "prepare"
+
+// stagesOf sums a dump's profile into the operation's stages. The profile times every step by its
+// function's name, under a category for the parts worth telling apart ("criu", "storage", "gpu"):
+// a stage is a category, and the steps under none are the preparation.
 func stagesOf(data *profiling.Data, taskID string) (stages []*apiv1.Stage) {
 	if data == nil {
 		return nil
 	}
 	profiling.Clean(data)
 	profiling.Flatten(data)
+	byName := map[string]*apiv1.Stage{}
 	for _, c := range data.Components {
 		if c.Redundant {
 			continue
 		}
-		stages = append(stages, apiv1.Stage_builder{
-			Name: c.Name, TaskId: taskID, Duration: durationpb.New(time.Duration(c.Duration)), Bytes: c.IO,
-		}.Build())
+		name, _, categorized := strings.Cut(c.Name, ":")
+		if !categorized && strings.ContainsAny(name, "./") {
+			name = PREPARE_STAGE // a function's name; a category by itself is its heading
+		}
+		stage := byName[name]
+		if stage == nil {
+			stage = apiv1.Stage_builder{Name: name, TaskId: taskID, Duration: durationpb.New(0)}.Build()
+			byName[name] = stage
+			stages = append(stages, stage)
+		}
+		stage.SetDuration(durationpb.New(stage.GetDuration().AsDuration() + time.Duration(c.Duration)))
+		stage.SetBytes(stage.GetBytes() + c.IO)
 	}
 	return stages
 }

@@ -68,7 +68,11 @@ func (fakeDaemon) Query(_ context.Context, req *daemon.QueryReq, _ ...grpc.CallO
 }
 
 func (d fakeDaemon) Dump(_ context.Context, req *daemon.DumpReq, _ ...grpc.CallOption) (*daemon.DumpResp, *profiling.Data, error) {
-	data := &profiling.Data{Name: "dump", Components: []*profiling.Data{{Name: "criu", Duration: 5e9, IO: 100}}}
+	data := &profiling.Data{Name: "dump", Components: []*profiling.Data{
+		{Name: "pkg.Validate.func1", Duration: 1e9}, {Name: "pkg.Setup.func1", Duration: 1e9},
+		{Name: "criu"}, {Name: "criu:pkg.(*Criu).Dump-fm", Duration: 4e9}, {Name: "criu:external-files:pkg.Query", Duration: 1e9},
+		{Name: "storage"}, {Name: "storage:pkg.Tar (lz4)", Duration: 2e9, IO: 100},
+	}}
 	if req.GetDetails().GetContainerd().GetID() == d.failDump {
 		return nil, data, errors.New("criu failed")
 	}
@@ -160,11 +164,18 @@ func serve(t *testing.T, d fakeDaemon, w *apiv1.Work) (manifest *apiv1.Checkpoin
 
 func TestCheckpoint(t *testing.T) {
 	manifest, end := serve(t, fakeDaemon{}, work("web-1", "uid-1", "main", "sidecar"))
-	if end.GetState() != apiv1.OperationState_OPERATION_STATE_SUCCEEDED || len(end.GetStages()) != 2 {
-		t.Errorf("end: %v", end)
+	if end.GetState() != apiv1.OperationState_OPERATION_STATE_SUCCEEDED || len(end.GetStages()) != 6 {
+		t.Fatalf("end should have three stages for each of the two tasks: %v", end)
 	}
-	if s := end.GetStages()[0]; s.GetName() != "criu" || s.GetDuration().AsDuration().Seconds() != 5 || s.GetBytes() != 100 || s.GetTaskId() == "" {
-		t.Errorf("stage: %v", s)
+	want := []struct {
+		name    string
+		seconds float64
+		bytes   int64
+	}{{PREPARE_STAGE, 2, 0}, {"criu", 5, 0}, {"storage", 2, 100}}
+	for i, w := range want {
+		if s := end.GetStages()[i]; s.GetName() != w.name || s.GetDuration().AsDuration().Seconds() != w.seconds || s.GetBytes() != w.bytes || s.GetTaskId() == "" {
+			t.Errorf("stage %d: %v, want %v", i, s, w)
+		}
 	}
 	if manifest.GetId() != "ckpt-1" || manifest.GetName() != "web" || len(manifest.GetTasks()) != 2 {
 		t.Fatalf("manifest: %v", manifest)
