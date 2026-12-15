@@ -42,11 +42,6 @@ on:
         description: Version for streamer binaries (branch name, tag or "release" for latest release)
         required: false
         default: "none"
-      controller_version:
-        type: string
-        description: Version for controller binaries (branch name, tag or "release" for latest release)
-        required: false
-        default: "none"
       containerd_runtime_version:
         type: string
         description: Version for containerd runtime binaries (branch name, tag or "release" for latest release)
@@ -439,59 +434,6 @@ jobs:
         with:
           name: streamer-${{ matrix.arch }}
           path: ./streamer/*
-
-  controller:
-    name: Controller
-    if: ${{ inputs.controller_version != 'none' }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: true
-      matrix:
-        arch:
-          - amd64
-          - arm64
-    steps:
-      - name: Login to Docker Hub
-        uses: docker/login-action@v4
-        with:
-          username: ${{ vars.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_TOKEN }}
-
-      - name: Get digest
-        env:
-          IMAGE_NAMES: ${{ (inputs.channel == 'alpha' && inputs.controller_version != 'release' && 'cedana/cedana-controller-test cedana/cedana-controller') || ((inputs.channel == 'release' || inputs.controller_version == 'release' || startsWith(inputs.controller_version, 'v')) && 'cedana/cedana-controller') || 'cedana/cedana-controller-test' }}
-          TAG: ${{ inputs.controller_version == 'release' && 'latest' || inputs.controller_version }}
-        run: |
-          mkdir -p /tmp/digests
-          mkdir -p /tmp/image-name
-          TAG=$(echo $TAG | sed 's/\//-/g')
-          # The first image that has the tag, so alpha falls back to the release image
-          IMAGE_NAME=""
-          for NAME in $IMAGE_NAMES; do
-            if docker pull --platform=linux/${{ matrix.arch }} $NAME:$TAG; then
-              IMAGE_NAME=$NAME
-              break
-            fi
-          done
-          test -n "$IMAGE_NAME" || { echo "No image found for tag $TAG in: $IMAGE_NAMES"; exit 1; }
-          digest=$(docker inspect --format='{{index .RepoDigests 0}}' $IMAGE_NAME:$TAG | cut -d'@' -f2)
-          touch "/tmp/digests/${digest#sha256:}"
-          echo "$IMAGE_NAME" > /tmp/image-name/name.txt
-
-      - name: Upload digest
-        uses: actions/upload-artifact@v6
-        with:
-          name: controller-digests-${{ matrix.arch }}
-          path: /tmp/digests/*
-          if-no-files-found: error
-
-      - name: Upload image name
-        if: ${{ matrix.arch == 'amd64' }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: controller-image-name
-          path: /tmp/image-name/*
-          if-no-files-found: error
 
   # Artifact names match cedana-propagator's build workflow, so its CI can
   # reuse test workflows with a freshly built image without this job.

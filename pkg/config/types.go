@@ -82,9 +82,9 @@ type (
 	}
 
 	Connection struct {
-		// URL is your unique Cedana endpoint URL
+		// URL is the spoke's door the daemon reaches Cedana Cloud through (set by the helper on Kubernetes); empty for none
 		URL string `json:"url" key:"url" yaml:"url" mapstructure:"url" env_aliases:"CEDANA_URL"`
-		// AuthToken is your authentication token for the Cedana endpoint
+		// AuthToken is the token for URL (on Kubernetes the helper's door token, set by the helper)
 		AuthToken string `json:"auth_token" key:"auth_token" yaml:"auth_token" mapstructure:"auth_token" env_aliases:"CEDANA_AUTH_TOKEN"`
 		// ClusterID is the cluster ID (for SLURM/K8s)
 		ClusterID string `json:"cluster_id" key:"cluster_id" yaml:"cluster_id" mapstructure:"cluster_id" env_aliases:"CEDANA_CLUSTER_ID"`

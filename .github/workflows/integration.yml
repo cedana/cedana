@@ -68,7 +68,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       cedana_version: ${{ steps.parse.outputs.cedana_version }}
-      controller_version: ${{ steps.parse.outputs.controller_version }}
       gpu_version: ${{ steps.parse.outputs.gpu_version }}
       criu_version: ${{ steps.parse.outputs.criu_version }}
       containerd_runtime_version: ${{ steps.parse.outputs.containerd_runtime_version }}
@@ -116,7 +115,6 @@ jobs:
     with:
       channel: alpha
       cedana_version: ${{ needs.manifest.outputs.cedana_version }}
-      controller_version: ${{ needs.manifest.outputs.controller_version }}
       gpu_version: ${{ needs.manifest.outputs.gpu_version }}
       criu_version: ${{ needs.manifest.outputs.criu_version }}
       containerd_runtime_version: ${{ needs.manifest.outputs.containerd_runtime_version }}

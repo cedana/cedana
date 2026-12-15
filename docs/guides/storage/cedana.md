@@ -1,6 +1,6 @@
 # Cedana Storage
 
-Cedana Storage is a global storage for checkpoints that is backed by multiple cloud providers, providing low latency and high availability. This is the fastest way to get started with remote checkpoint/restore, as you only need to be [authenticated](../../get-started/authentication.md) with Cedana.
+Cedana Storage is a global storage for checkpoints that is backed by multiple cloud providers, providing low latency and high availability. This is the fastest way to get started with remote checkpoint/restore, as it only needs a connection to Cedana (see [authentication](../../get-started/authentication.md)).
 
 {% hint style="warning" %}
 If you're using Cedana on an Amazon EKS cluster, you'll likely get higher performance using [Amazon S3](s3.md). Similarly, if you're using Cedana on a GKE cluster, you'll likely get higher performance using [Google Cloud Storage](gcs.md).
@@ -8,8 +8,8 @@ If you're using Cedana on an Amazon EKS cluster, you'll likely get higher perfor
 
 ## Prerequisites
 
-1. Create an account with Cedana, to get access to the GPU plugin. See [authentication](../../get-started/authentication.md).
-2. Set the Cedana URL & authentication token in the [configuration](../../get-started/configuration.md).
+1. A connection to Cedana: on Kubernetes, an enrolled cluster (see [authentication](../../get-started/authentication.md)); its nodes reach Cedana Storage through the spoke and need nothing configured.
+2. Elsewhere, the connection URL and token in the [configuration](../../get-started/configuration.md).
 3. Install the **storage/cedana** plugin with `sudo cedana plugin install storage/cedana`.
 4. Ensure the daemon is running, see [installation](../../get-started/installation.md).
 5. Do a health check to ensure the plugin is ready, see [health checks](../../get-started/health.md).
