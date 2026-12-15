@@ -53,13 +53,27 @@ func Write(ctx context.Context, storage cedana_io.Storage, m *daemon.Manifest) (
 	if err != nil {
 		return err
 	}
-	file, err := storage.Create(ctx, Path(m.GetPath()))
+	path := Path(m.GetPath())
+	to := path
+	if !storage.IsRemote() {
+		// Beside it first: a write that fails (a full disk) must not leave half a manifest
+		// where a whole one was. Remote storage replaces an object only once it has all of it.
+		to += ".tmp"
+	}
+	file, err := storage.Create(ctx, to)
 	if err != nil {
 		return err
 	}
 	_, err = file.Write(data)
 	// Remote storage finishes the upload on Close, so its error is the write's.
-	return errors.Join(err, file.Close())
+	err = errors.Join(err, file.Close())
+	if to == path {
+		return err
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(to))
+	}
+	return os.Rename(to, path)
 }
 
 // Read the manifest of the dump at the given path.

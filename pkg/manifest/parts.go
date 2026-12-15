@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"fmt"
+	"os/exec"
 	"regexp"
 	"runtime"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"strings"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
+	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/version"
 )
@@ -73,6 +75,12 @@ func Machine(installed []plugins.Plugin) map[string]*daemon.Part {
 			facts = map[string]string{FactGPUDriver: gpuDriver()}
 		}
 		parts[p.Name] = part(p.Name, p.Version, facts)
+	}
+	// CRIU also runs from a configured path or the PATH, with no plugin installed.
+	if parts[PartCRIU] == nil {
+		if _, err := exec.LookPath("criu"); config.Global.CRIU.BinaryPath != "" || err == nil {
+			parts[PartCRIU] = part(PartCRIU, "", nil)
+		}
 	}
 	return parts
 }
