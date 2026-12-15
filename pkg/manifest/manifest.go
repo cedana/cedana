@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
+	"github.com/cedana/cedana/internal/cedana/filesystem"
 	cedana_io "github.com/cedana/cedana/pkg/io"
 	"github.com/cedana/cedana/pkg/plugins"
 	"golang.org/x/sys/unix"
@@ -55,9 +56,10 @@ func Write(ctx context.Context, storage cedana_io.Storage, m *daemon.Manifest) (
 	}
 	path := Path(m.GetPath())
 	to := path
-	if !storage.IsRemote() {
+	if _, local := storage.(*filesystem.Storage); local {
 		// Beside it first: a write that fails (a full disk) must not leave half a manifest
-		// where a whole one was. Remote storage replaces an object only once it has all of it.
+		// where a whole one was. Other storage replaces an object only once it has all of it,
+		// and names its files itself (CSX), so it can't be renamed with os.Rename.
 		to += ".tmp"
 	}
 	file, err := storage.Create(ctx, to)

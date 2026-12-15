@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"context"
+	"io"
 	"testing"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
@@ -99,5 +100,33 @@ func TestCheck(t *testing.T) {
 		if len(blocks) != c.blocks || len(warnings) != c.warnings {
 			t.Errorf("%s: blocks %v, warnings %v, want %d and %d", c.name, blocks, warnings, c.blocks, c.warnings)
 		}
+	}
+}
+
+// named is storage that names its own files, as CSX does: not the local filesystem, though not
+// remote either.
+type named struct {
+	filesystem.Storage
+	created []string
+}
+
+func (n *named) Create(ctx context.Context, path string) (io.WriteCloser, error) {
+	n.created = append(n.created, path)
+	return n.Storage.Create(ctx, path)
+}
+
+func (n *named) IsRemote() bool { return false }
+
+// Only the local filesystem gets the manifest beside it first and renamed; other storage is
+// written in place.
+func TestWriteInPlaceOffTheFilesystem(t *testing.T) {
+	ctx := context.Background()
+	storage := &named{}
+	dump := t.TempDir() + "/job.tar"
+	if err := Write(ctx, storage, New(&daemon.DumpReq{Name: "job"}, &daemon.DumpResp{}, dump, 1, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if len(storage.created) != 1 || storage.created[0] != Path(dump) {
+		t.Errorf("created %v, want only %s", storage.created, Path(dump))
 	}
 }
