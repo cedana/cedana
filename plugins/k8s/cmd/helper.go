@@ -216,10 +216,15 @@ func superviseAgent(ctx context.Context) {
 		log.Warn().Msg("no spoke configured (k8s.spoke): this node takes no checkpoint requests")
 		return
 	}
+	a, err := agent.New(cedana, containerdAddress)
+	if err != nil {
+		log.Error().Err(err).Msg("this node's name is not known: it takes no checkpoint requests")
+		return
+	}
 	backoff := SPOKE_MIN_BACKOFF
 	for {
 		started := time.Now()
-		err := agent.Run(ctx, cedana, config.Global.K8s.Spoke, config.Global.K8s.SpokeCA, containerdAddress)
+		err := a.Run(ctx, config.Global.K8s.Spoke, config.Global.K8s.SpokeCA)
 		if ctx.Err() != nil {
 			return
 		}

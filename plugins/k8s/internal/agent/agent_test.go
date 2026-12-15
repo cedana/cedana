@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/containerd"
@@ -71,7 +72,8 @@ func (d fakeDaemon) Dump(_ context.Context, req *daemon.DumpReq, _ ...grpc.CallO
 	data := &profiling.Data{Name: "dump", Components: []*profiling.Data{
 		{Name: "pkg.Validate.func1", Duration: 1e9}, {Name: "pkg.Setup.func1", Duration: 1e9},
 		{Name: "criu"}, {Name: "criu:pkg.(*Criu).Dump-fm", Duration: 4e9}, {Name: "criu:external-files:pkg.Query", Duration: 1e9},
-		{Name: "storage"}, {Name: "storage:pkg.Tar (lz4)", Duration: 2e9, IO: 100},
+		{Name: "storage"}, {Name: "storage:pkg.Tar (lz4)", Duration: 1e9, IO: 40},
+		{Name: "storage:shard-0", Duration: 1e9, IO: 30, Parallel: true}, {Name: "storage:shard-1", Duration: 5e8, IO: 30, Parallel: true},
 	}}
 	if req.GetDetails().GetContainerd().GetID() == d.failDump {
 		return nil, data, errors.New("criu failed")
@@ -193,6 +195,47 @@ func TestCheckpoint(t *testing.T) {
 	}
 }
 
+// A stream that breaks does not hold up the next one, and what was in flight reports there.
+func TestReportsOnTheNextStream(t *testing.T) {
+	a := &Agent{Daemon: fakeDaemon{files: &sync.Map{}}, Node: "n1", ContainerName: func(bundle string) (string, error) { return bundle, nil }}
+	broken, given := errors.New("stream broke"), false
+	err := a.Serve(context.Background(),
+		func(m *apiv1.NodeMessage) error {
+			if m.HasHello() {
+				return nil
+			}
+			return broken
+		},
+		func() (*apiv1.Work, error) {
+			if given {
+				return nil, broken
+			}
+			given = true
+			return work("web-1", "uid-1", "main"), nil
+		})
+	if err != broken {
+		t.Fatal(err)
+	}
+	ended, closed := make(chan *apiv1.Operation, 1), make(chan struct{})
+	go a.Serve(context.Background(),
+		func(m *apiv1.NodeMessage) error {
+			if m.HasOperation() {
+				ended <- m.GetOperation()
+			}
+			return nil
+		},
+		func() (*apiv1.Work, error) { <-closed; return nil, io.EOF })
+	defer close(closed)
+	select {
+	case op := <-ended:
+		if op.GetId() != "op-1" || op.GetState() != apiv1.OperationState_OPERATION_STATE_SUCCEEDED {
+			t.Errorf("reported: %v", op)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the checkpoint's end was not reported on the next stream")
+	}
+}
+
 func TestStorage(t *testing.T) {
 	d := fakeDaemon{files: &sync.Map{}}
 	serve(t, d, work("web-1", "uid-1", "main", "sidecar"))
@@ -219,6 +262,13 @@ func TestStorage(t *testing.T) {
 	}
 	if left := sent[1].GetStorage().GetCheckpoints(); len(left) != 1 || left[0].GetId() != "lone" {
 		t.Errorf("after the delete: %v", left)
+	}
+
+	// One container's dump of two is not a checkpoint to restore from.
+	serve(t, fakeDaemon{files: d.files, failDump: "sidecar"}, work("web-1", "uid-1", "main", "sidecar"))
+	sent = run(t, d, scan)
+	if found := sent[0].GetStorage().GetCheckpoints(); len(found) != 2 || found[0].GetId() != "ckpt-1" || found[0].GetState() != apiv1.CheckpointState_CHECKPOINT_STATE_FAILED || found[1].GetState() != apiv1.CheckpointState_CHECKPOINT_STATE_READY {
+		t.Errorf("a checkpoint missing a task's dump should be found as failed: %v", found)
 	}
 }
 

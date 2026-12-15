@@ -160,6 +160,19 @@ func checkpointsOf(node string, manifests []*daemon.Manifest) (checkpoints []*ap
 	for _, c := range checkpoints {
 		tasks := c.GetTasks()
 		sort.Slice(tasks, func(i, j int) bool { return tasks[i].GetPath() < tasks[j].GetPath() })
+		// A dump that failed, or is still being uploaded, has no manifest. Without every task's,
+		// the checkpoint cannot be restored from.
+		written := map[string]bool{}
+		for _, task := range tasks {
+			written[task.GetTaskId()] = true
+		}
+		for _, exec := range c.GetSource().GetWorkload().GetExecutions() {
+			for _, task := range exec.GetTasks() {
+				if !written[task.GetId()] {
+					c.SetState(apiv1.CheckpointState_CHECKPOINT_STATE_FAILED)
+				}
+			}
+		}
 	}
 	return checkpoints
 }

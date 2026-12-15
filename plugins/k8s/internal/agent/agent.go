@@ -70,21 +70,27 @@ type Agent struct {
 	// Name of a container, from its OCI bundle.
 	ContainerName func(bundle string) (string, error)
 
-	send    func(*apiv1.NodeMessage) error
-	mu      sync.Mutex // serializes send, and guards cancels
+	send    func(*apiv1.NodeMessage) error // of the stream held now; nil between streams
+	mu      sync.Mutex                     // serializes send, and guards send and cancels
 	cancels map[string]context.CancelFunc
 }
 
-// Run holds the stream to the spoke at address until it breaks or ctx is done. The spoke must
-// present a certificate signed by the CA in caPath: the helper sends it its service account token.
-func Run(ctx context.Context, cedana *client.Client, address, caPath, containerdAddress string) error {
+// New returns this node's agent. It outlives the streams it holds: work started on one stream is
+// reported on the next when the first has broken.
+func New(cedana *client.Client, containerdAddress string) (*Agent, error) {
 	node := os.Getenv("NODE_NAME")
 	if node == "" {
 		var err error
 		if node, err = os.Hostname(); err != nil { // the helper runs with the host's network namespace
-			return err
+			return nil, err
 		}
 	}
+	return &Agent{Daemon: cedana, Node: node, ContainerdAddress: containerdAddress, ContainerName: containerName}, nil
+}
+
+// Run holds the stream to the spoke at address until it breaks or ctx is done. The spoke must
+// present a certificate signed by the CA in caPath: the helper sends it its service account token.
+func (a *Agent) Run(ctx context.Context, address, caPath string) error {
 	// Read each time: the spoke publishes its CA after it starts, and may replace it.
 	ca, err := os.ReadFile(caPath)
 	if err != nil {
@@ -103,7 +109,6 @@ func Run(ctx context.Context, cedana *client.Client, address, caPath, containerd
 	if err != nil {
 		return err
 	}
-	a := &Agent{Daemon: cedana, Node: node, ContainerdAddress: containerdAddress, ContainerName: containerName}
 	return a.Serve(ctx, stream.Send, stream.Recv)
 }
 
@@ -128,16 +133,29 @@ func (podToken) GetRequestMetadata(context.Context, ...string) (map[string]strin
 
 func (podToken) RequireTransportSecurity() bool { return true }
 
-// Serve says hello and then does the work that arrives, until recv fails.
+// How long the agent keeps trying to report, across streams: about as long as the spoke waits for
+// a node before it gives the operation up.
+const REPORT_FOR = 10 * time.Minute
+
+// Serve says hello and then does the work that arrives, until recv fails. It does not wait for
+// work in flight: that goes on, under ctx, and reports on the stream held when it ends.
 func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, recv func() (*apiv1.Work, error)) error {
-	a.send, a.cancels = send, map[string]context.CancelFunc{}
 	hello := apiv1.NodeHello_builder{Node: a.Node, Versions: map[string]string{"cedana": version.Version}}.Build()
 	if err := send(apiv1.NodeMessage_builder{Hello: hello}.Build()); err != nil {
 		return err
 	}
 	log.Info().Str("node", a.Node).Msg("connected to the spoke")
-	wg := sync.WaitGroup{}
-	defer wg.Wait() // work in flight finishes and tries to report, even as the stream goes
+	a.mu.Lock()
+	a.send = send
+	if a.cancels == nil {
+		a.cancels = map[string]context.CancelFunc{}
+	}
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.send = nil
+		a.mu.Unlock()
+	}()
 	for {
 		work, err := recv()
 		if err != nil {
@@ -152,19 +170,19 @@ func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, 
 			}
 			a.mu.Unlock()
 		case work.HasStorage():
-			wg.Go(func() { a.storage(ctx, work.GetStorage()) })
+			go a.storage(ctx, work.GetStorage())
 		case work.HasCheckpoint():
 			opCtx, cancel := context.WithCancel(ctx)
 			a.mu.Lock()
 			a.cancels[id] = cancel
 			a.mu.Unlock()
-			wg.Go(func() {
+			go func() {
 				defer cancel()
 				a.checkpoint(opCtx, work.GetOperation(), work.GetCheckpoint())
 				a.mu.Lock()
 				delete(a.cancels, id)
 				a.mu.Unlock()
-			})
+			}()
 		}
 	}
 }
@@ -221,20 +239,22 @@ func (a *Agent) checkpoint(ctx context.Context, op *apiv1.Operation, work *apiv1
 	a.report(ctx, apiv1.NodeMessage_builder{Operation: report}.Build())
 }
 
-// report sends msg, trying again for a while: an end the spoke never hears leaves the operation
-// open until its deadline.
+// report sends msg on the stream to the spoke, waiting for the next one when there is none: an end
+// the spoke never hears leaves the operation open until its deadline.
 func (a *Agent) report(ctx context.Context, msg *apiv1.NodeMessage) {
-	var err error
-	for try := range 3 {
+	err := errors.New("not connected")
+	for until := time.Now().Add(REPORT_FOR); time.Now().Before(until) && ctx.Err() == nil; {
 		a.mu.Lock()
-		err = a.send(msg)
+		if a.send != nil {
+			err = a.send(msg)
+		}
 		a.mu.Unlock()
 		if err == nil {
 			return
 		}
 		select {
 		case <-ctx.Done():
-		case <-time.After(time.Duration(try+1) * 2 * time.Second):
+		case <-time.After(2 * time.Second):
 		}
 	}
 	log.Error().Err(err).Str("operation_id", msg.GetOperation().GetId()).Msg("could not report to the spoke")
@@ -349,6 +369,7 @@ func stagesOf(data *profiling.Data, taskID string) (stages []*apiv1.Stage) {
 	profiling.Clean(data)
 	profiling.Flatten(data)
 	byName := map[string]*apiv1.Stage{}
+	parallel := map[string]time.Duration{} // the longest parallel step counted so far, by stage
 	for _, c := range data.Components {
 		if c.Redundant {
 			continue
@@ -363,7 +384,13 @@ func stagesOf(data *profiling.Data, taskID string) (stages []*apiv1.Stage) {
 			byName[name] = stage
 			stages = append(stages, stage)
 		}
-		stage.SetDuration(durationpb.New(stage.GetDuration().AsDuration() + time.Duration(c.Duration)))
+		// Steps that ran side by side (the shards of a dump) took as long as the longest of them.
+		took := time.Duration(c.Duration)
+		if c.Parallel {
+			took = max(took-parallel[name], 0)
+			parallel[name] += took
+		}
+		stage.SetDuration(durationpb.New(stage.GetDuration().AsDuration() + took))
 		stage.SetBytes(stage.GetBytes() + c.IO)
 	}
 	return stages
