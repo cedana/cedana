@@ -1280,7 +1280,6 @@ SETUP_EOF
             -e CEDANA_AUTH_TOKEN="${CEDANA_AUTH_TOKEN:-}" \
             -e CEDANA_ADDRESS="/run/cedana.sock" \
             -e CEDANA_PROTOCOL="unix" \
-            -e CEDANA_DB_REMOTE="true" \
             -e CEDANA_BIN="$container_cedana_bin" \
             -e CEDANA_PLUGINS_LIB_DIR="/usr/local/lib" \
             -e CEDANA_PLUGINS_BIN_DIR="/usr/local/bin" \
@@ -1299,7 +1298,6 @@ SETUP_EOF
             -e CEDANA_AUTH_TOKEN="${CEDANA_AUTH_TOKEN:-}" \
             -e CEDANA_ADDRESS="/run/cedana.sock" \
             -e CEDANA_PROTOCOL="unix" \
-            -e CEDANA_DB_REMOTE="true" \
             -e CEDANA_CLIENT_WAIT_FOR_READY="true" \
             -e CEDANA_BIN="$container_cedana_bin" \
             -e CEDANA_PLUGINS_LIB_DIR="/usr/local/lib" \
@@ -1343,7 +1341,6 @@ SETUP_EOF
             -e CEDANA_AUTH_TOKEN="${CEDANA_AUTH_TOKEN:-}" \
             -e CEDANA_ADDRESS="/run/cedana.sock" \
             -e CEDANA_PROTOCOL="unix" \
-            -e CEDANA_DB_REMOTE="true" \
             -e CEDANA_CLIENT_WAIT_FOR_READY="true" \
             -e CEDANA_BIN="$container_cedana_bin" \
             -e CEDANA_PLUGINS_LIB_DIR="/usr/local/lib" \

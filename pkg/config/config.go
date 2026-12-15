@@ -35,8 +35,7 @@ const (
 	DEFAULT_CHECKPOINT_ASYNC                  = false
 	DEFAULT_CHECKPOINT_STREAM_MEMORY_LIMIT_MB = 4000
 
-	DEFAULT_DB_REMOTE = false
-	DEFAULT_DB_PATH   = "/tmp/cedana.db"
+	DEFAULT_DB_PATH = "/tmp/cedana.db"
 
 	DEFAULT_PROFILING_ENABLED   = true
 	DEFAULT_PROFILING_DETAILED  = true
@@ -106,8 +105,7 @@ var Global Config = Config{
 		StreamMemoryLimit: DEFAULT_CHECKPOINT_STREAM_MEMORY_LIMIT_MB,
 	},
 	DB: DB{
-		Remote: DEFAULT_DB_REMOTE,
-		Path:   DEFAULT_DB_PATH,
+		Path: DEFAULT_DB_PATH,
 	},
 	Profiling: Profiling{
 		Enabled:   DEFAULT_PROFILING_ENABLED,

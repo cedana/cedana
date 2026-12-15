@@ -11,11 +11,8 @@ cedana dump job <JID> [flags]
 ```
       --address string     (containerd) containerd socket address
   -h, --help               help for job
-      --image string       (containerd) image ref (rootfs). leave empty to skip rootfs
       --namespace string   (containerd) containerd namespace
       --root string        (runc) root
-      --rootfs             (containerd) dump with rootfs
-      --rootfs-only        (containerd) dump only the rootfs
 ```
 
 ### Options inherited from parent commands

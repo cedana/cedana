@@ -104,8 +104,6 @@ type (
 	}
 
 	DB struct {
-		// Remote sets whether to also store jobs and checkpoints in the Cedana remote database
-		Remote bool `json:"remote" key:"remote"  yaml:"remote" mapstructure:"remote" env_aliases:"CEDANA_REMOTE"`
 		// Path is the local path to the database file. E.g. /tmp/cedana.db
 		Path string `json:"path" key:"path" yaml:"path" mapstructure:"path"`
 	}

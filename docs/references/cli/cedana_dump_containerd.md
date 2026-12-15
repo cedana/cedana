@@ -11,10 +11,7 @@ cedana dump containerd <container-id> [flags]
 ```
       --address string     containerd socket address
   -h, --help               help for containerd
-      --image string       image ref (rootfs). leave empty to skip rootfs
       --namespace string   containerd namespace
-      --rootfs             dump with rootfs
-      --rootfs-only        dump only the rootfs
 ```
 
 ### Options inherited from parent commands
