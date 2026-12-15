@@ -219,7 +219,7 @@ func superviseAgent(ctx context.Context) {
 	backoff := SPOKE_MIN_BACKOFF
 	for {
 		started := time.Now()
-		err := agent.Run(ctx, cedana, config.Global.K8s.Spoke, containerdAddress)
+		err := agent.Run(ctx, cedana, config.Global.K8s.Spoke, config.Global.K8s.SpokeCA, containerdAddress)
 		if ctx.Err() != nil {
 			return
 		}

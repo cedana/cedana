@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -27,7 +28,7 @@ import (
 	"github.com/cedana/cedana/plugins/runc/pkg/runc"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -74,8 +75,9 @@ type Agent struct {
 	cancels map[string]context.CancelFunc
 }
 
-// Run holds the stream to the spoke at address until it breaks or ctx is done.
-func Run(ctx context.Context, cedana *client.Client, address, containerdAddress string) error {
+// Run holds the stream to the spoke at address until it breaks or ctx is done. The spoke must
+// present a certificate signed by the CA in caPath: the helper sends it its service account token.
+func Run(ctx context.Context, cedana *client.Client, address, caPath, containerdAddress string) error {
 	node := os.Getenv("NODE_NAME")
 	if node == "" {
 		var err error
@@ -83,7 +85,16 @@ func Run(ctx context.Context, cedana *client.Client, address, containerdAddress 
 			return err
 		}
 	}
-	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithPerRPCCredentials(podToken{}))
+	// Read each time: the spoke publishes its CA after it starts, and may replace it.
+	ca, err := os.ReadFile(caPath)
+	if err != nil {
+		return fmt.Errorf("read the spoke's CA certificate: %w", err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(ca) {
+		return fmt.Errorf("no certificate in %s", caPath)
+	}
+	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(credentials.NewClientTLSFromCert(roots, "")), grpc.WithPerRPCCredentials(podToken{}))
 	if err != nil {
 		return err
 	}
@@ -115,7 +126,7 @@ func (podToken) GetRequestMetadata(context.Context, ...string) (map[string]strin
 	return map[string]string{"authorization": "Bearer " + string(token)}, nil
 }
 
-func (podToken) RequireTransportSecurity() bool { return false }
+func (podToken) RequireTransportSecurity() bool { return true }
 
 // Serve says hello and then does the work that arrives, until recv fails.
 func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, recv func() (*apiv1.Work, error)) error {

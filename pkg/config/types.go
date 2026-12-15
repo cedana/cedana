@@ -71,6 +71,9 @@ type (
 		// Spoke is the gRPC address (host:port) of the cluster's spoke, which the helper connects to for
 		// checkpoint requests
 		Spoke string `json:"spoke" key:"spoke" yaml:"spoke" mapstructure:"spoke"`
+		// SpokeCA is the path of the CA certificate that signed the spoke's, which the spoke publishes
+		// in the cluster. The helper connects only to a spoke it can verify with it
+		SpokeCA string `json:"spoke_ca" key:"spoke_ca" yaml:"spoke_ca" mapstructure:"spoke_ca"`
 	}
 
 	Connection struct {
