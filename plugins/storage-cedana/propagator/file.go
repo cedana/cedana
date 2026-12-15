@@ -93,6 +93,7 @@ func (c *File) upload() error {
 		return err
 	}
 	req.ContentLength = size
+	req.Header.Set("Content-Type", "application/octet-stream")
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

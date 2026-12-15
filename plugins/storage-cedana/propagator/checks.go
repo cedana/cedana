@@ -2,9 +2,9 @@ package propagator
 
 import (
 	"context"
+	"net/http"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
-	propagatorsdk "github.com/cedana/cedana-propagator-sdk/go"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/types"
 )
@@ -26,8 +26,11 @@ func CheckConfig() types.Check {
 			})
 		}
 
-		propagator := propagatorsdk.NewClient(config.Global.Connection.URL, config.Global.Connection.AuthToken).V1()
-		_, err := propagator.User().Get(ctx, nil)
+		// Any route tells whether the token is accepted
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, config.Global.Connection.URL+"/v1/storage/files?path=/", nil)
+		if err == nil {
+			err = (&Storage{config.Global.Connection}).do(req, nil)
+		}
 		if err == nil {
 			components = append(components, &daemon.HealthCheckComponent{
 				Name: "auth token",

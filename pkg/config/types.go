@@ -74,6 +74,11 @@ type (
 		// SpokeCA is the path of the CA certificate that signed the spoke's, which the spoke publishes
 		// in the cluster. The helper connects only to a spoke it can verify with it
 		SpokeCA string `json:"spoke_ca" key:"spoke_ca" yaml:"spoke_ca" mapstructure:"spoke_ca"`
+		// SpokeDoorPort is the port the spoke serves the registry, storage and telemetry on (HTTPS, same host as Spoke)
+		SpokeDoorPort string `json:"spoke_door_port" key:"spoke_door_port" yaml:"spoke_door_port" mapstructure:"spoke_door_port"`
+		// Door is the address on the node (host:port) where the helper serves the spoke's door to the daemon,
+		// which uses it as its connection URL
+		Door string `json:"door" key:"door" yaml:"door" mapstructure:"door"`
 	}
 
 	Connection struct {

@@ -82,6 +82,8 @@ const (
 
 	DEFAULT_K8S_FALLBACK_COLD_START = true
 	DEFAULT_K8S_INSTALL_DEPS        = true
+	DEFAULT_K8S_SPOKE_DOOR_PORT     = "8443"
+	DEFAULT_K8S_DOOR                = "127.0.0.1:7373"
 
 	DEFAULT_AWS_CREDENTIALS_MODE = "static"
 
@@ -159,6 +161,8 @@ var Global Config = Config{
 	K8s: K8s{
 		FallbackColdStart: DEFAULT_K8S_FALLBACK_COLD_START,
 		InstallDeps:       DEFAULT_K8S_INSTALL_DEPS,
+		SpokeDoorPort:     DEFAULT_K8S_SPOKE_DOOR_PORT,
+		Door:              DEFAULT_K8S_DOOR,
 	},
 	AWS: AWS{
 		CredentialsMode: DEFAULT_AWS_CREDENTIALS_MODE,

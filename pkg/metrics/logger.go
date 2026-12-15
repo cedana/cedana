@@ -18,6 +18,11 @@ import (
 	"github.com/rs/zerolog/log"
 	"go.opentelemetry.io/otel/sdk/resource"
 	semconv "go.opentelemetry.io/otel/semconv/v1.4.0"
+	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
+	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -25,20 +30,17 @@ const (
 	LOGGER_FLUSH_INTERVAL = 5 * time.Second
 )
 
-type signozLogEntry struct {
-	Timestamp      int64             `json:"timestamp"` // Unix nanoseconds
-	TraceID        string            `json:"trace_id,omitempty"`
-	SpanID         string            `json:"span_id,omitempty"`
-	TraceFlags     uint32            `json:"trace_flags,omitempty"` // Typically 0 or 1 (sampled)
-	SeverityText   string            `json:"severity_text"`
-	SeverityNumber int32             `json:"severity_number"`
-	Body           string            `json:"body"`
-	Attributes     map[string]string `json:"attributes,omitempty"`
-	Resources      map[string]string `json:"resources,omitempty"`
+type logEntry struct {
+	Timestamp      int64 // Unix nanoseconds
+	SeverityText   string
+	SeverityNumber int32
+	Body           string
+	Attributes     map[string]string
+	Resources      map[string]string
 }
 
-// mapZerologLevelToSigNoz maps zerolog levels to SigNoz/OTel severity.
-func mapZerologLevelToSigNoz(level zerolog.Level) (string, int32) {
+// mapZerologLevelToOTel maps zerolog levels to OTel severity.
+func mapZerologLevelToOTel(level zerolog.Level) (string, int32) {
 	switch level {
 	case zerolog.TraceLevel:
 		return "trace", 1
@@ -61,30 +63,26 @@ func mapZerologLevelToSigNoz(level zerolog.Level) (string, int32) {
 	}
 }
 
-// signozWriter implements io.Writer to send logs to SigNoz /logs/json endpoint
-type signozWriter struct {
-	httpClient  *http.Client
-	endpoint    string
-	accessToken string
-	resource    map[string]string
-	services    map[string]map[string]string // Resource of each other service logged through us, by service/plugin
-	logBuffer   []signozLogEntry
+// otlpWriter implements io.Writer to send logs to an OTLP/HTTP logs endpoint
+type otlpWriter struct {
+	httpClient *http.Client
+	endpoint   string
+	headers    map[string]string
+	resource   map[string]string
+	services   map[string]map[string]string // Resource of each other service logged through us, by service/plugin
+	logBuffer  []logEntry
 
 	mu sync.Mutex
 }
 
 func initLogger(ctx context.Context, wg *sync.WaitGroup, resource *resource.Resource) error {
-	if Credentials == nil {
-		return fmt.Errorf("credentials not found")
-	}
-
-	sw := &signozWriter{
-		httpClient:  &http.Client{Timeout: EXPORT_TIMEOUT},
-		endpoint:    logsEndpoint(),
-		accessToken: Credentials.Headers,
-		resource:    make(map[string]string),
-		services:    make(map[string]map[string]string),
-		logBuffer:   make([]signozLogEntry, 0, LOGGER_MAX_BATCH_SIZE),
+	sw := &otlpWriter{
+		httpClient: &http.Client{Timeout: EXPORT_TIMEOUT},
+		endpoint:   endpoint("logs"),
+		headers:    headers(),
+		resource:   make(map[string]string),
+		services:   make(map[string]map[string]string),
+		logBuffer:  make([]logEntry, 0, LOGGER_MAX_BATCH_SIZE),
 	}
 
 	if resource != nil {
@@ -94,8 +92,6 @@ func initLogger(ctx context.Context, wg *sync.WaitGroup, resource *resource.Reso
 		}
 	}
 
-	warmLogsConn()
-
 	ticker := time.NewTicker(LOGGER_FLUSH_INTERVAL)
 
 	wg.Go(func() {
@@ -104,7 +100,7 @@ func initLogger(ctx context.Context, wg *sync.WaitGroup, resource *resource.Reso
 			case <-ticker.C:
 				sw.flushBuffer()
 			case <-ctx.Done():
-				log.Debug().Str("endpoint", Credentials.Endpoint).Msg("logging shutdown")
+				log.Debug().Str("endpoint", sw.endpoint).Msg("logging shutdown")
 
 				ticker.Stop()
 				sw.flushBuffer()
@@ -115,15 +111,15 @@ func initLogger(ctx context.Context, wg *sync.WaitGroup, resource *resource.Reso
 
 	logging.Add(sw)
 
-	log.Debug().Str("endpoint", Credentials.Endpoint).Msg("logging initialized")
+	log.Debug().Str("endpoint", sw.endpoint).Msg("logging initialized")
 
 	return nil
 }
 
-func (sw *signozWriter) Write(p []byte) (n int, err error) {
+func (sw *otlpWriter) Write(p []byte) (n int, err error) {
 	var zerologEntry map[string]any
 	if err := json.Unmarshal(p, &zerologEntry); err != nil {
-		local.Warn().Err(err).Msg("dropping a log line SigNoz can't take")
+		local.Warn().Err(err).Msg("dropping a log line that is not JSON")
 		return len(p), nil // Consume and drop
 	}
 
@@ -131,7 +127,7 @@ func (sw *signozWriter) Write(p []byte) (n int, err error) {
 
 	levelStr, _ := zerologEntry[zerolog.LevelFieldName].(string)
 	parsedLevel, _ := zerolog.ParseLevel(levelStr) // Handles error by defaulting to NoLevel
-	severityText, severityNumber := mapZerologLevelToSigNoz(parsedLevel)
+	severityText, severityNumber := mapZerologLevelToOTel(parsedLevel)
 
 	body, _ := zerologEntry[zerolog.MessageFieldName].(string)
 	error, _ := zerologEntry[zerolog.ErrorFieldName].(string)
@@ -163,7 +159,7 @@ func (sw *signozWriter) Write(p []byte) (n int, err error) {
 		resource = sw.serviceResource(service, attributes["plugin"])
 	}
 
-	logEntry := signozLogEntry{
+	logEntry := logEntry{
 		Timestamp:      tsNano,
 		SeverityText:   severityText,
 		SeverityNumber: severityNumber,
@@ -181,7 +177,7 @@ func (sw *signozWriter) Write(p []byte) (n int, err error) {
 
 // Returns our resource as the given service, with the installed version of the plugin
 // that ships it instead of ours
-func (sw *signozWriter) serviceResource(service string, plugin string) map[string]string {
+func (sw *otlpWriter) serviceResource(service string, plugin string) map[string]string {
 	sw.mu.Lock()
 	defer sw.mu.Unlock()
 
@@ -200,39 +196,76 @@ func (sw *signozWriter) serviceResource(service string, plugin string) map[strin
 	return resource
 }
 
-func (sw *signozWriter) flushBuffer() {
+func (sw *otlpWriter) flushBuffer() {
 	sw.mu.Lock()
 	if len(sw.logBuffer) == 0 {
 		sw.mu.Unlock()
 		return
 	}
 	batchToSend := sw.logBuffer
-	sw.logBuffer = make([]signozLogEntry, 0, LOGGER_MAX_BATCH_SIZE)
+	sw.logBuffer = make([]logEntry, 0, LOGGER_MAX_BATCH_SIZE)
 	sw.mu.Unlock()
 
-	jsonData, err := json.Marshal(batchToSend)
+	data, err := proto.Marshal(otlpLogs(batchToSend))
 	if err != nil {
-		local.Warn().Err(err).Msg("marshalling a log batch for SigNoz failed")
+		local.Warn().Err(err).Msg("marshalling a log batch failed")
 		return
 	}
 
-	req, err := http.NewRequest("POST", sw.endpoint, bytes.NewBuffer(jsonData))
+	req, err := http.NewRequest("POST", sw.endpoint, bytes.NewBuffer(data))
 	if err != nil {
-		local.Warn().Err(err).Msg("creating the SigNoz log request failed")
+		local.Warn().Err(err).Msg("creating the log export request failed")
 		return
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("signoz-ingestion-key", sw.accessToken)
+	req.Header.Set("Content-Type", "application/x-protobuf")
+	for k, v := range sw.headers {
+		req.Header.Set(k, v)
+	}
 
 	resp, err := sw.httpClient.Do(req)
 	if err != nil {
-		local.Warn().Err(err).Msg("sending logs to SigNoz failed")
+		local.Warn().Err(err).Msg("sending logs failed")
 		return
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 300 {
 		bodyBytes, _ := io.ReadAll(resp.Body)
-		local.Warn().Int("status", resp.StatusCode).Str("response", string(bodyBytes)).Msg("SigNoz refused a log batch")
+		local.Warn().Int("status", resp.StatusCode).Str("response", string(bodyBytes)).Msg("a log batch was refused")
 	}
+}
+
+// otlpLogs returns the OTLP export request for a batch, its entries grouped by the
+// service they were logged as.
+func otlpLogs(batch []logEntry) *collogspb.ExportLogsServiceRequest {
+	attributes := func(m map[string]string) []*commonpb.KeyValue {
+		attrs := make([]*commonpb.KeyValue, 0, len(m))
+		for k, v := range m {
+			attrs = append(attrs, &commonpb.KeyValue{Key: k, Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: v}}})
+		}
+		return attrs
+	}
+
+	req := &collogspb.ExportLogsServiceRequest{}
+	scopes := make(map[string]*logspb.ScopeLogs)
+	for _, entry := range batch {
+		service := entry.Resources[string(semconv.ServiceNameKey)] + "/" + entry.Resources[string(semconv.ServiceVersionKey)]
+		scope, ok := scopes[service]
+		if !ok {
+			scope = &logspb.ScopeLogs{}
+			scopes[service] = scope
+			req.ResourceLogs = append(req.ResourceLogs, &logspb.ResourceLogs{
+				Resource:  &resourcepb.Resource{Attributes: attributes(entry.Resources)},
+				ScopeLogs: []*logspb.ScopeLogs{scope},
+			})
+		}
+		scope.LogRecords = append(scope.LogRecords, &logspb.LogRecord{
+			TimeUnixNano:   uint64(entry.Timestamp),
+			SeverityText:   entry.SeverityText,
+			SeverityNumber: logspb.SeverityNumber(entry.SeverityNumber),
+			Body:           &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: entry.Body}},
+			Attributes:     attributes(entry.Attributes),
+		})
+	}
+	return req
 }

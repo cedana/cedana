@@ -3,10 +3,13 @@ package cmd
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	_ "embed"
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -61,6 +64,14 @@ var setupCmd = &cobra.Command{
 			wg.Wait()
 		}()
 
+		if config.Global.K8s.Spoke != "" {
+			door, err := serveDoor(ctx)
+			if err != nil {
+				return fmt.Errorf("serve the spoke's door on the node: %w", err)
+			}
+			defer door.Close()
+		}
+
 		if config.Global.Metrics {
 			metrics.Init(ctx, wg, "cedana-helper", version.Version)
 		}
@@ -104,6 +115,42 @@ var setupCmd = &cobra.Command{
 
 		return nil
 	},
+}
+
+// serveDoor serves the spoke's door on the node (see agent.Door), and makes it the connection of
+// this process and of what setup installs and starts: the plugin install and the host's config
+// take it from the environment. Returns once the spoke's CA is there, as setup needs the door.
+func serveDoor(ctx context.Context) (*http.Server, error) {
+	host, _, err := net.SplitHostPort(config.Global.K8s.Spoke)
+	if err != nil {
+		return nil, err
+	}
+	listener, err := net.Listen("tcp", config.Global.K8s.Door)
+	if err != nil {
+		return nil, err
+	}
+	token := rand.Text()
+	door := &http.Server{Handler: agent.Door(net.JoinHostPort(host, config.Global.K8s.SpokeDoorPort), config.Global.K8s.SpokeCA, agent.TOKEN_PATH, token)}
+	go door.Serve(listener)
+
+	config.Global.Connection.URL = "http://" + config.Global.K8s.Door
+	config.Global.Connection.AuthToken = token
+	os.Setenv("CEDANA_CONNECTION_URL", config.Global.Connection.URL)
+	os.Setenv("CEDANA_CONNECTION_AUTH_TOKEN", token)
+
+	// The spoke's CA reaches a new helper's volume a minute or two after it starts
+	for {
+		if _, err := os.Stat(config.Global.K8s.SpokeCA); err == nil {
+			return door, nil
+		}
+		log.Info().Str("path", config.Global.K8s.SpokeCA).Msg("waiting for the spoke's CA certificate")
+		select {
+		case <-ctx.Done():
+			door.Close()
+			return nil, ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+	}
 }
 
 // prepareHostPodIdentityEnvironment translates the projected token's

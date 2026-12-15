@@ -39,7 +39,7 @@ var pluginCmd = &cobra.Command{
 	Use:   "plugin",
 	Short: "Manage plugins",
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) (err error) {
-		manager := plugins.NewPropagatorManager(config.Global.Connection, rootCmd.Version)
+		manager := plugins.NewRegistryManager(config.Global.Connection, rootCmd.Version)
 
 		ctx := context.WithValue(cmd.Context(), keys.PLUGIN_MANAGER_CONTEXT_KEY, manager)
 		cmd.SetContext(ctx)

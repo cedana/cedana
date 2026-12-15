@@ -13,11 +13,13 @@ import (
 	"github.com/cedana/cedana/pkg/logging"
 	"go.opentelemetry.io/otel"
 	semconv "go.opentelemetry.io/otel/semconv/v1.4.0"
+	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 // A line with its own service is sent as that service, with the version of its plugin
-func TestSignozWriterService(t *testing.T) {
-	sw := &signozWriter{
+func TestOTLPWriterService(t *testing.T) {
+	sw := &otlpWriter{
 		resource: map[string]string{
 			string(semconv.ServiceNameKey):    "cedana",
 			string(semconv.ServiceVersionKey): "v1.2.3",
@@ -68,7 +70,7 @@ func captureStdio(t *testing.T, f func()) string {
 	return string(out)
 }
 
-// SigNoz refusing a batch (a revoked key) never reaches stdout or stderr: a shim's are its
+// A refused batch (a revoked key) never reaches stdout or stderr: a shim's are its
 // reply to containerd, and the error glued onto the address it returned broke every
 // container start. It goes to the process's own log instead.
 func TestExportFailuresStayOffStdio(t *testing.T) {
@@ -84,7 +86,7 @@ func TestExportFailuresStayOffStdio(t *testing.T) {
 	logging.GlobalWriter, logging.Level = &own, 0
 	initLocal("test")
 
-	sw := &signozWriter{httpClient: srv.Client(), endpoint: srv.URL, logBuffer: []signozLogEntry{{Body: "hello"}}}
+	sw := &otlpWriter{httpClient: srv.Client(), endpoint: srv.URL, logBuffer: []logEntry{{Body: "hello"}}}
 	out := captureStdio(t, func() {
 		sw.flushBuffer()
 		sw.Write([]byte("not json"))
@@ -93,9 +95,49 @@ func TestExportFailuresStayOffStdio(t *testing.T) {
 	if out != "" {
 		t.Errorf("telemetry wrote %q to stdout/stderr", out)
 	}
-	for _, want := range []string{"SigNoz refused a log batch", "Invalid or missing key", "dropping a log line", "telemetry export failed"} {
+	for _, want := range []string{"a log batch was refused", "Invalid or missing key", "dropping a log line", "telemetry export failed"} {
 		if !strings.Contains(own.String(), want) {
 			t.Errorf("the process's log lacks %q: %s", want, own.String())
 		}
+	}
+}
+
+// A batch is sent as OTLP, each service's lines under its own resource
+func TestOTLPLogs(t *testing.T) {
+	var got collogspb.ExportLogsServiceRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer token" || r.Header.Get("Content-Type") != "application/x-protobuf" {
+			t.Errorf("headers = %v", r.Header)
+		}
+		body, _ := io.ReadAll(r.Body)
+		if err := proto.Unmarshal(body, &got); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer srv.Close()
+
+	sw := &otlpWriter{
+		httpClient: srv.Client(),
+		endpoint:   srv.URL,
+		headers:    map[string]string{"Authorization": "Bearer token"},
+		resource:   map[string]string{string(semconv.ServiceNameKey): "cedana"},
+		services:   make(map[string]map[string]string),
+	}
+	sw.Write([]byte(`{"level":"info","message":"one"}`))
+	sw.Write([]byte(`{"level":"warn","message":"gpu","service.name":"cedana-gpu","ID":"abc"}`))
+	sw.Write([]byte(`{"level":"info","message":"two"}`))
+	sw.flushBuffer()
+
+	if len(got.ResourceLogs) != 2 {
+		t.Fatalf("%d resources, want cedana and cedana-gpu", len(got.ResourceLogs))
+	}
+	own, gpu := got.ResourceLogs[0], got.ResourceLogs[1]
+	if own.Resource.Attributes[0].Value.GetStringValue() != "cedana" || len(own.ScopeLogs[0].LogRecords) != 2 {
+		t.Errorf("own lines = %v", own)
+	}
+	record := gpu.ScopeLogs[0].LogRecords[0]
+	if gpu.Resource.Attributes[0].Value.GetStringValue() != "cedana-gpu" || record.Body.GetStringValue() != "gpu" ||
+		record.SeverityNumber != 13 || record.TimeUnixNano == 0 || record.Attributes[0].Key != "ID" {
+		t.Errorf("gpu lines = %v", gpu)
 	}
 }

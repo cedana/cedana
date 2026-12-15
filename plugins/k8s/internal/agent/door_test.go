@@ -1,0 +1,63 @@
+package agent
+
+import (
+	"encoding/pem"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// The door takes only its own token, and forwards to the spoke as the pod, once the spoke's CA
+// is there
+func TestDoor(t *testing.T) {
+	spoke := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("X-Cedana-Version", "v1.2.3")
+		w.WriteHeader(http.StatusAccepted)
+		io.WriteString(w, strings.Join([]string{r.Method, r.URL.String(), r.Header.Get("Authorization"), string(body)}, " "))
+	}))
+	defer spoke.Close()
+
+	dir := t.TempDir()
+	caPath, tokenPath := filepath.Join(dir, "ca.crt"), filepath.Join(dir, "token")
+	if err := os.WriteFile(tokenPath, []byte("pod-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	door := httptest.NewServer(Door(spoke.Listener.Addr().String(), caPath, tokenPath, "door-token"))
+	defer door.Close()
+
+	request := func(token string) (int, string, http.Header) {
+		req, _ := http.NewRequest(http.MethodPost, door.URL+"/v1/storage/files:upload?a=b", strings.NewReader("body"))
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body), resp.Header
+	}
+
+	if status, body, _ := request("pod-token"); status != http.StatusUnauthorized {
+		t.Errorf("a request without the door's token got %d %q, want 401", status, body)
+	}
+	if status, body, _ := request("door-token"); status != http.StatusBadGateway {
+		t.Errorf("a request before the spoke's CA is there got %d %q, want 502", status, body)
+	}
+
+	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: spoke.Certificate().Raw})
+	if err := os.WriteFile(caPath, ca, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status, body, header := request("door-token")
+	if want := "POST /v1/storage/files:upload?a=b Bearer pod-token body"; status != http.StatusAccepted || body != want {
+		t.Errorf("the spoke got %d %q, want 202 %q", status, body, want)
+	}
+	if header.Get("X-Cedana-Version") != "v1.2.3" {
+		t.Errorf("the spoke's headers were not passed back: %v", header)
+	}
+}

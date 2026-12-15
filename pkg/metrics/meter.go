@@ -8,22 +8,20 @@ import (
 
 	"github.com/rs/zerolog/log"
 	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
+	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
-	"google.golang.org/grpc"
 )
 
 const METER_INTERVAL = 30 * time.Second
 
-// initMeter creates and configures an OpenTelemetry meter provider for SigNoz
-func initMeter(ctx context.Context, wg *sync.WaitGroup, resource *resource.Resource, conn *grpc.ClientConn) error {
-	metricExporter, err := otlpmetricgrpc.New(
+// initMeter creates and configures an OpenTelemetry meter provider
+func initMeter(ctx context.Context, wg *sync.WaitGroup, resource *resource.Resource) error {
+	metricExporter, err := otlpmetrichttp.New(
 		ctx,
-		otlpmetricgrpc.WithGRPCConn(conn),
-		otlpmetricgrpc.WithHeaders(map[string]string{
-			"signoz-ingestion-key": Credentials.Headers,
-		}),
+		otlpmetrichttp.WithEndpointURL(endpoint("metrics")),
+		otlpmetrichttp.WithHeaders(headers()),
+		otlpmetrichttp.WithTimeout(EXPORT_TIMEOUT),
 	)
 	if err != nil {
 		return fmt.Errorf("failed to create metric exporter: %w", err)
@@ -43,13 +41,13 @@ func initMeter(ctx context.Context, wg *sync.WaitGroup, resource *resource.Resou
 		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), EXPORT_TIMEOUT)
 		defer cancel()
 		if err := meterProvider.Shutdown(shutdownCtx); err != nil {
-			log.Warn().Str("endpoint", Credentials.Endpoint).Err(err).Msg("metrics shutdown failed")
+			log.Warn().Str("endpoint", endpoint("metrics")).Err(err).Msg("metrics shutdown failed")
 		} else {
-			log.Debug().Str("endpoint", Credentials.Endpoint).Msg("metrics shutdown")
+			log.Debug().Str("endpoint", endpoint("metrics")).Msg("metrics shutdown")
 		}
 	}()
 
-	log.Debug().Str("endpoint", Credentials.Endpoint).Msg("metrics initialized")
+	log.Debug().Str("endpoint", endpoint("metrics")).Msg("metrics initialized")
 
 	return nil
 }
