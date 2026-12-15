@@ -1,4 +1,5 @@
 ---
+description: Check that the daemon and its plugins fully support your system.
 icon: heart-pulse
 ---
 

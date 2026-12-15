@@ -1,4 +1,5 @@
 ---
+description: Checkpoint and restore containerd containers.
 icon: cubes
 ---
 
@@ -18,57 +19,81 @@ icon: cubes
 
 ## Basic
 
-1. Run a new containerd container, for example:
+{% stepper %}
+{% step %}
+Run a new containerd container, for example:
 
 ```sh
 sudo ctr run docker.io/library/nginx:latest <container_id>
 ```
+{% endstep %}
 
-2. Checkpoint:
+{% step %}
+Checkpoint:
 
 ```sh
 cedana dump containerd <container_id> --dir <dump-dir>
 ```
+{% endstep %}
 
-3. Restore is currently WIP. However, you can restore this container as a runc container, see [checkpoint/restore runc](runc.md).
+{% step %}
+Restore is currently WIP. However, you can restore this container as a runc container, see [checkpoint/restore runc](runc.md).
+{% endstep %}
+{% endstepper %}
 
 ## Managed
 
-1. Run a new managed containerd container:
+{% stepper %}
+{% step %}
+Run a new managed containerd container:
 
 ```sh
 cedana run containerd --attach --jid <job_id> --image docker.io/library/nginx:latest
 ```
+{% endstep %}
 
-2. Checkpoint:
+{% step %}
+Checkpoint:
 
 ```sh
 cedana dump job <job_id>
 ```
+{% endstep %}
 
-3. Restore is currently WIP.
+{% step %}
+Restore is currently WIP.
+{% endstep %}
+{% endstepper %}
 
 ## GPU support
 
 Just like for processes, as explained in [checkpoint/restore with GPUs](gpu.md), GPU support is also available for managed containerd containers.
 
-1. Run a new managed containerd container with GPU support:
+{% stepper %}
+{% step %}
+Run a new managed containerd container with GPU support:
 
 ```sh
 cedana run containerd --attach --gpu-enabled --jid <job_id> --image docker.io/library/nginx:latest
 ```
+{% endstep %}
 
-2. Checkpoint:
+{% step %}
+Checkpoint:
 
 ```sh
 cedana dump job <job_id>
 ```
+{% endstep %}
 
-3. Restore:
+{% step %}
+Restore:
 
 ```sh
 cedana restore job --attach <job_id>
 ```
+{% endstep %}
+{% endstepper %}
 
 ## Supported runtimes
 

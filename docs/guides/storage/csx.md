@@ -1,4 +1,5 @@
 ---
+description: A local cache and transfer daemon that speeds up remote checkpoints.
 icon: bolt
 ---
 

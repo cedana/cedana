@@ -1,4 +1,5 @@
 ---
+description: How the daemon fits into Cedana for Kubernetes.
 icon: dharmachakra
 ---
 

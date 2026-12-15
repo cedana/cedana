@@ -1,4 +1,5 @@
 ---
+description: Add a new plugin to the Cedana source tree.
 icon: code
 ---
 

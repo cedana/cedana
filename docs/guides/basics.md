@@ -1,4 +1,5 @@
 ---
+description: Checkpoint and restore a Linux process, with compression and remote storage.
 icon: floppy-disk
 ---
 
@@ -125,3 +126,13 @@ Cedana supports checkpointing/restoring to/from remote storage, through storage 
 - [Checkpoint/restore podman](podman.md)
 - [Checkpoint/restore streamer](streamer.md)
 - [Checkpoint/restore kubernetes](kubernetes.md)
+
+## Next steps
+
+{% content-ref url="gpu.md" %}
+[gpu.md](gpu.md)
+{% endcontent-ref %}
+
+{% content-ref url="storage/s3.md" %}
+[s3.md](storage/s3.md)
+{% endcontent-ref %}

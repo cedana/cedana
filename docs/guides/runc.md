@@ -1,4 +1,5 @@
 ---
+description: Checkpoint and restore runc containers.
 icon: cube
 ---
 
@@ -18,65 +19,89 @@ Containers checkpointed or restored with Cedana remain fully manageable with the
 
 ## Basic
 
-1. Run a new runc container, for example:
+{% stepper %}
+{% step %}
+Run a new runc container, for example:
 
 ```sh
 sudo runc run --detach <container_id> --bundle ./my-bundle
 ```
+{% endstep %}
 
-2. Checkpoint:
+{% step %}
+Checkpoint:
 
 ```sh
 cedana dump runc <container_id> --dir <dump-dir>
 ```
+{% endstep %}
 
-3. Restore:
+{% step %}
+Restore:
 
 ```sh
 cedana restore runc --bundle ./my-bundle --path <path-to-dump>
 ```
+{% endstep %}
+{% endstepper %}
 
 ## Managed
 
-1. Run a new managed runc container:
+{% stepper %}
+{% step %}
+Run a new managed runc container:
 
 ```sh
 cedana run runc --attach --jid <job_id> --bundle ./my-bundle
 ```
+{% endstep %}
 
-2. Checkpoint:
+{% step %}
+Checkpoint:
 
 ```sh
 cedana dump job <job_id>
 ```
+{% endstep %}
 
-3. Restore:
+{% step %}
+Restore:
 
 ```sh
 cedana restore job --attach <job_id>
 ```
+{% endstep %}
+{% endstepper %}
 
 ## GPU support
 
 Just like for processes, as explained in [checkpoint/restore with GPUs](gpu.md), GPU support is also available for managed runc containers.
 
-1. Run a new managed runc container with GPU support:
+{% stepper %}
+{% step %}
+Run a new managed runc container with GPU support:
 
 ```sh
 cedana run runc --attach --gpu-enabled --jid <job_id> --bundle ./my-bundle
 ```
+{% endstep %}
 
-2. Checkpoint:
+{% step %}
+Checkpoint:
 
 ```sh
 cedana dump job <job_id>
 ```
+{% endstep %}
 
-3. Restore:
+{% step %}
+Restore:
 
 ```sh
 cedana restore job --attach <job_id>
 ```
+{% endstep %}
+{% endstepper %}
 
 {% hint style="info" icon="terminal" %}
 For all available CLI options, see [CLI reference](../references/cli/cedana.md). Directly interacting with daemon is also possible through gRPC, see [API reference](../references/api.md).

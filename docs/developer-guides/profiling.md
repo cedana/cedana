@@ -1,4 +1,5 @@
 ---
+description: Collect timing data for checkpoint and restore operations.
 icon: gauge-high
 ---
 

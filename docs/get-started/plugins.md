@@ -1,4 +1,5 @@
 ---
+description: Install, list and manage the plugins that extend the daemon.
 icon: puzzle-piece
 ---
 

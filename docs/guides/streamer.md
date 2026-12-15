@@ -1,4 +1,5 @@
 ---
+description: Stream checkpoints in parallel for faster remote checkpoint and restore.
 icon: wave-square
 ---
 

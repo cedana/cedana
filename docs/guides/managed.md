@@ -167,3 +167,13 @@ Once the daemon has started managing a job, it can be checkpointed and restored 
 ## Checkpoint/restore with GPUs
 
 GPU C/R support is also available for managed jobs. Check out the [checkpoint/restore with GPUs](gpu.md) guide for more information.
+
+## Next steps
+
+{% content-ref url="basics.md" %}
+[basics.md](basics.md)
+{% endcontent-ref %}
+
+{% content-ref url="gpu.md" %}
+[gpu.md](gpu.md)
+{% endcontent-ref %}

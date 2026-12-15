@@ -1,4 +1,5 @@
 ---
+description: Checkpoint to and restore from Google Cloud Storage.
 icon: cloud
 ---
 

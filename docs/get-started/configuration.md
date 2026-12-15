@@ -1,4 +1,5 @@
 ---
+description: Configure the daemon with a config file, environment variables or flags.
 icon: sliders
 ---
 

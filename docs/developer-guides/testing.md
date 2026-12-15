@@ -1,4 +1,5 @@
 ---
+description: Run the unit, regression and plugin test suites.
 icon: flask
 ---
 

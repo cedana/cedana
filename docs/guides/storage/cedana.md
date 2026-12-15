@@ -1,4 +1,5 @@
 ---
+description: Checkpoint to and restore from Cedana-managed storage.
 icon: database
 ---
 

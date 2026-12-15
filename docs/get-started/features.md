@@ -1,4 +1,5 @@
 ---
+description: Which features each plugin supports today.
 icon: list-check
 ---
 
