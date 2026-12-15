@@ -2,6 +2,7 @@ package cedana
 
 import (
 	"context"
+	"fmt"
 	"github.com/cedana/cedana/pkg/manifest"
 	"slices"
 	"strings"
@@ -37,8 +38,8 @@ func (s *Server) HealthCheck(ctx context.Context, req *daemon.HealthCheckReq) (*
 
 	logResults(results)
 
-	facts := facts(s.plugins)
-	return &daemon.HealthCheckResp{Results: append(results, shown(facts)), Facts: facts}, nil
+	parts := parts(s.plugins)
+	return &daemon.HealthCheckResp{Results: append(results, shown(parts)), Parts: parts}, nil
 }
 
 func (s *Cedana) HealthCheck(ctx context.Context, req *daemon.HealthCheckReq) (*daemon.HealthCheckResp, error) {
@@ -61,8 +62,8 @@ func (s *Cedana) HealthCheck(ctx context.Context, req *daemon.HealthCheckReq) (*
 
 	logResults(results)
 
-	facts := facts(s.plugins)
-	return &daemon.HealthCheckResp{Results: append(results, shown(facts)), Facts: facts}, nil
+	parts := parts(s.plugins)
+	return &daemon.HealthCheckResp{Results: append(results, shown(parts)), Parts: parts}, nil
 }
 
 func (s *Cedana) pluginChecklist() types.Checklist {
@@ -149,24 +150,24 @@ func logResults(results []*daemon.HealthCheckResult) {
 	}
 }
 
-// facts are this machine's, as a restore compares a dump's with them.
-func facts(manager plugins.Manager) map[string]*daemon.HealthFact {
+// parts are the components on this machine, as a restore compares a dump's parts with them.
+func parts(manager plugins.Manager) map[string]*daemon.Part {
 	installed, err := manager.List(false)
 	if err != nil {
-		log.Warn().Err(err).Msg("facts are without the plugins: they could not be listed")
+		log.Warn().Err(err).Msg("components are listed without the plugins: they could not be listed")
 	}
-	facts := map[string]*daemon.HealthFact{}
-	for name, fact := range manifest.Facts(installed) {
-		facts[name] = &daemon.HealthFact{Values: fact.GetValues()}
-	}
-	return facts
+	return manifest.Machine(installed)
 }
 
-// shown lists the facts as a result of the health check, so they are printed with it.
-func shown(facts map[string]*daemon.HealthFact) *daemon.HealthCheckResult {
-	result := &daemon.HealthCheckResult{Name: "facts"}
-	for name, fact := range facts {
-		result.Components = append(result.Components, &daemon.HealthCheckComponent{Name: name, Data: strings.Join(fact.GetValues(), ", ")})
+// shown lists the components as a result of the health check, so they are printed with it.
+func shown(parts map[string]*daemon.Part) *daemon.HealthCheckResult {
+	result := &daemon.HealthCheckResult{Name: "compatibility"}
+	for name, part := range parts {
+		data := fmt.Sprintf("%s, format %d (reads from %d)", part.GetVersion(), part.GetFormat(), part.GetOldestFormat())
+		for fact, value := range part.GetFacts() {
+			data += fmt.Sprintf(", %s %s", fact, strings.Join(value.GetValues(), " "))
+		}
+		result.Components = append(result.Components, &daemon.HealthCheckComponent{Name: name, Data: data})
 	}
 	slices.SortFunc(result.Components, func(a, b *daemon.HealthCheckComponent) int { return strings.Compare(a.Name, b.Name) })
 	return result

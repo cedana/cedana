@@ -132,16 +132,12 @@ func checkpointsOf(node string, manifests []*daemon.Manifest) (checkpoints []*ap
 			if name == "" {
 				name = m.GetName()
 			}
-			facts := map[string]*apiv1.Fact{}
-			for name, fact := range m.GetFacts() {
-				facts[name] = apiv1.Fact_builder{Values: fact.GetValues()}.Build()
-			}
 			c = apiv1.Checkpoint_builder{
 				Id: id, Name: name, OperationId: labels[manifest.LabelOperation], Policy: labels[manifest.LabelPolicy],
 				State:           apiv1.CheckpointState_CHECKPOINT_STATE_READY,
 				CreatedAt:       timestamppb.New(time.Unix(m.GetCreatedAt(), 0)),
 				ManifestVersion: m.GetVersion(),
-				Facts:           facts,
+				Parts:           partsOf(m.GetParts()),
 			}.Build()
 			if source := labels[manifest.LabelWorkload]; source != "" {
 				w := &apiv1.Workload{}
@@ -172,7 +168,7 @@ func checkpointsOf(node string, manifests []*daemon.Manifest) (checkpoints []*ap
 		c.SetTasks(append(c.GetTasks(), apiv1.TaskCheckpoint_builder{
 			TaskId: labels[manifest.LabelTask], TaskName: labels[manifest.LabelTaskName], Node: on,
 			Path: m.GetPath(), NodeLocal: !strings.Contains(m.GetPath(), "://"),
-			Checksum: m.GetChecksum(), SizeBytes: m.GetSize(), Gpu: m.GetGPU(),
+			Checksum: manifest.GPUChecksum(m), SizeBytes: m.GetSize(), Gpu: m.GetParts()[manifest.PartGPU] != nil,
 		}.Build()))
 	}
 	sort.Slice(checkpoints, func(i, j int) bool { return checkpoints[i].GetId() < checkpoints[j].GetId() })

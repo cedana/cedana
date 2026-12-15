@@ -17,6 +17,7 @@ import (
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/runc"
 	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
 	"github.com/cedana/cedana/pkg/manifest"
+	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/profiling"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -78,7 +79,7 @@ func (d fakeDaemon) Deprecate(_ context.Context, req *daemon.DeprecateReq, _ ...
 }
 
 func (fakeDaemon) HealthCheck(context.Context, *daemon.HealthCheckReq, ...grpc.CallOption) (*daemon.HealthCheckResp, error) {
-	return &daemon.HealthCheckResp{Facts: map[string]*daemon.HealthFact{"cpu.arch": {Values: []string{"amd64"}}}}, nil
+	return &daemon.HealthCheckResp{Parts: map[string]*daemon.Part{"cedana": {Format: 1, OldestFormat: 1, Version: "v1"}}}, nil
 }
 
 func (fakeDaemon) Query(_ context.Context, req *daemon.QueryReq, _ ...grpc.CallOption) (*daemon.QueryResp, error) {
@@ -108,8 +109,8 @@ func (d fakeDaemon) Dump(_ context.Context, req *daemon.DumpReq, _ ...grpc.CallO
 	if l := req.GetLabels(); l[manifest.LabelCheckpoint] != "ckpt-1" || l[manifest.LabelOperation] != "op-1" || l[manifest.LabelNode] != "n1" || l[manifest.LabelTaskName] == "" {
 		return nil, data, fmt.Errorf("dump does not say which checkpoint it belongs to: %v", l)
 	}
-	resp := &daemon.DumpResp{Paths: []string{req.GetDir() + "/" + req.GetName()}, Checksum: "sha256:abc"}
-	m, _ := protojson.Marshal(manifest.New(req, resp, resp.Paths[0], 10, nil))
+	resp := &daemon.DumpResp{Paths: []string{req.GetDir() + "/" + req.GetName()}, Checksum: "sha256:abc", State: &daemon.ProcessState{GPUEnabled: true}}
+	m, _ := protojson.Marshal(manifest.New(req, resp, resp.Paths[0], 10, []plugins.Plugin{{Name: "gpu", Version: "v1", Status: plugins.INSTALLED}}))
 	d.files.Store(resp.Paths[0], []byte("dump"))
 	d.files.Store(manifest.Path(resp.Paths[0]), m)
 	return resp, data, nil
@@ -206,14 +207,14 @@ func TestCheckpoint(t *testing.T) {
 		t.Fatalf("manifest: %v", manifest)
 	}
 	for _, task := range manifest.GetTasks() {
-		if task.GetPath() != "s3://bucket/ckpt-1-"+task.GetTaskName() || task.GetNode() != "n1" || task.GetChecksum() != "sha256:abc" || task.GetNodeLocal() {
+		if task.GetPath() != "s3://bucket/ckpt-1-"+task.GetTaskName() || task.GetNode() != "n1" || task.GetChecksum() != "sha256:abc" || !task.GetGpu() || task.GetNodeLocal() {
 			t.Errorf("task checkpoint: %v", task)
 		}
 	}
 	if manifest.GetOperationId() != "op-1" || manifest.GetSource().GetWorkload().GetName() != "web" || manifest.GetSource().GetExecutionId() != "uid-1" || string(manifest.GetSource().GetSpec()) != `{"kind":"Pod"}` {
 		t.Errorf("manifest does not say where it came from: %v", manifest)
 	}
-	if manifest.GetSizeBytes() != 20 || len(manifest.GetFacts()["cpu.arch"].GetValues()) != 1 || manifest.GetManifestVersion() == 0 {
+	if manifest.GetSizeBytes() != 20 || manifest.GetParts()["cedana"].GetFormat() == 0 || manifest.GetManifestVersion() == 0 {
 		t.Errorf("manifest: %v", manifest)
 	}
 }

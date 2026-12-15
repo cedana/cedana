@@ -20,7 +20,8 @@ import (
 )
 
 const (
-	// Version of the manifest written. Raise it when a dump changes in a way older releases cannot restore.
+	// Version of the manifest's own layout. Raise it only when older releases could not read the
+	// file; what a dump's data looks like is each part's format (see parts.go).
 	Version = 1
 	// OldestVersion is the oldest manifest version this release restores.
 	OldestVersion = 1
@@ -35,11 +36,6 @@ func Path(dump string) string {
 
 // New describes a finished dump.
 func New(req *daemon.DumpReq, resp *daemon.DumpResp, path string, size int64, installed []plugins.Plugin) *daemon.Manifest {
-	gpu := resp.GetState().GetGPUEnabled()
-	facts := Facts(installed)
-	if !gpu {
-		delete(facts, FactGPUDriver) // on the machine, but no part of this dump
-	}
 	return &daemon.Manifest{
 		Version:   Version,
 		Name:      req.GetName(),
@@ -47,9 +43,7 @@ func New(req *daemon.DumpReq, resp *daemon.DumpResp, path string, size int64, in
 		Type:      req.GetType(),
 		CreatedAt: time.Now().Unix(),
 		Size:      size,
-		Checksum:  resp.GetChecksum(),
-		GPU:       gpu,
-		Facts:     facts,
+		Parts:     written(req, resp, path, installed),
 		Labels:    req.GetLabels(),
 	}
 }

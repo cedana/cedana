@@ -191,7 +191,7 @@ func pluginRestoreStorage(next types.Restore) types.Restore {
 		if err != nil {
 			return nil, status.Error(codes.Internal, err.Error())
 		}
-		blocks, warnings := manifest.Check(m, manifest.Facts(installed))
+		blocks, warnings := manifest.Check(m, manifest.Machine(installed))
 		if len(blocks) > 0 {
 			return nil, status.Errorf(codes.FailedPrecondition, "cannot restore %s: %s", dir, strings.Join(blocks, "; "))
 		}
