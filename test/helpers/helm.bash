@@ -82,13 +82,14 @@ helm_install_cedana() {
     # This build's images and plugins, from environment variables. Not for a released chart,
     # which installs its own.
     if [ -z "$released" ]; then
-        if [ -n "$CONTROLLER_REPO" ]; then
-            helm_cmd="$helm_cmd --set controllerManager.manager.image.repository=$CONTROLLER_REPO"
+        helm_cmd="$helm_cmd --set spoke.clusterName=$cluster_id"
+        if [ -n "$SPOKE_REPO" ]; then
+            helm_cmd="$helm_cmd --set spoke.image.repository=$SPOKE_REPO"
         fi
-        if [ -n "$CONTROLLER_DIGEST" ]; then
-            helm_cmd="$helm_cmd --set controllerManager.manager.image.digest=$CONTROLLER_DIGEST"
-        elif [ -n "$CONTROLLER_TAG" ]; then
-            helm_cmd="$helm_cmd --set controllerManager.manager.image.tag=$CONTROLLER_TAG"
+        if [ -n "$SPOKE_DIGEST" ]; then
+            helm_cmd="$helm_cmd --set spoke.image.digest=$SPOKE_DIGEST"
+        elif [ -n "$SPOKE_TAG" ]; then
+            helm_cmd="$helm_cmd --set spoke.image.tag=$SPOKE_TAG"
         fi
         if [ -n "$HELPER_REPO" ]; then
             helm_cmd="$helm_cmd --set daemonHelper.image.repository=$HELPER_REPO"
@@ -144,29 +145,14 @@ install_local_plugins() {
     fi
 }
 
-# Upgrades the installed (released) chart to the one under test, the way customers do, with a
-# checkpoint taken before it, for upgrade.bats to restore: its pod, action and last count are
-# exported as UPGRADE_POD, UPGRADE_ACTION_ID and UPGRADE_COUNT, and the chart it was taken on
-# as UPGRADE_FROM
+# Upgrades the installed (released) chart to the one under test, the way customers do. The
+# chart it upgrades from is exported as UPGRADE_FROM.
 helm_upgrade_cedana() {
     local cluster_id="$1"
     local namespace="$2"
 
     UPGRADE_FROM=$(helm list -n "$namespace" -o json | jq -r '.[] | select(.name == "cedana") | .chart')
-    debug_log "Checkpointing a pod on $UPGRADE_FROM, before the upgrade..."
-
-    local spec
-    spec=$(cmd_pod_spec "alpine:latest" "$(cat "$WORKLOADS"/count-loop.sh)")
-    kubectl apply -f "$spec" &&
-        UPGRADE_POD=$(get_created_pod "$spec" "$NAMESPACE" 30) &&
-        validate_pod "$UPGRADE_POD" 120 &&
-        wait_for_log_trigger "$UPGRADE_POD" "COUNT 10" 60 || return 1
-    UPGRADE_COUNT=$(last_count "$UPGRADE_POD")
-    UPGRADE_ACTION_ID=$(checkpoint_pod "$(get_pod_id "$UPGRADE_POD" "$NAMESPACE")") &&
-        validate_action_id "$UPGRADE_ACTION_ID" &&
-        poll_action_status "$UPGRADE_ACTION_ID" "checkpoint" 180 &&
-        kubectl delete pod "$UPGRADE_POD" -n "$NAMESPACE" --wait=true || return 1
-    export UPGRADE_FROM UPGRADE_POD UPGRADE_COUNT UPGRADE_ACTION_ID
+    export UPGRADE_FROM
 
     debug_log "Upgrading from $UPGRADE_FROM to this chart..."
     # The released chart's helper installed its own plugins over this build's

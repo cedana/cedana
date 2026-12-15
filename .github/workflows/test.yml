@@ -36,11 +36,6 @@ on:
         description: "Run large tests"
         required: false
         default: false
-      propagator:
-        type: boolean
-        description: "Deploy the propagator from the propagator-digests-* artifacts into the test clusters, instead of using CEDANA_URL"
-        required: false
-        default: false
       kubernetes:
         type: boolean
         description: "Run kubernetes tests"
@@ -550,7 +545,6 @@ jobs:
       test_image_cuda: ${{ inputs.test_image_cuda }}
       debug: ${{ inputs.debug }}
       platforms: ${{ !inputs.cloud_kubernetes && '["K3s"]' || (inputs.large && '["K3s", "EKS", "GKE", "Nebius"]' || '["K3s", "EKS", "GKE"]') }} # Nebius only runs large tests
-      propagator: ${{ inputs.propagator }}
       upgrade: ${{ inputs.upgrade }}
       soak: ${{ inputs.soak }}
       large: ${{ inputs.large }} # K3s is only for small tests, regardless

@@ -36,11 +36,6 @@ on:
         description: "JSON list of platforms to run tests on (K3s, EKS, GKE, Nebius). Cloud platforms share a cluster, so their jobs are serialized with a concurrency group."
         required: false
         default: '["K3s"]'
-      propagator:
-        type: boolean
-        description: "Deploy the propagator from the propagator-digests-* artifacts into the cluster, instead of using CEDANA_URL"
-        required: false
-        default: false
       upgrade:
         type: boolean
         description: "Start one K3s job from the latest released chart, and run its suite after upgrading to this one"
@@ -106,22 +101,6 @@ env:
   DEBUG: 0
 
 jobs:
-  propagator-connectivity:
-    name: Propagator Connectivity
-    if: ${{ !inputs.propagator }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v5
-
-      - name: Quick connectivity test
-        run: |
-          echo "Testing basic connectivity to Propagator API..."
-          curl -I "$CEDANA_URL/user" -H "Authorization: Bearer $CEDANA_AUTH_TOKEN"
-          echo "✓ Connectivity test completed"
-
   # The K8s jobs, one per line, of the platforms asked for. Each line is a job (a matrix of
   # dimensions would need excludes to stay this small, and couldn't be filtered by platform).
   matrix:
@@ -162,19 +141,17 @@ jobs:
   k8s:
     name: Kubernetes (${{ matrix.platform }}, ${{ matrix.compute }}, ${{ matrix.cr }}, ${{ matrix.storage }}, ${{ matrix.arch }}${{ matrix.k3s_containerd && format(', {0}', matrix.k3s_containerd) || '' }}${{ matrix.versions && format(', {0}', matrix.versions) || '' }})
     runs-on: ${{ format(
-      'runs-on={0}/runner={1}-{2}{3}/tag={4}-{5}{6}',
+      'runs-on={0}/runner={1}-{2}{3}/tag={4}-{5}',
       github.run_id,
       (matrix.compute == 'CUDA' && matrix.platform == 'K3s') && inputs.runner_gpu || inputs.runner,
       matrix.arch,
       (matrix.compute == 'CUDA' && matrix.platform == 'K3s' && inputs.runner_gpu != inputs.runner) && '-cuda-13-2' || '',
       matrix.cr,
-      matrix.storage,
-      (inputs.propagator && matrix.platform == 'K3s') && '/volume=80gb' || ''
+      matrix.storage
       ) }}
     # K3s jobs take ~10m (~50m with the soak tests): a hang shouldn't hold the run (and a GPU) for 4h
     timeout-minutes: ${{ matrix.platform == 'K3s' && (inputs.soak && 120 || 45) || 120 }}
-    needs: [matrix, propagator-connectivity]
-    if: ${{ !cancelled() && needs.matrix.result == 'success' && needs.propagator-connectivity.result != 'failure' }}
+    needs: matrix
     concurrency:
       # Cloud platforms share a cluster per arch, so their jobs run one at a time (also across runs)
       # and wait in line instead of being cancelled. K3s jobs get a unique group each, so they still
@@ -222,27 +199,17 @@ jobs:
           name: image-name
           path: /tmp/image-name
 
-      - name: Download controller digest
-        uses: actions/download-artifact@v7
-        with:
-          name: controller-digests-${{ matrix.arch }}
-          path: /tmp/controller-digests
-
-      - name: Download controller image name
-        uses: actions/download-artifact@v7
-        with:
-          name: controller-image-name
-          path: /tmp/controller-image-name
-
-      - name: Download propagator digest
-        if: inputs.propagator
+      # The spoke is the cedana-propagator image (download.yml's propagator_version)
+      - name: Download spoke digest
+        id: spoke
+        continue-on-error: true # without download.yml's propagator image, the chart's own
         uses: actions/download-artifact@v7
         with:
           name: propagator-digests-${{ matrix.arch }}
           path: /tmp/propagator-digests
 
-      - name: Download propagator image name
-        if: inputs.propagator
+      - name: Download spoke image name
+        if: steps.spoke.outcome == 'success'
         uses: actions/download-artifact@v7
         with:
           name: propagator-image-name
@@ -352,19 +319,13 @@ jobs:
           EKS_CLUSTER_NAME: ${{ env.EKS_CLUSTER_NAME }}-${{ matrix.arch }}
           GKE_CLUSTER_NAME: ${{ env.GKE_CLUSTER_NAME }}-${{ matrix.arch }}
           NB_CLUSTER_NAME: ${{ env.NB_CLUSTER_NAME }}-${{ matrix.arch }}
-          DOCKER_USERNAME: ${{ vars.DOCKER_USERNAME }}
-          DOCKER_TOKEN: ${{ secrets.DOCKER_TOKEN }}
-          PROPAGATOR_BUCKET_NAME: ${{ vars.PROPAGATOR_BUCKET_NAME }}
-          PROPAGATOR_PLUGINS_BUCKET: ${{ vars.PROPAGATOR_PLUGINS_BUCKET }}
         run: |
-          if [ -d /tmp/propagator-digests ]; then
-            PROPAGATOR_DIGEST=sha256:$(ls /tmp/propagator-digests | head -n 1)
-            PROPAGATOR_REPO=$(cat /tmp/propagator-image-name/name.txt | head -n 1)
+          if [ -f /tmp/propagator-image-name/name.txt ]; then
+            SPOKE_DIGEST=sha256:$(ls /tmp/propagator-digests | head -n 1)
+            SPOKE_REPO=$(cat /tmp/propagator-image-name/name.txt | head -n 1)
           fi
           HELPER_DIGEST=sha256:$(ls /tmp/digests | head -n 1)
           HELPER_REPO=$(cat /tmp/image-name/name.txt | head -n 1)
-          CONTROLLER_DIGEST=sha256:$(ls /tmp/controller-digests | head -n 1)
-          CONTROLLER_REPO=$(cat /tmp/controller-image-name/name.txt | head -n 1)
           HELM_CHART=/tmp/helm-chart
 
           export CEDANA_PLUGINS_CRIU_VERSION=$(cat ./criu-version.txt)
@@ -413,12 +374,10 @@ jobs:
               GPU=$GPU \
               FORMATTER=$FORMATTER \
               DEBUG=$DEBUG \
-              CONTROLLER_REPO=$CONTROLLER_REPO \
-              CONTROLLER_DIGEST=$CONTROLLER_DIGEST \
               HELPER_REPO=$HELPER_REPO \
               HELPER_DIGEST=$HELPER_DIGEST \
-              PROPAGATOR_REPO=$PROPAGATOR_REPO \
-              PROPAGATOR_DIGEST=$PROPAGATOR_DIGEST \
+              SPOKE_REPO=$SPOKE_REPO \
+              SPOKE_DIGEST=$SPOKE_DIGEST \
               HELM_CHART=$HELM_CHART
           }
 
@@ -453,15 +412,6 @@ jobs:
             /tmp/report*.xml
             /tmp/warnings.jsonl
 
-      - name: Upload propagator logs
-        if: always() && inputs.propagator
-        uses: actions/upload-artifact@v6
-        with:
-          name: propagator-logs-${{ matrix.arch }}-k8s-${{ matrix.platform }}-${{ matrix.cr }}-${{ env.STORAGE }}-${{ matrix.compute }}${{ matrix.k3s_containerd && format('-{0}', matrix.k3s_containerd) || '' }}
-          path: |
-            /tmp/propagator*.log
-          if-no-files-found: ignore
-
       - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v6
@@ -489,7 +439,7 @@ jobs:
           reports: report/**/*.xml
           pr-comment: false # marshal posts the summary on the PRs it tested (from the run's test-summary artifact)
           title: Kubernetes
-          jobs-filter: '(^|/ )(Kubernetes \(|Propagator Connectivity)'
+          jobs-filter: '(^|/ )Kubernetes \('
           image-branch: test-summary-assets
           image-repository: cedana/summaries # public, so the image renders when called from private repos
           image-token: ${{ secrets.GIT_CI_PAT }}

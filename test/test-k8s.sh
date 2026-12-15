@@ -276,10 +276,6 @@ export SKIP_HELM="${SKIP_HELM:-1}"
 # Set to your existing Cedana namespace
 export CEDANA_NAMESPACE="${CEDANA_NAMESPACE:-cedana-systems}"
 
-# The test script will auto-detect the cluster ID from the cedana-config configmap
-# Uncomment to skip auto-detection:
-# export CLUSTER_ID="your-cluster-id"
-
 # Optional: Set your cluster name (for logging purposes)
 export CLUSTER_NAME="${CLUSTER_NAME:-k8s-test-cluster-$(date +%s)}"
 
@@ -298,8 +294,8 @@ if [ ! -d "$SAMPLES_DIR" ]; then
     git clone https://github.com/cedana/cedana-samples.git
 fi
 
-# === Propagator API Configuration ===
-# These need to be set for the tests to communicate with the Cedana propagator
+# === Cedana Configuration ===
+# The suite checks these are set (the chart needs them)
 # If not already set in your environment, we'll fetch them from the cluster
 if [ -z "$CEDANA_URL" ]; then
     CEDANA_URL=$(kubectl get cm cedana-config -n "$CEDANA_NAMESPACE" -o jsonpath='{.data.url}' 2>/dev/null)
@@ -338,15 +334,15 @@ if [ "$CEDANA_PODS" -eq 0 ]; then
 fi
 echo "✓ Cedana pods running: $CEDANA_PODS"
 
-# Get cluster ID
-DETECTED_CLUSTER_ID=$(kubectl get cm cedana-config -n "$CEDANA_NAMESPACE" -o jsonpath='{.data.cluster-id}' 2>/dev/null)
-if [ -n "$DETECTED_CLUSTER_ID" ]; then
-    echo "✓ Cluster ID detected: $DETECTED_CLUSTER_ID"
-else
-    echo "WARNING: Could not detect cluster ID from configmap"
+# Check the spoke, whose API the tests call (through a port-forward, as a service account
+# bound to cedana-admin)
+if ! kubectl get service cedana-spoke -n "$CEDANA_NAMESPACE" &>/dev/null; then
+    echo "ERROR: Service cedana-spoke not found in namespace '$CEDANA_NAMESPACE'"
+    exit 1
 fi
+echo "✓ Spoke service exists: cedana-spoke"
 
-# Check propagator credentials
+# Check Cedana credentials
 if [ -z "$CEDANA_URL" ]; then
     echo "ERROR: CEDANA_URL is not set"
     exit 1
@@ -358,22 +354,6 @@ if [ -z "$CEDANA_AUTH_TOKEN" ]; then
     exit 1
 fi
 echo "✓ CEDANA_AUTH_TOKEN: ${CEDANA_AUTH_TOKEN:0:20}... (${#CEDANA_AUTH_TOKEN} chars)"
-
-# Test propagator connectivity
-echo -n "✓ Testing propagator connectivity... "
-PROPAGATOR_URL="${CEDANA_URL%/}"
-HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $CEDANA_AUTH_TOKEN" "$PROPAGATOR_URL/user" 2>/dev/null || echo "000")
-if [ "$HTTP_CODE" = "200" ]; then
-    echo "OK (HTTP $HTTP_CODE)"
-elif [ "$HTTP_CODE" = "000" ]; then
-    echo "FAILED (connection error)"
-    echo "ERROR: Cannot reach propagator at $PROPAGATOR_URL"
-    echo "Please check your network connectivity and CEDANA_URL"
-    exit 1
-else
-    echo "WARNING (HTTP $HTTP_CODE)"
-    echo "WARNING: Got unexpected HTTP code from propagator"
-fi
 
 echo ""
 echo "======================================="

@@ -80,7 +80,7 @@ setup_cluster() {
     configure_containerd_runtime
     # The shim inherits containerd's environment, and env beats the host config file the
     # helper writes (/etc/cedana). Keep the suite's CEDANA_URL/CEDANA_AUTH_TOKEN out of it so
-    # the shim follows the helper's config, which is what points at an in-cluster propagator.
+    # the shim follows the helper's config.
     # An embedded containerd is started by k3s, so k3s must not see them either.
     if [ "$K3S_CONTAINERD" = "embedded" ]; then
         (
@@ -108,20 +108,15 @@ setup_cluster() {
 }
 
 preload_all_images() {
-    if [ -n "$CONTROLLER_DIGEST" ]; then
-        preload_images "$CONTROLLER_REPO@$CONTROLLER_DIGEST"
-    elif [ -n "$CONTROLLER_TAG" ]; then
-        preload_images "$CONTROLLER_REPO:$CONTROLLER_TAG"
-    fi
     if [ -n "$HELPER_DIGEST" ]; then
         preload_images "$HELPER_REPO@$HELPER_DIGEST"
     elif [ -n "$HELPER_TAG" ]; then
         preload_images "$HELPER_REPO:$HELPER_TAG"
     fi
-    if [ -n "$PROPAGATOR_DIGEST" ]; then
-        preload_images "$PROPAGATOR_REPO@$PROPAGATOR_DIGEST"
-    elif [ -n "$PROPAGATOR_TAG" ]; then
-        preload_images "$PROPAGATOR_REPO:$PROPAGATOR_TAG"
+    if [ -n "$SPOKE_DIGEST" ]; then
+        preload_images "$SPOKE_REPO@$SPOKE_DIGEST"
+    elif [ -n "$SPOKE_TAG" ]; then
+        preload_images "$SPOKE_REPO:$SPOKE_TAG"
     fi
     preload_images "$SAMPLES_IMAGE"
 }

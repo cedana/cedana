@@ -6,7 +6,7 @@ load ../helpers/utils
 load ../helpers/daemon # required for config env vars
 load ../helpers/k8s
 load ../helpers/helm
-load ../helpers/propagator
+load ../helpers/spoke
 
 #####################################################
 # Large Cedana Samples (ML Training, Scientific HPC) #

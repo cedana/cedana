@@ -39,7 +39,7 @@ on:
         required: true
       plan:
         type: string
-        description: "Test plan (JSON): full, kubernetes (JSON list of platforms), cloud_kubernetes, propagator, gpu, streamer, slurm, cedana_ref, slurm_ref"
+        description: "Test plan (JSON): full, kubernetes (JSON list of platforms), cloud_kubernetes, gpu, streamer, slurm, cedana_ref, slurm_ref"
         required: true
       versions:
         type: string
@@ -149,7 +149,6 @@ jobs:
       ref: ${{ fromJSON(inputs.plan).cedana_ref }}
       test_image: ${{ needs.test_image.outputs.image }}
       test_image_cuda: ${{ needs.test_image.outputs.image_cuda }}
-      propagator: ${{ fromJSON(inputs.plan).propagator }}
       kubernetes: ${{ fromJSON(inputs.plan).kubernetes != '' }}
       cloud_kubernetes: ${{ fromJSON(inputs.plan).cloud_kubernetes }}
       slurm: ${{ fromJSON(inputs.plan).slurm }}
@@ -168,7 +167,6 @@ jobs:
       test_image: ${{ needs.test_image.outputs.image }}
       test_image_cuda: ${{ needs.test_image.outputs.image_cuda }}
       platforms: ${{ fromJSON(inputs.plan).kubernetes }}
-      propagator: ${{ fromJSON(inputs.plan).propagator }}
       post_summary: true # the summary (matrix image, failed tests) marshal posts on the PRs
 
   gpu:

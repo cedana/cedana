@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+
+################################
+### Cedana Spoke API Helpers ###
+################################
+#
+# The spoke is the Cedana API of the cluster under test: the chart installs it as Service
+# cedana-spoke in CEDANA_NAMESPACE. A caller presents a Kubernetes token, which the spoke checks
+# against the chart's cedana-viewer/editor/admin ClusterRoles.
+#
+# setup_spoke_access (called once, by setup_suite) exports what everything else here uses:
+#   SPOKE_URL    - the API of this cluster, through a port-forward (the runner may be outside
+#                  the cluster network)
+#   SPOKE_TOKEN  - the token of a service account bound to cedana-admin
+
+SPOKE_SERVICE=cedana-spoke
+SPOKE_ACCOUNT=cedana-e2e
+SPOKE_PORT="${SPOKE_PORT:-18090}"
+
+# Creates the service account the tests call the API as, forwards a local port to the spoke,
+# and waits for the helper of every node to be connected to it
+setup_spoke_access() {
+    kubectl create serviceaccount "$SPOKE_ACCOUNT" -n "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f - >/dev/null || return 1
+    kubectl create clusterrolebinding "$SPOKE_ACCOUNT" --clusterrole=cedana-admin \
+        --serviceaccount="$NAMESPACE:$SPOKE_ACCOUNT" --dry-run=client -o yaml | kubectl apply -f - >/dev/null || return 1
+    SPOKE_TOKEN=$(kubectl create token "$SPOKE_ACCOUNT" -n "$NAMESPACE" --duration=24h) || return 1
+
+    kubectl port-forward -n "$CEDANA_NAMESPACE" "svc/$SPOKE_SERVICE" "$SPOKE_PORT":8090 &>/tmp/spoke-port-forward.log &
+    SPOKE_PORT_FORWARD_PID=$!
+    # "local" is the name a spoke's own cluster answers to
+    SPOKE_URL="http://127.0.0.1:$SPOKE_PORT/v1/clusters/local"
+    export SPOKE_URL SPOKE_TOKEN SPOKE_PORT_FORWARD_PID
+
+    # The helper is Ready before it connects: the spoke's CA takes a while to reach its volume
+    wait_for_cmd 300 spoke_nodes_ready || {
+        error_log "Not every node's helper is connected to the spoke:"
+        error spoke_api GET nodes
+        return 1
+    }
+    debug_log "Spoke API is at $SPOKE_URL"
+}
+
+teardown_spoke_access() {
+    if [ -n "${SPOKE_PORT_FORWARD_PID:-}" ]; then
+        kill "$SPOKE_PORT_FORWARD_PID" 2>/dev/null || true
+    fi
+    kubectl delete clusterrolebinding "$SPOKE_ACCOUNT" --ignore-not-found --wait=false &>/dev/null || true
+}
+
+# Calls the spoke's API. Prints the response, and fails unless the call succeeded.
+# @param $1: Method
+# @param $2: Path under the cluster (e.g. "operations:checkpoint")
+# @param $3: JSON payload (optional)
+spoke_api() {
+    local method="$1"
+    local path="$2"
+    local payload="${3:-}"
+
+    local response
+    response=$(curl -s --max-time 30 -X "$method" "$SPOKE_URL/$path" \
+            -H "Authorization: Bearer $SPOKE_TOKEN" \
+            -H "Content-Type: application/json" \
+            ${payload:+-d "$payload"} \
+        -w "%{http_code}")
+
+    local http_code="${response: -3}"
+    local body="${response%???}"
+
+    if [ "$http_code" = "200" ]; then
+        echo "$body"
+        return 0
+    else
+        error_log "$method $path failed (HTTP $http_code): $body"
+        return 1
+    fi
+}
+
+# The helper of every node that runs one is connected to the spoke, so the node can checkpoint
+spoke_nodes_ready() {
+    local wanted ready
+    wanted=$(kubectl get daemonset cedana-helper -n "$CEDANA_NAMESPACE" -o jsonpath='{.status.desiredNumberScheduled}')
+    ready=$(spoke_api GET nodes | jq '[.nodes[]? | select(.ready)] | length')
+    [ "${wanted:-0}" -gt 0 ] && [ "${ready:-0}" -ge "$wanted" ]
+}
+
+# Starts a checkpoint of a pod
+# @param $1: Pod name
+# @param $2: Namespace (optional, defaults to $NAMESPACE)
+# @param $3: Checkpoint directory, overriding the configured one (optional)
+# Returns: Action ID (the checkpoint operation's), for polling and to restore from
+checkpoint_pod() {
+    local name="$1"
+    local namespace="${2:-$NAMESPACE}"
+    local directory="${3:-}"
+
+    if [ -z "$name" ]; then
+        error_log "checkpoint_pod requires pod name"
+        return 1
+    fi
+
+    debug_log "Checkpointing pod '$namespace/$name'..."
+
+    # A pod of its own is a workload by its name
+    local payload
+    payload=$(jq -n --arg name "$name" --arg namespace "$namespace" --arg directory "$directory" \
+        '{"name": $name, "namespace": $namespace, "storage": $directory}')
+
+    spoke_api POST operations:checkpoint "$payload" | jq -er '.id'
+}
+
+# Restores a checkpoint into a new pod, named <pod>-restored-<suffix>
+# @param $1: Action ID from checkpoint operation
+# Returns: Action ID (the restore operation's), for polling
+restore_pod() {
+    local action_id="$1"
+
+    if [ -z "$action_id" ]; then
+        error_log "restore_pod requires action_id"
+        return 1
+    fi
+
+    local checkpoint_id
+    checkpoint_id=$(spoke_api GET "operations/$action_id" | jq -er '.checkpointId') || return 1
+
+    debug_log "Restoring pod from checkpoint '$checkpoint_id'..."
+
+    spoke_api POST operations:restore "$(jq -n --arg id "$checkpoint_id" '{"checkpoint_id": $id}')" | jq -er '.id'
+}
+
+# The state of a checkpoint or restore (OPERATION_STATE_RUNNING, _SUCCEEDED, _FAILED,
+# _CANCELLED or _TIMED_OUT), or nothing
+# @param $1: Action ID
+get_action_status() {
+    spoke_api GET "operations/$1" 2>/dev/null | jq -r '.state // empty' 2>/dev/null
+}
+
+# Polls a checkpoint or restore until it ends, and fails unless it succeeded. A restore
+# succeeds once its pod runs: the spoke can't tell yet whether the container was restored or
+# cold-started instead (config.fallbackColdStart), so also check what the workload does.
+# @param $1: Action ID
+# @param $2: Operation type (checkpoint|restore) for logging
+# @param $3: Timeout in seconds (optional, defaults to 300)
+poll_action_status() {
+    local action_id="$1"
+    local operation="${2:-operation}"
+    local timeout_seconds=${3:-300}
+    local interval=2
+
+    if [ -z "$action_id" ]; then
+        error_log "poll_action_status requires action_id"
+        return 1
+    fi
+
+    debug_log "Polling status for $operation action '$action_id'..."
+
+    local action="" state=""
+    for _ in $(seq 1 $((timeout_seconds / interval))); do
+        action=$(spoke_api GET "operations/$action_id")
+        state=$(echo "$action" | jq -r '.state // empty' 2>/dev/null)
+        case "$state" in
+            OPERATION_STATE_SUCCEEDED)
+                debug_log "$operation action completed successfully"
+                return 0
+                ;;
+            "" | OPERATION_STATE_RUNNING) ;;
+            *)
+                error_log "$operation action ended as $state: $(echo "$action" | jq -r '"\(.failureReason // "no reason"): \(.message // "no message")"')"
+                return 1
+                ;;
+        esac
+        sleep $interval
+    done
+
+    error_log "Timeout waiting for $operation action '$action_id' to complete (last state: ${state:-none})"
+    return 1
+}

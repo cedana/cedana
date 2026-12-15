@@ -133,6 +133,11 @@ pod_spec() {
         sed -i '/^metadata:/a\  namespace: '"$namespace"'' "$temp_spec"
     fi
 
+    # Only a pod on the cedana runtime can be checkpointed
+    if ! grep -q "runtimeClassName:" "$temp_spec"; then
+        sed -i 's/^spec:$/spec:\n  runtimeClassName: cedana/' "$temp_spec"
+    fi
+
     debug cat "$temp_spec"
 
     echo "$temp_spec"
@@ -161,6 +166,7 @@ metadata:
   labels:
     app: "$name"
 spec:
+  runtimeClassName: cedana
   containers:
   - name: "$name"
     image: $image
@@ -676,31 +682,6 @@ delete_pods_or_force() {
     }
 }
 
-# Get pod UID (unique identifier) from pod name and namespace
-# @param $1: Pod name
-# @param $2: Namespace
-# Returns: Pod UID
-get_pod_id() {
-    local name="$1"
-    local namespace="$2"
-
-    if [ -z "$name" ] || [ -z "$namespace" ]; then
-        error_log "get_pod_id requires pod_name and namespace"
-        return 1
-    fi
-
-    local pod_uid
-    pod_uid=$(kubectl get pod "$name" -n "$namespace" -o jsonpath='{.metadata.uid}' 2>/dev/null)
-
-    if [ -z "$pod_uid" ]; then
-        error_log "Failed to get pod UID for pod '$name' in namespace '$namespace'"
-        return 1
-    fi
-
-    echo "$pod_uid"
-    return 0
-}
-
 # Get available GPU count from any schedulable node
 get_available_gpus() {
     local gpu_count
@@ -869,11 +850,9 @@ test_pod_spec() {
                 count_before_dump=$(last_count "$name" "$namespace" "$container_name")
 
                 debug_log "Dumping pod $name..."
-                local pod_id
-                pod_id=$(get_pod_id "$name" "$namespace")
 
                 local checkpoint_output
-                checkpoint_output=$(checkpoint_pod "$pod_id")
+                checkpoint_output=$(checkpoint_pod "$name" "$namespace")
                 local checkpoint_status=$?
 
                 if [ $checkpoint_status -ne 0 ]; then
@@ -882,10 +861,6 @@ test_pod_spec() {
                 fi
 
                 action_id="$checkpoint_output"
-                validate_action_id "$action_id" || {
-                    error="Invalid action ID: $action_id"
-                    break
-                }
 
                 poll_action_status "$action_id" "checkpoint" "$dump_timeout" || {
                     error="Checkpoint action $action_id did not complete successfully"
@@ -922,7 +897,7 @@ test_pod_spec() {
                 debug_log "Restoring pod from action_id $action_id..."
 
                 local restore_output
-                restore_output=$(restore_pod "$action_id" "$CLUSTER_ID")
+                restore_output=$(restore_pod "$action_id")
                 local restore_status=$?
 
                 if [ $restore_status -ne 0 ]; then
@@ -931,10 +906,6 @@ test_pod_spec() {
                 fi
 
                 local restore_action_id="$restore_output"
-                validate_action_id "$restore_action_id" || {
-                    error="Invalid restore action ID: $restore_action_id"
-                    break
-                }
 
                 name=$(wait_for_cmd 60 get_restored_pod "$original_name" "$namespace") || {
                     error="Restored pod for $original_name did not appear"
@@ -949,8 +920,7 @@ test_pod_spec() {
                     break
                 }
 
-                # Ready alone doesn't mean it restored: it may have cold-started instead
-                poll_restore_status "$restore_action_id" "$pod_timeout" || {
+                poll_action_status "$restore_action_id" "restore" "$pod_timeout" || {
                     error="Pod $name did not restore (restore $restore_action_id)"
                     break
                 }
@@ -1081,7 +1051,7 @@ wait_for_new_log_trigger() {
 # Collects what's needed to debug a failed run into a directory, for CI to upload: the
 # cedana daemon log, containerd logs (the shims log through containerd), the logs of all
 # pods in the Cedana namespace (incl. previous containers), pods and events of the cluster,
-# and the propagator's recent restores for this cluster (with a summary by status). Best
+# and the spoke's recent checkpoints and restores (with a summary by kind and state). Best
 # effort: every step is bounded, and it never fails. Call it before anything is torn down.
 # @param $1: Output directory (default: /tmp/k8s-diagnostics)
 # @param $2: Max bytes per log (default: 20M, as for tail -c)
@@ -1145,23 +1115,17 @@ collect_diagnostics() {
                 tail -c "$max" > "$dir/local/journal.log"
         fi
 
-        # Recent restores of this cluster from the propagator, with a summary by status
-        if [ -n "${CEDANA_URL:-}" ]; then
-            local query="limit=50"
-            [ -n "${CLUSTER_ID:-}" ] && query+="&cluster_id=${CLUSTER_ID//\"/}"
-            curl -s --max-time 30 "${CEDANA_URL}/restores?${query}" \
-                -H "Authorization: Bearer ${CEDANA_AUTH_TOKEN:-}" 2>/dev/null |
-                head -c 50M > "$dir/restores.json"
+        # Recent checkpoints and restores from the spoke, with a summary by kind and state
+        if [ -n "${SPOKE_URL:-}" ]; then
+            spoke_api GET "operations?page_size=500" 2>/dev/null | head -c 50M > "$dir/operations.json"
             local summary
-            summary=$(jq -r 'if type == "array" then
-                    (group_by(.status) | map("\(.[0].status // "unknown")=\(length)") | join(" ")) as $s
-                    | "\(length) restores\(if $s != "" then ": " + $s else "" end)"
-                else empty end' "$dir/restores.json" 2>/dev/null)
+            summary=$(jq -r '[.operations[]? | "\(.kind) \(.state)" | gsub("OPERATION_(KIND|STATE)_"; "")]
+                | group_by(.) | map("\(.[0])=\(length)") | join(", ")' "$dir/operations.json" 2>/dev/null)
             if [ -n "$summary" ]; then
-                echo "$summary" > "$dir/restores-summary.txt"
-                info_log "Propagator restores for cluster ${CLUSTER_ID:-?} (last 50): $summary"
+                echo "$summary" > "$dir/operations-summary.txt"
+                info_log "Spoke operations (last 500): $summary"
             else
-                info_log "Propagator restores for cluster ${CLUSTER_ID:-?}: unavailable"
+                info_log "Spoke operations: unavailable"
             fi
         fi
 
