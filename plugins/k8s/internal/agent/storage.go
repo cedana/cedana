@@ -120,7 +120,7 @@ func checkpointsOf(node string, manifests []*daemon.Manifest) (checkpoints []*ap
 				versions[plugin] = version
 			}
 			c = apiv1.Checkpoint_builder{
-				Id: id, Name: name, OperationId: labels[manifest.LabelOperation],
+				Id: id, Name: name, OperationId: labels[manifest.LabelOperation], Policy: labels[manifest.LabelPolicy],
 				State:           apiv1.CheckpointState_CHECKPOINT_STATE_READY,
 				CreatedAt:       timestamppb.New(time.Unix(m.GetCreatedAt(), 0)),
 				ManifestVersion: m.GetVersion(),

@@ -160,7 +160,7 @@ func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, 
 			a.mu.Unlock()
 			wg.Go(func() {
 				defer cancel()
-				a.checkpoint(opCtx, id, work.GetCheckpoint())
+				a.checkpoint(opCtx, work.GetOperation(), work.GetCheckpoint())
 				a.mu.Lock()
 				delete(a.cancels, id)
 				a.mu.Unlock()
@@ -183,9 +183,10 @@ func failed(reason apiv1.FailureReason, format string, a ...any) error {
 
 // checkpoint dumps this node's tasks of the execution and reports the outcome: the stages of each
 // dump, then the operation's end and, when it succeeded, the manifest of what was written.
-func (a *Agent) checkpoint(ctx context.Context, id string, work *apiv1.CheckpointWork) {
+func (a *Agent) checkpoint(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork) {
+	id := op.GetId()
 	log := log.With().Str("operation_id", id).Str("checkpoint_id", work.GetCheckpointId()).Logger()
-	paths, stages, err := a.dump(ctx, id, work)
+	paths, stages, err := a.dump(ctx, op, work)
 
 	report := apiv1.Operation_builder{Id: id, CheckpointId: work.GetCheckpointId(), Stages: stages, State: apiv1.OperationState_OPERATION_STATE_SUCCEEDED}.Build()
 	if err != nil {
@@ -240,7 +241,8 @@ func (a *Agent) report(ctx context.Context, msg *apiv1.NodeMessage) {
 }
 
 // dump returns where each task's dump was written.
-func (a *Agent) dump(ctx context.Context, id string, work *apiv1.CheckpointWork) (paths []string, stages []*apiv1.Stage, err error) {
+func (a *Agent) dump(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork) (paths []string, stages []*apiv1.Stage, err error) {
+	id := op.GetId()
 	w := work.GetWorkload()
 	if len(w.GetExecutions()) != 1 {
 		return nil, nil, failed(apiv1.FailureReason_FAILURE_REASON_INTERNAL, "the work names %d executions, not one", len(w.GetExecutions()))
@@ -255,7 +257,14 @@ func (a *Agent) dump(ctx context.Context, id string, work *apiv1.CheckpointWork)
 	if len(resp.GetK8S().GetPods()) == 0 {
 		return nil, nil, failed(apiv1.FailureReason_FAILURE_REASON_NOT_FOUND, "no pod %s/%s on %s", w.GetNamespace(), exec.GetName(), a.Node)
 	}
+	// The query can answer with more than one pod: one restored from this one's checkpoint still
+	// carries its name inside.
 	pod := resp.GetK8S().GetPods()[0]
+	for _, p := range resp.GetK8S().GetPods() {
+		if p.GetUID() == exec.GetId() {
+			pod = p
+		}
+	}
 	if pod.GetUID() != exec.GetId() {
 		return nil, nil, failed(apiv1.FailureReason_FAILURE_REASON_ID_MISMATCH, "pod %s/%s is now %s, not %s", w.GetNamespace(), exec.GetName(), pod.GetUID(), exec.GetId())
 	}
@@ -298,6 +307,7 @@ func (a *Agent) dump(ctx context.Context, id string, work *apiv1.CheckpointWork)
 				manifest.LabelCheckpoint:     work.GetCheckpointId(),
 				manifest.LabelCheckpointName: work.GetCheckpointName(),
 				manifest.LabelOperation:      id,
+				manifest.LabelPolicy:         op.GetPolicy(),
 				manifest.LabelNode:           a.Node,
 				manifest.LabelTask:           task.GetId(),
 				manifest.LabelTaskName:       task.GetName(),

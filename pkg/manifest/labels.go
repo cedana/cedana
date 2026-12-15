@@ -6,6 +6,7 @@ const (
 	LabelCheckpoint     = "cedana.ai/checkpoint"      // id; the dumps of one checkpoint share it
 	LabelCheckpointName = "cedana.ai/checkpoint-name" //
 	LabelOperation      = "cedana.ai/operation"       // id of the operation that wrote it
+	LabelPolicy         = "cedana.ai/policy"          // the policy that asked for it, if one did
 	LabelNode           = "cedana.ai/node"            //
 	LabelTask           = "cedana.ai/task"            // id
 	LabelTaskName       = "cedana.ai/task-name"       //
