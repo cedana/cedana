@@ -11,8 +11,8 @@ const (
 	SOCKET_DIR    = "/run/cedana-pjrt" // a tmpfs of mode 0700
 	SOCKET_PATH   = SOCKET_DIR + "/pjrt.sock"
 	CONTROL_PATH  = SOCKET_PATH + ".ctl"   // the worker listens here too, with --socket
-	IMAGES_MOUNT  = SOCKET_DIR + "/images" // the host directory <images>/tpu, during a dump or a restore
-	IMAGES_SUBDIR = "tpu"                  // in the checkpoint
+	IMAGES_MOUNT  = SOCKET_DIR + "/images" // the checkpoint's images directory, during a dump or a restore
+	IMAGES_SUBDIR = "tpu"                  // where older builds put the TPU state, read on restore only
 
 	ENV_LIBRARY_PATH = "TPU_LIBRARY_PATH"   // JAX loads the proxy from here
 	ENV_SOCKET       = "CEDANA_PJRT_SOCKET" // the proxy dials this socket

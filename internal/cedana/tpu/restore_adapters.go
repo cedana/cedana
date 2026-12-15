@@ -2,6 +2,7 @@ package tpu
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
@@ -38,7 +39,7 @@ func Restore(workers *Workers) types.Adapter[types.Restore] {
 				return code, nil
 			}
 
-			dir := filepath.Join(req.GetCriu().GetImagesDir(), pjrt.IMAGES_SUBDIR)
+			dir := stateDir(req.GetCriu().GetImagesDir())
 			name := logName(req.GetDetails().GetJID(), resp.PID)
 			if err := workers.restore(ctx, resp.PID, name, *env, dir); err != nil {
 				unix.Kill(int(resp.PID), unix.SIGKILL)
@@ -67,4 +68,19 @@ func InterceptionRestore(next types.Restore) types.Restore {
 
 		return next(ctx, opts, resp, req)
 	}
+}
+
+// stateDir is where the TPU state of a checkpoint is: the top of its images directory, or
+// the tpu subdirectory that older builds wrote to.
+func stateDir(images string) string {
+	legacy := filepath.Join(images, pjrt.IMAGES_SUBDIR)
+	if !hasMeta(images) && hasMeta(legacy) {
+		return legacy
+	}
+	return images
+}
+
+func hasMeta(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, "meta.bin"))
+	return err == nil
 }

@@ -3,8 +3,6 @@ package tpu
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/pjrt"
@@ -41,10 +39,9 @@ func Dump(workers *Workers) types.Adapter[types.Dump] {
 				return nil, status.Errorf(codes.FailedPrecondition, "failed to dump TPU state: %v", err)
 			}
 			state.TPUEnabled = true
-			dir := filepath.Join(req.GetCriu().GetImagesDir(), pjrt.IMAGES_SUBDIR)
-			if err := os.Mkdir(dir, 0o700); err != nil {
-				return nil, status.Errorf(codes.Internal, "failed to create TPU dump dir: %v", err)
-			}
+			// The worker writes meta.bin and buffers.bin at the top of the images directory:
+			// remote storage such as CSX keeps no subdirectory of a checkpoint.
+			dir := req.GetCriu().GetImagesDir()
 			mode := map[bool]string{false: MODE_EXIT, true: MODE_DETACH}[req.GetCriu().GetLeaveRunning()]
 			opts.CRIUCallback.Include(holdWithPtrace(wk.pid)) // not the cgroup freezer: the worker is in the cgroup
 

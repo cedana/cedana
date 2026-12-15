@@ -28,7 +28,8 @@ type fakeHost struct {
 	script string // what the fake worker runs
 	found  int    // what Find gives
 	alive  bool
-	attach string // the reply to `attach`
+	attach string   // the reply to `attach`
+	mounts []string // the host directories mounted for the worker
 }
 
 func (f *fakeHost) Start(pid uint32, cmd *exec.Cmd) error {
@@ -37,7 +38,8 @@ func (f *fakeHost) Start(pid uint32, cmd *exec.Cmd) error {
 	cmd.Env = append(cmd.Env, "PATH=/usr/bin:/bin")
 	return cmd.Start()
 }
-func (f *fakeHost) Mount(uint32, string, string) (func() error, error) {
+func (f *fakeHost) Mount(_ uint32, dir, _ string) (func() error, error) {
+	f.mounts = append(f.mounts, dir)
 	return func() error { return nil }, nil
 }
 func (f *fakeHost) Checkpoint(_ context.Context, _ uint32, dir, mode string) (string, error) {
@@ -88,8 +90,11 @@ func newWorkers(t *testing.T, host *fakeHost) *Workers {
 
 func restoreSetup(t *testing.T, script string, pid uint32) (*fakeHost, types.Restore, *daemon.RestoreReq) {
 	images := t.TempDir()
-	os.MkdirAll(filepath.Join(images, pjrt.IMAGES_SUBDIR), 0o700)
-	os.WriteFile(filepath.Join(images, pjrt.IMAGES_SUBDIR, "meta.bin"), []byte("meta"), 0o600)
+	os.WriteFile(filepath.Join(images, "meta.bin"), []byte("meta"), 0o600)
+	return restoreSetupIn(t, images, script, pid)
+}
+
+func restoreSetupIn(t *testing.T, images, script string, pid uint32) (*fakeHost, types.Restore, *daemon.RestoreReq) {
 	host := &fakeHost{script: script}
 	workers := newWorkers(t, host)
 	criu := func(ctx context.Context, _ types.Opts, resp *daemon.RestoreResp, _ *daemon.RestoreReq) (func() <-chan int, error) {
@@ -113,6 +118,38 @@ func TestRestoreSpawnsAfterCRIU(t *testing.T) {
 	want := []string{"criu", "spawn --socket " + pjrt.SOCKET_PATH + " --real /lib/libtpu.so --restore " + pjrt.IMAGES_MOUNT}
 	if !slices.Equal(host.events, want) {
 		t.Fatalf("events %q, want %q", host.events, want)
+	}
+}
+
+// The TPU state is at the top of the images directory, which remote storage keeps whole
+func TestRestoreMountsTheImagesDirectory(t *testing.T) {
+	line := "cedana-pjrt-worker: restore /run/cedana-pjrt/images: client 0.100s, total 0.120s"
+	job := sleeper(t)
+	host, restore, req := restoreSetup(t, "echo '"+line+"' >&2; sleep 30", uint32(job.Process.Pid))
+	resp := &daemon.RestoreResp{State: &daemon.ProcessState{TPUEnabled: true}}
+	if _, err := restore(context.Background(), testOpts(), resp, req); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if want := []string{req.GetCriu().GetImagesDir()}; !slices.Equal(host.mounts, want) {
+		t.Fatalf("mounts %q, want %q", host.mounts, want)
+	}
+}
+
+// A checkpoint of an older build has its TPU state in the tpu subdirectory
+func TestRestoreReadsTheLegacySubdirectory(t *testing.T) {
+	images := t.TempDir()
+	legacy := filepath.Join(images, pjrt.IMAGES_SUBDIR)
+	os.MkdirAll(legacy, 0o700)
+	os.WriteFile(filepath.Join(legacy, "meta.bin"), []byte("meta"), 0o600)
+	line := "cedana-pjrt-worker: restore /run/cedana-pjrt/images: client 0.100s, total 0.120s"
+	job := sleeper(t)
+	host, restore, req := restoreSetupIn(t, images, "echo '"+line+"' >&2; sleep 30", uint32(job.Process.Pid))
+	resp := &daemon.RestoreResp{State: &daemon.ProcessState{TPUEnabled: true}}
+	if _, err := restore(context.Background(), testOpts(), resp, req); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if want := []string{legacy}; !slices.Equal(host.mounts, want) {
+		t.Fatalf("mounts %q, want %q", host.mounts, want)
 	}
 }
 
@@ -147,6 +184,10 @@ func TestDumpCheckpointsBeforeCRIU(t *testing.T) {
 	}
 	if want := []string{"checkpoint " + pjrt.IMAGES_MOUNT + " exit", "criu"}; !slices.Equal(host.events, want) {
 		t.Fatalf("events %q, want %q", host.events, want)
+	}
+	// The TPU state goes to the top of the images directory: CSX keeps no subdirectory
+	if want := []string{req.GetCriu().GetImagesDir()}; !slices.Equal(host.mounts, want) {
+		t.Fatalf("mounts %q, want %q", host.mounts, want)
 	}
 	if !resp.State.TPUEnabled {
 		t.Fatalf("TPUEnabled not set in the dumped state")
