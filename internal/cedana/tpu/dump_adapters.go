@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
+	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/pjrt"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
@@ -28,7 +29,7 @@ func Dump(workers *Workers) types.Adapter[types.Dump] {
 			if !opts.Plugins.IsInstalled(pjrt.PLUGIN_NAME) {
 				return nil, status.Errorf(codes.FailedPrecondition, "Please install the TPU plugin to dump with TPU support")
 			}
-			if req.GetStreams() > 0 {
+			if streams(req) > 0 {
 				return nil, status.Errorf(codes.FailedPrecondition, "a dump with TPU support cannot use streams")
 			}
 			if workers.host.Frozen(pid) {
@@ -68,4 +69,13 @@ func Dump(workers *Workers) types.Adapter[types.Dump] {
 			return nil, status.Errorf(codes.Internal, "no TPU worker serves the job after the dump, killed PID %d: %v", pid, err)
 		}
 	}
+}
+
+// The number of streams of the dump, as pluginDumpStorage selects it: the
+// streamer uploads only its img-N shards, not meta.bin and buffers.bin.
+func streams(req *daemon.DumpReq) int32 {
+	if n := req.GetStreams(); n != 0 {
+		return n
+	}
+	return config.Global.Checkpoint.Streams
 }

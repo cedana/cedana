@@ -12,6 +12,7 @@ import (
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	"github.com/cedana/cedana/pkg/config"
 	criu_client "github.com/cedana/cedana/pkg/criu"
 	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/pjrt"
@@ -216,6 +217,28 @@ func TestDumpAttachFailureKillsJobAndWorker(t *testing.T) {
 		if err := cmd.Wait(); err == nil || !strings.Contains(err.Error(), "killed") {
 			t.Fatalf("%s: %v, want killed", name, err)
 		}
+	}
+}
+
+func TestDumpRefusesStreams(t *testing.T) {
+	saved := config.Global.Checkpoint.Streams
+	t.Cleanup(func() { config.Global.Checkpoint.Streams = saved })
+	for _, c := range []struct {
+		name      string
+		req, conf int32
+	}{{"request", 4, 0}, {"config", 0, 4}} {
+		t.Run(c.name, func(t *testing.T) {
+			config.Global.Checkpoint.Streams = c.conf
+			host := &fakeHost{alive: true, found: sleeper(t).Process.Pid}
+			dump, _, resp, req := dumpSetup(t, host, false)
+			req.Streams = c.req
+			if _, err := dump(context.Background(), testOpts(), resp, req); status.Code(err) != codes.FailedPrecondition {
+				t.Fatalf("dump error %v, want FailedPrecondition", err)
+			}
+			if len(host.events) != 0 {
+				t.Fatalf("events %q, want none", host.events)
+			}
+		})
 	}
 }
 
