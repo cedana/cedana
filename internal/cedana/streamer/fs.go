@@ -453,47 +453,44 @@ func (m Mode) String() string {
 	}
 }
 
-/* retries until streamer is ready */
-func (fs *Fs) waitForStreamerReady(name string) error {
-	for {
-		resp := &img_streamer.ImgStreamerReplyEntry{}
-		var sizeBuf [4]byte
-		_, err := fs.conn.Read(sizeBuf[:])
-		if err != nil {
-			return fmt.Errorf("failed to read size from file response: %w", err)
-		}
-		size := binary.LittleEndian.Uint32(sizeBuf[:])
-		data := make([]byte, size)
-		n, err := fs.conn.Read(data)
-		if err != nil {
-			return fmt.Errorf("failed to read data from file response: %w", err)
-		}
-		if n != int(size) {
-			return fmt.Errorf("failed to read data from file response: expected %d bytes, got %d", size, n)
-		}
-		err = proto.Unmarshal(data, resp)
-		if err != nil {
-			return fmt.Errorf("failed to unmarshal response: %w", err)
-		}
-		if !resp.HasStatus() {
-			if !resp.Exists {
-				return fmt.Errorf("%w: %s", os.ErrNotExist, name)
-			}
-		} else {
-			status := resp.GetStatus()
-			if status == img_streamer.FileStatus_DOES_NOT_EXIST {
-				return fmt.Errorf("%w: %s", os.ErrNotExist, name)
-			} else if status == img_streamer.FileStatus_NOT_READY {
-				time.Sleep(RETRY_INTERVAL)
-				continue
-			} else if status == img_streamer.FileStatus_READY {
-				break
-			} else {
-				return fmt.Errorf("recieved invalid file status from streamer")
-			}
-		}
+// readFileReply reads the streamer's answer to a file request: whether the file is ready to read.
+// Not ready, the request must be sent again (the streamer answers each request once).
+func (fs *Fs) readFileReply(name string) (ready bool, err error) {
+	resp := &img_streamer.ImgStreamerReplyEntry{}
+	var sizeBuf [4]byte
+	_, err = fs.conn.Read(sizeBuf[:])
+	if err != nil {
+		return false, fmt.Errorf("failed to read size from file response: %w", err)
 	}
-	return nil
+	size := binary.LittleEndian.Uint32(sizeBuf[:])
+	data := make([]byte, size)
+	n, err := fs.conn.Read(data)
+	if err != nil {
+		return false, fmt.Errorf("failed to read data from file response: %w", err)
+	}
+	if n != int(size) {
+		return false, fmt.Errorf("failed to read data from file response: expected %d bytes, got %d", size, n)
+	}
+	err = proto.Unmarshal(data, resp)
+	if err != nil {
+		return false, fmt.Errorf("failed to unmarshal response: %w", err)
+	}
+	if !resp.HasStatus() {
+		if !resp.Exists {
+			return false, fmt.Errorf("%w: %s", os.ErrNotExist, name)
+		}
+		return true, nil
+	}
+	switch resp.GetStatus() {
+	case img_streamer.FileStatus_DOES_NOT_EXIST:
+		return false, fmt.Errorf("%w: %s", os.ErrNotExist, name)
+	case img_streamer.FileStatus_NOT_READY:
+		return false, nil
+	case img_streamer.FileStatus_READY:
+		return true, nil
+	default:
+		return false, fmt.Errorf("recieved invalid file status from streamer")
+	}
 }
 
 // Opens a pair of file descriptors for reading and writing through the streamer
@@ -524,7 +521,7 @@ func (fs *Fs) openFd(name string) (int, error) {
 		}
 	}()
 
-	// Send file request to streamer
+	// Send file request to streamer; read-only, until the streamer has the file
 	req := &img_streamer.ImgStreamerRequestEntry{Filename: name}
 	data, err := proto.Marshal(req)
 	if err != nil {
@@ -533,21 +530,27 @@ func (fs *Fs) openFd(name string) (int, error) {
 	size := len(data)
 	var sizeBuf [4]byte
 	binary.LittleEndian.PutUint32(sizeBuf[:], uint32(size))
-	_, err = fs.conn.Write(sizeBuf[:])
-	if err != nil {
-		return 0, fmt.Errorf("failed to write size to file request: %w", err)
-	}
-	_, err = fs.conn.Write(data)
-	if err != nil {
-		return 0, fmt.Errorf("failed to write data to file request: %w", err)
-	}
-
-	// If read-only, read for msg from streamer if file exists
-	if fs.mode == READ_ONLY {
-		err = fs.waitForStreamerReady(name)
+	for {
+		_, err = fs.conn.Write(sizeBuf[:])
+		if err != nil {
+			return 0, fmt.Errorf("failed to write size to file request: %w", err)
+		}
+		_, err = fs.conn.Write(data)
+		if err != nil {
+			return 0, fmt.Errorf("failed to write data to file request: %w", err)
+		}
+		if fs.mode != READ_ONLY {
+			break
+		}
+		var ready bool
+		ready, err = fs.readFileReply(name)
 		if err != nil {
 			return 0, err
 		}
+		if ready {
+			break
+		}
+		time.Sleep(RETRY_INTERVAL)
 	}
 
 	sock, err := fs.conn.File()
