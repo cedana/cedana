@@ -37,6 +37,15 @@ func TestCheckLocalCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The kernel would resolve this to the directory above root, not to the dump directory
+	hop := filepath.Join(root, "criu", "hop")
+	if err := os.Symlink(filepath.Dir(root), hop); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := checkLocalCheckpoint(hop + "/.."); err != nil || got != filepath.Join(root, "criu") {
+		t.Fatalf("a path through a link and back is used as %q (%v), not as the directory that was checked", got, err)
+	}
+
 	cases := []struct {
 		name string
 		path string
@@ -56,7 +65,7 @@ func TestCheckLocalCheckpoint(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := checkLocalCheckpoint(tc.path)
+			_, err := checkLocalCheckpoint(tc.path)
 			if got := status.Code(err); got != tc.code {
 				t.Fatalf("checkLocalCheckpoint(%q) = %v, want code %v", tc.path, err, tc.code)
 			}

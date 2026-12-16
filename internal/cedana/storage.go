@@ -28,7 +28,8 @@ func (s *Server) DeletePath(ctx context.Context, req *daemon.DeletePathReq) (*da
 		return nil, status.Errorf(codes.InvalidArgument, "Path must be provided")
 	}
 	if !strings.Contains(checkpointPath, "://") {
-		if err := checkLocalCheckpoint(checkpointPath); err != nil {
+		var err error
+		if checkpointPath, err = checkLocalCheckpoint(checkpointPath); err != nil {
 			return nil, err
 		}
 	}
@@ -48,8 +49,15 @@ func (s *Server) DeletePath(ctx context.Context, req *daemon.DeletePathReq) (*da
 // list, read or delete: an absolute path to a checkpoint tarball, or to a dump directory (one
 // holding CRIU images, or image streamer shards). Anything else is refused, so a
 // request cannot read or remove arbitrary files as root.
-func checkLocalCheckpoint(path string) error {
+//
+// It returns the path that was checked, which is the one to use from then on: the kernel
+// resolves "link/.." through the link, to somewhere else than the cleaned path.
+func checkLocalCheckpoint(path string) (string, error) {
 	cleaned := filepath.Clean(path)
+	return cleaned, checkCleanCheckpoint(path, cleaned)
+}
+
+func checkCleanCheckpoint(path, cleaned string) error {
 	if !filepath.IsAbs(cleaned) || cleaned == "/" {
 		return status.Errorf(codes.InvalidArgument, "Path must be an absolute path to a checkpoint")
 	}
@@ -64,21 +72,27 @@ func checkLocalCheckpoint(path string) error {
 		}
 		return nil
 	}
-	if _, err := os.Stat(filepath.Join(cleaned, "inventory.img")); err == nil {
-		return nil
+	if !isDumpDir(func(name string) error { _, err := os.Stat(filepath.Join(cleaned, name)); return err }) {
+		return status.Errorf(codes.InvalidArgument, "%s is not a checkpoint directory", path)
+	}
+	return nil
+}
+
+// isDumpDir reports whether a directory holds CRIU images or image streamer shards. stat
+// looks a name up in it.
+func isDumpDir(stat func(name string) error) bool {
+	if stat("inventory.img") == nil {
+		return true
 	}
 	// Streamer shards carry the compression extension (img-0, img-0.lz4, ...).
 	// Checked by literal name, as the directory itself may contain glob characters.
 	for compression := range cedana_io.SUPPORTED_COMPRESSIONS {
 		ext, err := cedana_io.ExtForCompression(compression)
-		if err != nil {
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(cleaned, "img-0"+ext)); err == nil {
-			return nil
+		if err == nil && stat("img-0"+ext) == nil {
+			return true
 		}
 	}
-	return status.Errorf(codes.InvalidArgument, "%s is not a checkpoint directory", path)
+	return false
 }
 
 // ListPath lists the entries of a path. For a checkpoint tarball these are the
@@ -89,7 +103,8 @@ func (s *Server) ListPath(ctx context.Context, req *daemon.ListPathReq) (*daemon
 		return nil, status.Errorf(codes.InvalidArgument, "Path must be provided")
 	}
 	if !strings.Contains(path, "://") {
-		if err := checkLocalCheckpoint(path); err != nil {
+		var err error
+		if path, err = checkLocalCheckpoint(path); err != nil {
 			return nil, err
 		}
 	}
@@ -165,7 +180,8 @@ func (s *Server) ReadPath(req *daemon.ReadPathReq, stream daemongrpc.Daemon_Read
 	}
 	local := !strings.Contains(path, "://")
 	if local {
-		if err := checkLocalCheckpoint(path); err != nil {
+		var err error
+		if path, err = checkLocalCheckpoint(path); err != nil {
 			return err
 		}
 	}
@@ -194,6 +210,11 @@ func (s *Server) ReadPath(req *daemon.ReadPathReq, stream daemongrpc.Daemon_Read
 			return status.Errorf(codes.NotFound, "failed to open %s: %v", path, err)
 		}
 		defer root.Close()
+		// The directory now open is the one read from: if a link was put on the way to it
+		// since the check above, it is some other directory, and must be a checkpoint too
+		if !isDumpDir(func(name string) error { _, err := root.Stat(name); return err }) {
+			return status.Errorf(codes.InvalidArgument, "%s is not a checkpoint directory", path)
+		}
 		file, err := root.Open(entry)
 		if err != nil {
 			return status.Errorf(codes.NotFound, "failed to open %s in %s: %v", entry, path, err)
