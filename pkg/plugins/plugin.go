@@ -230,17 +230,15 @@ func (p *Plugin) SyncFormat() {
 		}, p.Name)
 	case EXTERNAL:
 		if len(p.Binaries) > 0 && !strings.HasSuffix(p.Binaries[0].Name, ".sh") {
-			p.Format = BinaryFormat(p.Binaries[0].Name)
+			p.Format = BinaryFormat(p.BinaryPaths()[0])
 		}
 	}
 }
 
-// BinaryFormat runs binary (a name looked up in BinDir and the PATH, or a path) with FormatFlag;
-// 0 if it fails or prints anything but one number.
+// BinaryFormat runs binary (a path, or a name looked up in the PATH) with FormatFlag; 0 if it
+// fails or prints anything but one number.
 func BinaryFormat(binary string) uint32 {
-	cmd := exec.Command(binary, FormatFlag)
-	cmd.Env = append(os.Environ(), "PATH="+BinDir+":"+os.Getenv("PATH"))
-	out, err := cmd.Output()
+	out, err := exec.Command(binary, FormatFlag).Output()
 	if err != nil {
 		return 0
 	}
