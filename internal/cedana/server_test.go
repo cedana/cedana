@@ -12,13 +12,13 @@ func TestListenUnix(t *testing.T) {
 	address := filepath.Join(t.TempDir(), "missing", "cedana.sock")
 
 	// Creates the missing directory
-	listener, err := listenUnix(address)
+	listener, err := listenUnix(address, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// Refuses to take over a socket that is still being served
-	if _, err := listenUnix(address); err == nil {
+	if _, err := listenUnix(address, 0); err == nil {
 		t.Fatal("expected an error while another listener is serving")
 	}
 
@@ -28,7 +28,7 @@ func TestListenUnix(t *testing.T) {
 	if _, err := os.Stat(address); err != nil {
 		t.Fatalf("expected a stale socket file: %v", err)
 	}
-	listener, err = listenUnix(address)
+	listener, err = listenUnix(address, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestListenUnixKeepsNonSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := listenUnix(address); err == nil {
+	if _, err := listenUnix(address, 0); err == nil {
 		t.Fatal("expected an error for a path that is not a socket")
 	}
 	if data, err := os.ReadFile(address); err != nil || string(data) != "x" {
@@ -65,7 +65,7 @@ func TestListenUnixConcurrent(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if listener, err := listenUnix(address); err == nil {
+			if listener, err := listenUnix(address, 0); err == nil {
 				listeners <- listener
 			}
 		}()

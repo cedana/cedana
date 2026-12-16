@@ -12,6 +12,13 @@ type (
 		Address string `json:"address" key:"address" yaml:"address" mapstructure:"address"`
 		// Protocol to use for incoming/outgoing connections (TCP, UNIX, VSOCK)
 		Protocol string `json:"protocol" key:"protocol" yaml:"protocol" mapstructure:"protocol"`
+		// SocketGroup is a group (name or GID) whose members may use the daemon's unix socket besides
+		// root. A member's processes are run and restored as the member, not as a user of their choosing,
+		// but a member can still dump and restore any process: treat the group like docker's.
+		// Default is none: the socket is root's alone.
+		SocketGroup string `json:"socket_group" key:"socket_group" yaml:"socket_group" mapstructure:"socket_group"`
+		// Reflection sets whether the daemon serves gRPC reflection (for grpcurl and other debugging tools)
+		Reflection bool `json:"reflection" key:"reflection" yaml:"reflection" mapstructure:"reflection"`
 		// LogLevel is the default log level used by the server
 		LogLevel string `json:"log_level" key:"log_level" yaml:"log_level" mapstructure:"log_level"`
 		// LogLevelNoServer is the log level for --no-server run/restore, kept separate so logs don't clutter the process output
@@ -98,6 +105,9 @@ type (
 		// Async defers checkpoint compression and upload (in case of remote dir) to the background, and causes
 		// checkpoint request to return early.
 		Async bool `json:"async" key:"async" yaml:"async" mapstructure:"async"`
+		// Root, if set, is the only local directory that checkpoints are written under and restored,
+		// listed, read or deleted from. Remote paths (<scheme>://) are not affected.
+		Root string `json:"root" key:"root" yaml:"root" mapstructure:"root"`
 		// SigningKey is the path to a private key (see `cedana checkpoint keygen`). If set, every
 		// checkpoint is signed with it.
 		SigningKey string `json:"signing_key" key:"signing_key" yaml:"signing_key" mapstructure:"signing_key"`

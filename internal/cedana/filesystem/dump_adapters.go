@@ -55,6 +55,12 @@ func DumpFilesystem(next types.Dump) types.Dump {
 		var cleanup func(bool) error
 		var imagesDirectory string
 
+		if !storage.IsRemote() {
+			if err := WithinRoot(req.Dir); err != nil {
+				return nil, err
+			}
+		}
+
 		if (compression != "" && compression != "none") || storage.IsRemote() {
 			dir = os.TempDir()
 			imagesDirectory = filepath.Join(dir, req.Name)
