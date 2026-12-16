@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/cedana/cedana/pkg/flags"
@@ -31,8 +32,9 @@ const (
 	DEFAULT_LOG_LEVEL           = "info"
 	DEFAULT_LOG_LEVEL_NO_SERVER = "warn"
 
-	DEFAULT_CHECKPOINT_COMPRESSION            = "none"
-	DEFAULT_CHECKPOINT_DIR                    = "/tmp"
+	DEFAULT_CHECKPOINT_COMPRESSION = "none"
+	// Not /tmp: a checkpoint holds the memory of its process, and the directory is the daemon's alone
+	DEFAULT_CHECKPOINT_DIR                    = "/var/lib/cedana/checkpoints"
 	DEFAULT_CHECKPOINT_STREAMS                = 0
 	DEFAULT_CHECKPOINT_ASYNC                  = false
 	DEFAULT_CHECKPOINT_STREAM_MEMORY_LIMIT_MB = 4000
@@ -93,6 +95,18 @@ const (
 
 // The default global config. This will get overwritten
 // by the config file or env vars during startup, if they exist.
+// defaultCheckpointDir is DEFAULT_CHECKPOINT_DIR for root. Another user (dumping its own
+// processes without the daemon) cannot write there, and gets a directory of its own.
+func defaultCheckpointDir() string {
+	if os.Getuid() == 0 {
+		return DEFAULT_CHECKPOINT_DIR
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, ".cedana", "checkpoints")
+	}
+	return os.TempDir()
+}
+
 var Global Config = Config{
 	// NOTE: Don't specify default address here as it depends on default protocol.
 	// Use above constants for default address for each protocol.
@@ -101,7 +115,7 @@ var Global Config = Config{
 	LogLevelNoServer: DEFAULT_LOG_LEVEL_NO_SERVER,
 	Metrics:          DEFAULT_METRICS,
 	Checkpoint: Checkpoint{
-		Dir:               DEFAULT_CHECKPOINT_DIR,
+		Dir:               defaultCheckpointDir(),
 		Compression:       DEFAULT_CHECKPOINT_COMPRESSION,
 		Streams:           DEFAULT_CHECKPOINT_STREAMS,
 		Async:             DEFAULT_CHECKPOINT_ASYNC,

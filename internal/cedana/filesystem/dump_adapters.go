@@ -27,7 +27,21 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const DUMP_DIR_PERMS = 0o755
+// A checkpoint holds the memory of its process: its directory is for its owner alone. That is
+// root while it is written, then the user of the dumped process (see the CRIU dump handlers).
+const DUMP_DIR_PERMS = 0o700
+
+// EnsureDefaultDir makes the default checkpoint directory on first use, private to its
+// owner. Any other directory must be there already.
+func EnsureDefaultDir(dir string) error {
+	if dir != config.Global.Checkpoint.Dir || strings.Contains(dir, "://") {
+		return nil
+	}
+	if err := os.MkdirAll(dir, DUMP_DIR_PERMS); err != nil {
+		return status.Errorf(codes.Internal, "failed to create checkpoint dir: %v", err)
+	}
+	return nil
+}
 
 // This adapter uses the provided storage to setup the dump.
 // Compresses the dump directory post-dump, based on a compression format:
@@ -53,6 +67,12 @@ func DumpFilesystem(next types.Dump) types.Dump {
 		// file with storage, else ask the storage medium for a path
 		var cleanup func(bool) error
 		var imagesDirectory string
+
+		if !storage.IsRemote() {
+			if err := EnsureDefaultDir(req.Dir); err != nil {
+				return nil, err
+			}
+		}
 
 		if (compression != "" && compression != "none") || storage.IsRemote() {
 			dir = os.TempDir()
