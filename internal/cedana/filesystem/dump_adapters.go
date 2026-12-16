@@ -10,9 +10,12 @@ import (
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	"github.com/cedana/cedana/internal/cedana/gpu"
 	"github.com/cedana/cedana/pkg/config"
 	criu_client "github.com/cedana/cedana/pkg/criu"
 	"github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/keys"
+	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
@@ -103,6 +106,22 @@ func DumpFilesystem(next types.Dump) types.Dump {
 		// to the dump directory
 		opts.DumpFs = afero.NewBasePathFs(afero.NewOsFs(), imagesDirectory)
 
+		// The GPU dump's checksum says which files the plugin hashed itself
+		gpuDump := &gpu.DumpChecksum{}
+		ctx = context.WithValue(ctx, keys.GPU_DUMP_CHECKSUM_CONTEXT_KEY, gpuDump)
+
+		// Signs the checkpoint, once all its files are written (if a signing key is configured)
+		sign := func() error {
+			key := config.Global.Checkpoint.SigningKey
+			if key == "" {
+				return nil
+			}
+			if err := manifest.Sign(imagesDirectory, req.Name, key, gpuDump.Wait()); err != nil {
+				return fmt.Errorf("failed to sign checkpoint: %w", err)
+			}
+			return nil
+		}
+
 		// If remote storage, or compression needs to be done, we do it in CRIU's post-dump hook
 		// so that if we fail compression/upload, CRIU can still resume the process (only if leave-running is not set)
 
@@ -118,6 +137,11 @@ func DumpFilesystem(next types.Dump) types.Dump {
 				isFuse, err := isFuseFS(req.Dir, !storage.IsRemote() && !strings.Contains(req.Dir, "://"))
 				if err != nil {
 					return fmt.Errorf("failed to determine filesystem type: %w", err)
+				}
+
+				if err := sign(); err != nil {
+					os.RemoveAll(imagesDirectory)
+					return err
 				}
 
 				log.Debug().Str("path", path).Str("compression", compression).Bool("is_fuse", isFuse).Msg("starting compression of dump")
@@ -199,6 +223,20 @@ func DumpFilesystem(next types.Dump) types.Dump {
 				size := utils.SizeFromPath(imagesDirectory)
 				profiling.AddIO(ctx, size)
 			}()
+
+			// As with compression above: in the post-dump hook, so that a failure to sign still
+			// lets CRIU resume the process
+			if req.GetCriu().GetLeaveRunning() {
+				defer func() {
+					if err == nil {
+						err = sign()
+					}
+				}()
+			} else {
+				opts.CRIUCallback.Include(&criu_client.NotifyCallback{
+					PostDumpFunc: func(context.Context, *criu_proto.CriuOpts) error { return sign() },
+				})
+			}
 
 			// If imagesDirectory was provided by a plugin
 			// dump path to be req.Dir + req.Name

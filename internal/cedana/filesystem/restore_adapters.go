@@ -4,13 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/keys"
+	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
@@ -104,6 +109,34 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 			}
 		}
 
+		// Nothing has read the checkpoint's contents yet
+		if mode := config.Global.Checkpoint.Signing; mode == "warn" || mode == "require" {
+			// A dump directory belongs to the dumped process's user, who could change a file
+			// between the check below and its use, also through a descriptor opened earlier.
+			if !rootOnly(imagesDirectory) {
+				log.Info().Str("path", imagesDirectory).Msg("checkpoint is writable by others than root, verifying and restoring from a private copy")
+				private, err := privateCopy(imagesDirectory)
+				defer os.RemoveAll(private)
+				if err != nil {
+					return nil, status.Errorf(codes.Internal, "failed to copy checkpoint: %v", err)
+				}
+				imagesDirectory = private
+			}
+			// An incremental GPU checkpoint is restored on top of the ones before it, which stay
+			// where they were dumped: those are verified as well
+			signed, err := manifest.VerifyChain(imagesDirectory, config.Global.Checkpoint.TrustedKeys, true, rootOnly)
+			if err == nil {
+				ctx = context.WithValue(ctx, keys.GPU_EXPECTED_FILES_CONTEXT_KEY, signed.GPUFiles)
+				log.Info().Str("name", signed.Name).Str("host", signed.Host).Time("created", signed.Created).Msg("checkpoint signature verified")
+			} else if mode == "require" {
+				return nil, status.Errorf(codes.PermissionDenied, "refusing to restore: %v", err)
+			} else {
+				log.Warn().Err(err).Msg("checkpoint failed verification, restoring anyway (checkpoint.signing is \"warn\")")
+			}
+		} else if mode != "" && mode != "off" {
+			return nil, status.Errorf(codes.InvalidArgument, "invalid checkpoint.signing %q (off, warn, require)", mode)
+		}
+
 		dir, err := os.Open(imagesDirectory)
 		if err != nil {
 			os.RemoveAll(imagesDirectory)
@@ -124,4 +157,39 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 
 		return next(ctx, opts, resp, req)
 	}
+}
+
+// privateCopy copies the checkpoint in dir to a new directory that only root can change,
+// for the caller to remove. A link is copied as a link, to the same target (storage that
+// keeps a checkpoint's files elsewhere leaves links, and so does CRIU, to the parent):
+// manifest.Verify judges it in the copy as it would in dir.
+func privateCopy(dir string) (string, error) {
+	private, err := os.MkdirTemp("", "restore-verified-")
+	if err != nil {
+		return "", err
+	}
+	return private, os.CopyFS(private, os.DirFS(dir))
+}
+
+// rootOnly reports whether only root can change the checkpoint in dir: the directory (see
+// manifest.RootOnly) and everything in it. A link in it is judged by manifest.Verify.
+func rootOnly(dir string) bool {
+	if !manifest.RootOnly(dir) {
+		return false
+	}
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		writable := info.Mode().Perm()&0o022 != 0 && info.Mode()&fs.ModeSymlink == 0
+		if !ok || stat.Uid != 0 || writable {
+			return fs.ErrPermission
+		}
+		return nil
+	}) == nil
 }
