@@ -112,7 +112,9 @@ cedana restore job --attach <job_id>
 
 The restored container gets the same GPUs as the job was run with.
 
+{% hint style="warning" %}
 GPU restore requires podman's `overlay` storage driver (the default). CDI injects NVIDIA's driver library symlinks into the container's read/write layer when it's created, and they are only restored with it (see [read/write layer](#readwrite-layer-rootfs)).
+{% endhint %}
 
 For GPU containers run directly with podman, see [Using the Cedana OCI runtime directly](#using-the-cedana-oci-runtime-directly).
 {% endstep %}
@@ -122,7 +124,9 @@ For GPU containers run directly with podman, see [Using the Cedana OCI runtime d
 
 Instead of running containers through Cedana (`cedana run podman`), you can keep using podman as usual and just switch its OCI runtime to the Cedana OCI runtime (`cedana-oci-runtime`, from the **oci-runtime** plugin). Such containers can be checkpointed and restored, including GPU containers, and remain regular podman containers in every other way.
 
+{% hint style="info" icon="microchip" %}
 Containers run with podman's default runtime (`crun`/`runc`) can also be checkpointed as in [basic](#basic), but **only containers run with the Cedana OCI runtime get GPU support**, as GPU interception must be set up when the container is created.
+{% endhint %}
 
 ### Setup
 

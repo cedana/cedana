@@ -136,7 +136,9 @@ Whether the read/write layer can be captured depends on the filesystem of the co
 | `native`                                  | plain directory   | ✖                        |
 | others (`btrfs`, `zfs`, `devmapper`, ...) | various           | ✖                        |
 
+{% hint style="warning" %}
 For unsupported snapshotters, the read/write layer is skipped gracefully — the checkpoint still succeeds, but changes made to the container's rootfs are not preserved across a restore.
+{% endhint %}
 
 {% hint style="info" icon="terminal" %}
 For all available CLI options, see [CLI reference](../references/cli/cedana.md). Directly interacting with daemon is also possible through gRPC, see [API reference](../references/api.md).

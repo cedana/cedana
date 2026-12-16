@@ -99,7 +99,9 @@ You can checkpoint/restore normally as you do for CPU workloads. See [checkpoint
 
 ### Multi-process/node
 
+{% hint style="warning" %}
 This is currently not supported. You should use the Cedana GPU plugin for multi-process/node workloads.
+{% endhint %}
 
 {% hint style="info" icon="terminal" %}
 For all available CLI options, see [CLI reference](../references/cli/cedana.md). Directly interacting with daemon is also possible through gRPC, see [API reference](../references/api.md).
