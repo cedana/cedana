@@ -48,16 +48,16 @@ has_cedana_runtime() {
     grep -Eqs "runtimes\.(cedana|\"cedana\"|'cedana')\]" "$1" && ! grep -qs "cedana-shim-runc-v2" "$1"
 }
 
-# The file without the old cedana shim's runtime: its table and the keys under it.
+# The file without the old cedana shim's runtime: its table and its child tables (options), with
+# every line in them, up to the next other table.
 without_old_cedana_runtime() {
     if ! grep -qs "cedana-shim-runc-v2" "$1"; then
         cat "$1"
         return
     fi
     awk '
-        /runtimes\.(cedana|"cedana"|\047cedana\047)\]/ { old = 1; next }
-        old && /^[[:space:]]+(runtime_type|runtime_path)[[:space:]]*=/ { next }
-        { old = 0; print }
+        /^[[:space:]]*\[/ { old = /runtimes\.(cedana|"cedana"|\047cedana\047)[].]/ }
+        !old { print }
     ' "$1"
 }
 

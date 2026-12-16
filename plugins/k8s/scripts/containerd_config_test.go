@@ -68,6 +68,33 @@ var containerdFixtures = []containerdFixture{
 		keepRuntimes: []string{"runc"},
 	},
 	{
+		// The old cedana table, with a blank line, a comment, another setting and a child table
+		// in it: all of it goes, and none of it is left under the runc table before it
+		name:       "v2 main with the old cedana shim's table spread out",
+		maxVersion: 2,
+		files: map[string]string{
+			"etc/containerd/config.toml": `version = 2
+
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes."runc"]
+  runtime_type = "io.containerd.runc.v2"
+
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes."cedana"]
+
+  # the old shim
+  privileged_without_host_devices = false
+  runtime_path = "/usr/local/bin/cedana-shim-runc-v2"
+  runtime_type = "io.containerd.runc.v2"
+
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes."cedana".options]
+  SystemdCgroup = true
+
+[plugins."io.containerd.grpc.v1.cri".containerd]
+  default_runtime_name = "runc"
+`,
+		},
+		keepRuntimes: []string{"runc"},
+	},
+	{
 		// Runtimes defined as inline tables, under a runtimes table: runc must not be added again
 		name:       "v2 main with inline runtimes",
 		maxVersion: 2,
@@ -222,6 +249,14 @@ func TestContainerdConfig(t *testing.T) {
 
 			runContainerdConfig(t, root, env)
 			after := snapshot(t, root)
+			// What the script wrote names the old shim nowhere (a file it left alone may: a later
+			// conf.d file overrides it)
+			for path, content := range after {
+				untouched := strings.ReplaceAll(f.files[path], "{{ROOT}}", root) == content
+				if !untouched && strings.Contains(content, "cedana-shim-runc-v2") {
+					t.Errorf("%s still names the old cedana shim:\n%s", path, content)
+				}
+			}
 
 			// Idempotent: running again (e.g. a helper restart) changes nothing
 			runContainerdConfig(t, root, env)
