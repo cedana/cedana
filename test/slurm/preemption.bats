@@ -50,14 +50,6 @@ stage_preemption_script() {
     exec_home="$(docker exec "${EXEC_USER[@]}" "$COMPUTE" sh -c 'echo "$HOME"' | tr -d '\r')"
     [ -n "$exec_home" ] || exec_home=/var/tmp
     EXEC_WORKDIR=(-w "$exec_home")
-
-    # docker exec does not inherit this process's environment, so the script's
-    # checkpoint API verification needs these forwarded explicitly.
-    EXEC_ENV=(
-        -e CEDANA_URL="${CEDANA_URL:-}"
-        -e CEDANA_AUTH_TOKEN="${CEDANA_AUTH_TOKEN:-}"
-        -e CEDANA_CLUSTER_ID="${CEDANA_CLUSTER_ID:-${SLURM_CLUSTER_ID:-}}"
-    )
 }
 
 # bats test_tags=dump,restore
@@ -70,7 +62,6 @@ stage_preemption_script() {
         -e LOW_PARTITION=debug \
         -e HIGH_PARTITION=high \
         -e PREEMPTOR_CPUS="$NODE_CPUS" \
-        "${EXEC_ENV[@]}" \
         "${EXEC_USER[@]}" \
         "${EXEC_WORKDIR[@]}" \
         "$COMPUTE" /tmp/test-preemption.sh
@@ -92,7 +83,6 @@ stage_preemption_script() {
         -e LOW_PARTITION=debug \
         -e HIGH_PARTITION=high \
         -e PREEMPTOR_CPUS="$NODE_CPUS" \
-        "${EXEC_ENV[@]}" \
         "${EXEC_USER[@]}" \
         "${EXEC_WORKDIR[@]}" \
         "$COMPUTE" /tmp/test-preemption.sh --gpu "$SLURM_GPU_WORKLOAD"
@@ -124,7 +114,8 @@ teardown() {
     job=$(_submit_without_signal)
     [ -n "$job" ]
     wait_for_slurm_job_state "$job" RUNNING 90
-    _wait_monitor_logged "$job" 60 "ui consumer ready"
+    # Its monitor has registered with the node's agent by the time it logs the wrapper's start
+    _wait_monitor_logged "$job" 60 "attempt started" attempt=0
 
     slurm_submit_exec scancel -b -s USR1 "$job"
     _wait_monitor_logged "$job" 120 "attempt ended" attempt=0 held=true
@@ -148,7 +139,8 @@ teardown() {
     job=$(_submit_without_signal)
     [ -n "$job" ]
     wait_for_slurm_job_state "$job" RUNNING 90
-    _wait_monitor_logged "$job" 60 "ui consumer ready"
+    # Its monitor has registered with the node's agent by the time it logs the wrapper's start
+    _wait_monitor_logged "$job" 60 "attempt started" attempt=0
 
     preemptor=$(slurm_submit_exec sbatch --parsable -p high --exclusive --wrap 'sleep 20' -o /dev/null |
         tail -1 | cut -d';' -f1 | tr -d '[:space:]')

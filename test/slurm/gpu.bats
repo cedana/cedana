@@ -5,7 +5,6 @@
 load ../helpers/utils
 load ../helpers/daemon
 load ../helpers/slurm
-load ../helpers/slurm_propagator
 
 ##################
 # Cedana Samples #

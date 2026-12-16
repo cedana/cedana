@@ -5,6 +5,8 @@
 # SLURM Cluster Setup
 ##############################
 
+source "$(dirname "${BASH_SOURCE[0]}")/slurm_spoke.bash"
+
 CEDANA_SLURM_DIR="${CEDANA_SLURM_DIR:-}"
 
 SLURM_DATA_DIR="${SLURM_DATA_DIR:-/data}"
@@ -327,10 +329,13 @@ EOF
 
 teardown_slurm_cluster() {
     debug_log "Tearing down SLURM cluster (Docker containers)..."
+    # The NFS clients before their server, the controller: a process that has a file open over NFS
+    # (the daemon, the agent) can't exit once the server is gone, and its container is stuck.
     # shellcheck disable=SC2046
-    docker rm -f "$SLURM_CONTROLLER_CONTAINER" \
+    docker rm -f \
         $(seq 1 "$COMPUTE_NODES" | xargs -I{} printf 'slurm-compute-%02d ' {}) \
         $(seq 1 "$LOGIN_NODES" | xargs -I{} printf 'slurm-login-%02d ' {}) 2>/dev/null || true
+    docker rm -f "$SLURM_CONTROLLER_CONTAINER" 2>/dev/null || true
     docker network rm slurm-net 2>/dev/null || true
 }
 
@@ -1069,98 +1074,39 @@ EOF
         }
     done
 
-    local storage_plugin=""
-    case "${CEDANA_CHECKPOINT_DIR:-}" in
-        cedana://*) storage_plugin="storage/cedana" ;;
-        s3://*) storage_plugin="storage/s3" ;;
-        gcs://*) storage_plugin="storage/gcs" ;;
-    esac
-
     local runtime_plugins="runc"
-    if [ -n "$storage_plugin" ]; then
-        runtime_plugins="$runtime_plugins $storage_plugin"
-    fi
-
     local expected_runtime_paths=(
         "/usr/local/bin/criu"
         "/usr/local/lib/libcedana-runc.so"
     )
-    case "$storage_plugin" in
-        storage/cedana) expected_runtime_paths+=("/usr/local/lib/libcedana-storage-cedana.so") ;;
-        storage/s3) expected_runtime_paths+=("/usr/local/lib/libcedana-storage-s3.so") ;;
-        storage/gcs) expected_runtime_paths+=("/usr/local/lib/libcedana-storage-gcs.so") ;;
-    esac
 
-    debug_log "Installing SLURM plugin and runtime plugins on controller..."
+    debug_log "Installing the SLURM and runtime plugins on controller..."
     docker exec \
-        -e CEDANA_PLUGINS_BUILDS="local" \
-        -e CEDANA_PLUGINS_LOCAL_SEARCH_PATH="/usr/local/lib:/usr/local/bin" \
-        -e CEDANA_PLUGINS_LIB_DIR="/usr/local/lib" \
-        -e CEDANA_PLUGINS_BIN_DIR="/usr/local/bin" \
-        -e CEDANA_SLURM_NODE_ROLE="controller" \
-        -e CEDANA_SLURM_UNPRIVILEGED="${CEDANA_SLURM_UNPRIVILEGED:-0}" \
-        "$SLURM_CONTROLLER_CONTAINER" bash -c '
-            set -euo pipefail
-            cedana plugin install slurm
-            cedana slurm setup --node-role controller
-        ' >&"${OUTPUT_FD}" 2>&1 ||
-        {
-            error_log "Cedana SLURM plugin install/setup failed on $SLURM_CONTROLLER_CONTAINER"
-            return 1
-        }
-
-    docker exec \
-        -e CEDANA_URL="${CEDANA_URL:-}" \
-        -e CEDANA_AUTH_TOKEN="${CEDANA_AUTH_TOKEN:-}" \
         -e CEDANA_PLUGINS_BUILDS="local" \
         -e CEDANA_PLUGINS_LOCAL_SEARCH_PATH="/usr/local/lib:/usr/local/bin" \
         -e CEDANA_PLUGINS_LIB_DIR="/usr/local/lib" \
         -e CEDANA_PLUGINS_BIN_DIR="/usr/local/bin" \
         "$SLURM_CONTROLLER_CONTAINER" bash -c "
             set -euo pipefail
-            cedana plugin install ${runtime_plugins}
+            cedana plugin install slurm ${runtime_plugins}
         " >&"${OUTPUT_FD}" 2>&1 ||
         {
-            error_log "Cedana runtime plugin install failed on $SLURM_CONTROLLER_CONTAINER"
+            error_log "Cedana plugin install failed on $SLURM_CONTROLLER_CONTAINER"
             return 1
         }
 
-    debug_log "Running cedana slurm setup --node-role worker on compute nodes..."
-    for c in "${compute_containers[@]}"; do
-        docker exec \
-            -e CEDANA_PLUGINS_BUILDS="local" \
-            -e CEDANA_PLUGINS_LOCAL_SEARCH_PATH="/usr/local/lib:/usr/local/bin" \
-            -e CEDANA_PLUGINS_LIB_DIR="/usr/local/lib" \
-            -e CEDANA_PLUGINS_BIN_DIR="/usr/local/bin" \
-            -e CEDANA_SLURM_NODE_ROLE="worker" \
-            -e CEDANA_SLURM_UNPRIVILEGED="${CEDANA_SLURM_UNPRIVILEGED:-0}" \
-            "$c" bash -c '
-                set -euo pipefail
-                cedana slurm setup --node-role worker
-            ' >&"${OUTPUT_FD}" 2>&1 ||
-            {
-                error_log "Cedana SLURM worker setup failed on $c"
-                return 1
-            }
-    done
+    # The spoke first: every node's agent connects to it, and fetches its CA from it.
+    start_slurm_spoke || return 1
 
-    # Login nodes after the controller and the workers: the plugin directory is shared.
+    # As install-release.sh does: config slurm.spoke, then the agent, then setup. Login nodes after
+    # the controller and the workers: the plugin directory is shared.
+    debug_log "Setting up Cedana on every node (spoke $(slurm_spoke_address))..."
+    _setup_cedana_on_node "$SLURM_CONTROLLER_CONTAINER" controller || return 1
+    for c in "${compute_containers[@]}"; do
+        _setup_cedana_on_node "$c" worker || return 1
+    done
     for c in "${login_containers[@]}"; do
-        docker exec \
-            -e CEDANA_PLUGINS_BUILDS="local" \
-            -e CEDANA_PLUGINS_LOCAL_SEARCH_PATH="/usr/local/lib:/usr/local/bin" \
-            -e CEDANA_PLUGINS_LIB_DIR="/usr/local/lib" \
-            -e CEDANA_PLUGINS_BIN_DIR="/usr/local/bin" \
-            -e CEDANA_SLURM_NODE_ROLE="login" \
-            -e CEDANA_SLURM_UNPRIVILEGED="${CEDANA_SLURM_UNPRIVILEGED:-0}" \
-            "$c" bash -c '
-                set -euo pipefail
-                cedana slurm setup --node-role login
-            ' >&"${OUTPUT_FD}" 2>&1 ||
-            {
-                error_log "Cedana SLURM login setup failed on $c"
-                return 1
-            }
+        _setup_cedana_on_node "$c" login || return 1
     done
 
     debug_log "Verifying plugin libraries visible on compute nodes via NFS..."
@@ -1264,251 +1210,74 @@ SETUP_EOF
             }
     done
 
-    debug_log "Starting cedana daemon on all nodes..."
-    local container_cedana_bin="/usr/local/bin/cedana"
-    for c in "${all_containers[@]}"; do
-        docker exec "$c" mkdir -p /etc/cedana
-
-        docker exec "$c" bash -c "
-            pkill -f 'cedana daemon' 2>/dev/null || true
-            sleep 1
-            rm -f /run/cedana.sock
-        " || true
-
-        docker exec \
-            -e CEDANA_URL="${CEDANA_URL:-}" \
-            -e CEDANA_AUTH_TOKEN="${CEDANA_AUTH_TOKEN:-}" \
-            -e CEDANA_ADDRESS="/run/cedana.sock" \
-            -e CEDANA_PROTOCOL="unix" \
-            -e CEDANA_BIN="$container_cedana_bin" \
-            -e CEDANA_PLUGINS_LIB_DIR="/usr/local/lib" \
-            -e CEDANA_PLUGINS_BIN_DIR="/usr/local/bin" \
-            -e CEDANA_LOG_LEVEL="${CEDANA_LOG_LEVEL:-info}" \
-            -e CEDANA_CHECKPOINT_DIR="${CEDANA_CHECKPOINT_DIR:-cedana://}" \
-            -e CEDANA_SLURM_UNPRIVILEGED="${CEDANA_SLURM_UNPRIVILEGED:-0}" \
-            -e CEDANA_GPU_DEDUP_ENABLED="${CEDANA_GPU_DEDUP_ENABLED:-false}" \
-            "$c" "$container_cedana_bin" --merge-config version ||
-            {
-                error_log "cedana --merge-config failed on $c"
-                return 1
-            }
-
-        docker exec -d \
-            -e CEDANA_URL="${CEDANA_URL:-}" \
-            -e CEDANA_AUTH_TOKEN="${CEDANA_AUTH_TOKEN:-}" \
-            -e CEDANA_ADDRESS="/run/cedana.sock" \
-            -e CEDANA_PROTOCOL="unix" \
-            -e CEDANA_CLIENT_WAIT_FOR_READY="true" \
-            -e CEDANA_BIN="$container_cedana_bin" \
-            -e CEDANA_PLUGINS_LIB_DIR="/usr/local/lib" \
-            -e CEDANA_PLUGINS_BIN_DIR="/usr/local/bin" \
-            -e CEDANA_LOG_LEVEL="${CEDANA_LOG_LEVEL:-info}" \
-            -e CEDANA_CHECKPOINT_DIR="${CEDANA_CHECKPOINT_DIR:-cedana://}" \
-            -e CEDANA_SLURM_UNPRIVILEGED="${CEDANA_SLURM_UNPRIVILEGED:-0}" \
-            "$c" bash -c "\"$container_cedana_bin\" daemon start \
-                >/var/log/cedana.log 2>&1"
-    done
-
-    debug_log "Waiting for cedana daemon socket on all nodes..."
-    for c in "${all_containers[@]}"; do
-        local waited=0
-        while [ "$waited" -lt 30 ]; do
-            docker exec "$c" test -S /run/cedana.sock 2>/dev/null && break
-            sleep 1
-            waited=$((waited + 1))
-        done
-        if [ "$waited" -ge 30 ]; then
-            error_log "cedana socket not ready on $c after 30s"
-            docker exec "$c" tail -20 /var/log/cedana.log 2>/dev/null || true
-            return 1
-        fi
-        debug_log "  $c: cedana socket ready (${waited}s)"
-    done
-
     debug_log "Restarting SLURM services to load the Cedana plugin..."
     _restart_slurm_daemons || return 1
 
-    debug_log "Restarting cedana daemon on all nodes (post-SLURM restart)..."
-    for c in "${all_containers[@]}"; do
-        docker exec "$c" bash -c "
-            pkill -f 'cedana daemon' 2>/dev/null || true
-            sleep 1
-            rm -f /run/cedana.sock
-        " || true
-
-        docker exec -d \
-            -e CEDANA_URL="${CEDANA_URL:-}" \
-            -e CEDANA_AUTH_TOKEN="${CEDANA_AUTH_TOKEN:-}" \
-            -e CEDANA_ADDRESS="/run/cedana.sock" \
-            -e CEDANA_PROTOCOL="unix" \
-            -e CEDANA_CLIENT_WAIT_FOR_READY="true" \
-            -e CEDANA_BIN="$container_cedana_bin" \
-            -e CEDANA_PLUGINS_LIB_DIR="/usr/local/lib" \
-            -e CEDANA_PLUGINS_BIN_DIR="/usr/local/bin" \
-            -e CEDANA_LOG_LEVEL="${CEDANA_LOG_LEVEL:-info}" \
-            -e CEDANA_CHECKPOINT_DIR="${CEDANA_CHECKPOINT_DIR:-cedana://}" \
-            -e CEDANA_SLURM_UNPRIVILEGED="${CEDANA_SLURM_UNPRIVILEGED:-0}" \
-            "$c" bash -c "\"$container_cedana_bin\" daemon start \
-                >/var/log/cedana.log 2>&1"
-    done
-
-    debug_log "Waiting for cedana daemon socket on all nodes (post-SLURM)..."
-    for c in "${all_containers[@]}"; do
-        local waited=0
-        while [ "$waited" -lt 30 ]; do
-            docker exec "$c" test -S /run/cedana.sock 2>/dev/null && break
-            sleep 1
-            waited=$((waited + 1))
-        done
-        if [ "$waited" -ge 30 ]; then
-            error_log "cedana socket not ready on $c after 30s (post-restart)"
-            docker exec "$c" tail -20 /var/log/cedana.log 2>/dev/null || true
-            return 1
-        fi
-        debug_log "  $c: cedana socket ready post-restart (${waited}s)"
-    done
-
-    local cluster_id="${CEDANA_CLUSTER_ID:-${SLURM_CLUSTER_ID:-}}"
-    cluster_id="${cluster_id//\"/}"
-
-    if [ -n "$cluster_id" ]; then
-        debug_log "Starting cedana-slurm daemon on compute nodes..."
-        for c in "${compute_containers[@]}"; do
-            docker exec "$c" bash -c "pkill -x cedana-slurm 2>/dev/null || true"
-            docker exec -d \
-                -e CEDANA_URL="${CEDANA_URL:-}" \
-                -e CEDANA_AUTH_TOKEN="${CEDANA_AUTH_TOKEN:-}" \
-                -e CEDANA_CLUSTER_ID="$cluster_id" \
-                -e CEDANA_SLURM_BIN="${CEDANA_SLURM_BIN:-/usr/bin/cedana-slurm}" \
-                -e CEDANA_LOG_LEVEL="${CEDANA_LOG_LEVEL:-debug}" \
-                "$c" bash -c \
-                '/usr/local/bin/cedana-slurm daemon start >/var/log/cedana-slurm.log 2>&1' ||
-                {
-                    error_log "Failed to launch cedana-slurm on $c"
-                    return 1
-                }
-        done
-
-        sleep 3
-        for c in "${compute_containers[@]}"; do
-            if docker exec "$c" pgrep -f 'cedana-slurm daemon' &>/dev/null; then
-                debug_log "  $c: cedana-slurm daemon running"
-            else
-                error_log "cedana-slurm daemon failed to start on $c"
-                docker exec "$c" tail -20 /var/log/cedana-slurm.log 2>/dev/null || true
-                return 1
-            fi
-        done
-    else
-        debug_log "Skipping cedana-slurm daemon startup on compute nodes: cluster ID not set yet"
-    fi
-
-    wait_for_slurm_ready 180
+    wait_for_slurm_ready 180 || return 1
+    wait_for_slurm_agents 120 || return 1
     info_log "Cedana installed and SLURM cluster is ready"
 }
 
-start_cedana_slurm_daemon() {
-    local cluster_id="${CEDANA_CLUSTER_ID:-${SLURM_CLUSTER_ID:-}}"
-    cluster_id="${cluster_id//\"/}"
+# Sets Cedana up on one node as install-release.sh does, from the binaries and plugins already in
+# the shared /usr/local: config slurm.spoke, then the node's agent, which serves the spoke's door,
+# then cedana slurm setup (the SPANK plugin, the daemon, and the agent again) through that door.
+_setup_cedana_on_node() {
+    local c="$1" role="$2"
 
-    if [ -z "$cluster_id" ]; then
-        error_log "SLURM cluster ID is required to start cedana-slurm daemon"
-        error_log "Set SLURM_CLUSTER_ID or CEDANA_CLUSTER_ID before calling start_cedana_slurm_daemon"
-        return 1
+    docker exec "$c" mkdir -p /etc/cedana
+    docker exec \
+        -e CEDANA_SLURM_SPOKE="$(slurm_spoke_address)" \
+        -e CEDANA_SLURM_UNPRIVILEGED="${CEDANA_SLURM_UNPRIVILEGED:-0}" \
+        -e CEDANA_LOG_LEVEL="${CEDANA_LOG_LEVEL:-debug}" \
+        -e CEDANA_CRIU_MANAGE_CGROUPS="ignore" \
+        -e CEDANA_GPU_DEDUP_ENABLED="${CEDANA_GPU_DEDUP_ENABLED:-false}" \
+        -e CEDANA_PLUGINS_LIB_DIR="/usr/local/lib" \
+        -e CEDANA_PLUGINS_BIN_DIR="/usr/local/bin" \
+        "$c" /usr/local/bin/cedana --merge-config version >/dev/null ||
+        {
+            error_log "cedana --merge-config failed on $c"
+            return 1
+        }
+
+    if [ "$role" = worker ]; then
+        # Where the spoke has this node keep checkpoints; a job's user writes there when unprivileged
+        docker exec "$c" install -d -m 1777 "$SLURM_SPOKE_STORAGE"
     fi
 
-    debug_log "Starting cedana-slurm daemon on SLURM nodes..."
-
-    local targets=("$SLURM_CONTROLLER_CONTAINER")
-    # shellcheck disable=SC2207 # container names have no spaces: splitting is intended
-    local compute_containers=($(_slurm_compute_containers))
-    targets+=("${compute_containers[@]}")
-
-    if [ -n "${CEDANA_SLURM_BIN:-}" ] && [ -f "$CEDANA_SLURM_BIN" ]; then
-        local daemon_install_stage="/tmp/cedana-slurm-install"
-        if ! docker exec "$SLURM_CONTROLLER_CONTAINER" bash -c "rm -rf '$daemon_install_stage' && mkdir -p '$daemon_install_stage/bin'"; then
-            error_log "Failed to prepare cedana-slurm install staging directory in $SLURM_CONTROLLER_CONTAINER"
+    docker exec "$c" bash -c '
+        set -euo pipefail
+        rm -f /etc/cedana/door.env
+        /usr/local/bin/cedana-slurm agent install --node-role "$1"
+        for _ in $(seq 30); do
+            [ -s /etc/cedana/door.env ] && exit 0
+            sleep 1
+        done
+        echo "the agent wrote no /etc/cedana/door.env in 30s" >&2
+        exit 1
+    ' _ "$role" >&"${OUTPUT_FD}" 2>&1 ||
+        {
+            error_log "The Cedana agent did not start on $c"
+            docker exec "$c" tail -30 /var/log/cedana-slurm.log 2>/dev/null || true
             return 1
-        fi
-        if ! docker cp "$CEDANA_SLURM_BIN" "${SLURM_CONTROLLER_CONTAINER}:${daemon_install_stage}/bin/cedana-slurm"; then
-            error_log "Failed to stage CEDANA_SLURM_BIN into $SLURM_CONTROLLER_CONTAINER"
-            return 1
-        fi
-        if ! docker exec "$SLURM_CONTROLLER_CONTAINER" install -m 0755 "${daemon_install_stage}/bin/cedana-slurm" /usr/local/bin/cedana-slurm; then
-            error_log "Failed to install CEDANA_SLURM_BIN into $SLURM_CONTROLLER_CONTAINER"
-            return 1
-        fi
-    fi
+        }
 
-    for c in "${targets[@]}"; do
-        docker exec "$c" bash -c '
+    docker exec \
+        -e CEDANA_PLUGINS_BUILDS="local" \
+        -e CEDANA_PLUGINS_LOCAL_SEARCH_PATH="/usr/local/lib:/usr/local/bin" \
+        -e CEDANA_PLUGINS_LIB_DIR="/usr/local/lib" \
+        -e CEDANA_PLUGINS_BIN_DIR="/usr/local/bin" \
+        -e CEDANA_SLURM_NODE_ROLE="$role" \
+        "$c" bash -c '
             set -euo pipefail
-            test -x /usr/local/bin/cedana-slurm
-            install -m 0755 /usr/local/bin/cedana-slurm /usr/bin/cedana-slurm
-            install -m 0755 /usr/local/bin/cedana-slurm /usr/sbin/cedana-slurm
-            test -x /usr/bin/cedana-slurm
-            test -x /usr/sbin/cedana-slurm
-        ' ||
-            {
-                error_log "cedana-slurm binary install/verification failed in $c"
-                return 1
-            }
-    done
-
-    for c in "${targets[@]}"; do
-        docker exec "$c" mkdir -p /etc/cedana
-        docker exec \
-            -e CEDANA_CLUSTER_ID="$cluster_id" \
-            "$c" /usr/local/bin/cedana --merge-config version ||
-            {
-                error_log "Failed to persist CEDANA_CLUSTER_ID into config on $c"
-                return 1
-            }
-    done
-
-    debug_log "Waiting for slurm accounting DB before starting cedana-slurm daemon..."
-    local db_ready=false
-    for i in $(seq 1 45); do
-        if docker exec "$SLURM_CONTROLLER_CONTAINER" mysqladmin ping --silent &>/dev/null \
-            && docker exec "$SLURM_CONTROLLER_CONTAINER" test -r /etc/slurm/slurmdbd.conf \
-            && slurm_exec sacctmgr show cluster -n &>/dev/null; then
-            db_ready=true
-            break
-        fi
-        sleep 2
-    done
-    if [ "$db_ready" = false ]; then
-        error_log "slurm accounting DB not reachable after 90s; cedana-slurm SyncJobs would be disabled"
-        docker exec "$SLURM_CONTROLLER_CONTAINER" tail -30 /var/log/slurm/slurmdbd.log 2>/dev/null || true
-        return 1
-    fi
-
-    for c in "${targets[@]}"; do
-        docker exec "$c" bash -c "pkill -x cedana-slurm 2>/dev/null || true"
-        docker exec -d \
-            -e CEDANA_URL="${CEDANA_URL:-}" \
-            -e CEDANA_AUTH_TOKEN="${CEDANA_AUTH_TOKEN:-}" \
-            -e CEDANA_CLUSTER_ID="$cluster_id" \
-            -e CEDANA_SLURM_BIN="${CEDANA_SLURM_BIN:-/usr/bin/cedana-slurm}" \
-            -e CEDANA_LOG_LEVEL="${CEDANA_LOG_LEVEL:-debug}" \
-            "$c" \
-            bash -c '/usr/local/bin/cedana-slurm daemon start >/var/log/cedana-slurm.log 2>&1' ||
-            {
-                error_log "Failed to launch cedana-slurm daemon on $c"
-                return 1
-            }
-    done
-
-    sleep 3
-    for c in "${targets[@]}"; do
-        if docker exec "$c" pgrep -f 'cedana-slurm daemon' &>/dev/null; then
-            debug_log "  $c: cedana-slurm daemon running"
-        else
-            error_log "cedana-slurm daemon failed to start on $c"
-            docker exec "$c" tail -20 /var/log/cedana-slurm.log 2>/dev/null || true
+            set -a
+            . /etc/cedana/door.env
+            set +a
+            cedana slurm setup --node-role "$1"
+        ' _ "$role" >&"${OUTPUT_FD}" 2>&1 ||
+        {
+            error_log "cedana slurm setup --node-role $role failed on $c"
             return 1
-        fi
-    done
+        }
 }
 
 ##############################
@@ -1584,8 +1353,6 @@ setup_slurm_unprivileged_user() {
     local uid="${SLURM_SUBMIT_UID:-2000}"
     # shellcheck disable=SC2207 # container names have no spaces: splitting is intended
     local all_nodes=("$SLURM_CONTROLLER_CONTAINER" "$(slurm_submission_container)" $(_slurm_compute_containers) $(_slurm_login_containers))
-    # shellcheck disable=SC2207 # container names have no spaces: splitting is intended
-    local compute_nodes=($(_slurm_compute_containers))
 
     info_log "Creating unprivileged submit user '$user' (uid $uid) on cluster nodes..."
 
@@ -1597,10 +1364,6 @@ setup_slurm_unprivileged_user() {
             error_log "Failed to create submit user '$user' in $c"
             return 1
         }
-    done
-
-    for c in "${compute_nodes[@]}"; do
-        docker exec "$c" bash -c "touch /var/log/cedana-slurm.log && chmod 666 /var/log/cedana-slurm.log" || true
     done
 
     slurm_exec sacctmgr -i add user "$user" Account=default 2>/dev/null || true

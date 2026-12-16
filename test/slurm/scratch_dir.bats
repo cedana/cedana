@@ -4,7 +4,6 @@
 
 load ../helpers/utils
 load ../helpers/slurm
-load ../helpers/slurm_propagator
 
 ##############################
 # Scratch Directories        #
@@ -233,9 +232,9 @@ _check_scratch_job() {
         sleep 2
     done
     slurm_submit_exec scontrol release "$job"
-    # The checks need the restored workload, not attempt 0's, whose line the monitor logged first.
+    # The checks need the restored workload, not attempt 0's.
     _wait_requeued_started "$job" attempt=1 start=restore
-    _wait_monitor_logged "$job" 120 "workload running" attempt=1
+    _wait_workload "$job" 120
     _run_job_checks post-restore "$job" _check_scratch
 }
 
@@ -247,7 +246,7 @@ _check_scratch_job() {
     wait_for_slurm_job_state "$job" RUNNING 90
     slurm_exec scontrol requeue "$job"
     _wait_requeued_started "$job" attempt=1 start=fresh
-    _wait_monitor_logged "$job" 60 "workload running" attempt=1
+    _wait_workload "$job" 60
 
     local host pid
     host="$(_get_batch_host "$job")"
@@ -279,7 +278,7 @@ _check_scratch_job() {
         error_log "sbatch --cedana-restore-job=$first: $output"
         return 1
     }
-    _wait_monitor_logged "$job" 120 "workload running" attempt=0
+    _wait_workload "$job" 120
 
     slurm_submit_exec scancel -b -s USR1 "$job"
     _wait_monitor_logged "$job" 120 "attempt ended" attempt=0 held=true
@@ -289,7 +288,7 @@ _check_scratch_job() {
     done
     slurm_submit_exec scontrol release "$job"
     _wait_requeued_started "$job" attempt=1 start=restore source=own
-    _wait_monitor_logged "$job" 120 "workload running" attempt=1
+    _wait_workload "$job" 120
     _run_job_checks post-restore "$job" _check_scratch
 }
 

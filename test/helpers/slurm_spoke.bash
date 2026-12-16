@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+
+######################################
+### Cedana Spoke Helpers for SLURM ###
+######################################
+#
+# A SLURM cluster's Cedana API is its spoke, which runs on one compute node (SLURM_SPOKE_CONTAINER).
+# Every node's agent (cedana-slurm agent) connects to it, and callers prove who they are with
+# MUNGE: a fresh `munge -s cedana-spoke` credential per request, as the bearer token. Calls here are
+# made from inside the spoke's node, as root, who administers the cluster.
+
+SLURM_SPOKE_API_PORT=8090
+SLURM_SPOKE_GRPC_PORT=8091
+SLURM_SPOKE_CA=/etc/cedana/spoke-ca.crt
+# Where the spoke has the nodes keep checkpoints. Each node writes to its own disk, so a checkpoint
+# restores on the node that took it; the tests run one compute node.
+SLURM_SPOKE_STORAGE="${SLURM_SPOKE_STORAGE:-/var/lib/cedana/checkpoints}"
+
+# The compute node the spoke runs on: the first one.
+slurm_spoke_container() {
+    _slurm_compute_containers | awk '{print $1}'
+}
+
+# config slurm.spoke of every node: the spoke's node, by its hostname, and its gRPC port.
+slurm_spoke_address() {
+    echo "$(slurm_spoke_container):$SLURM_SPOKE_GRPC_PORT"
+}
+
+# Starts the spoke on its node as a service, unenrolled: it serves this cluster alone. The binary
+# comes from CEDANA_SPOKE_BIN, or else is taken out of the propagator image CEDANA_SPOKE_IMAGE.
+start_slurm_spoke() {
+    local spoke container
+    container="$(slurm_spoke_container)"
+    spoke="${CEDANA_SPOKE_BIN:-}"
+    if [ -z "$spoke" ] && [ -n "${CEDANA_SPOKE_IMAGE:-}" ]; then
+        local id
+        spoke="$(mktemp -d)/cedana-spoke"
+        id="$(docker create "$CEDANA_SPOKE_IMAGE")" &&
+            docker cp "$id:/usr/local/bin/spoke" "$spoke" &&
+            docker rm "$id" >/dev/null || {
+            error_log "Could not take the spoke out of $CEDANA_SPOKE_IMAGE"
+            return 1
+        }
+    fi
+    if [ -z "$spoke" ] || [ ! -f "$spoke" ]; then
+        error_log "No spoke binary: set CEDANA_SPOKE_BIN, or CEDANA_SPOKE_IMAGE to a cedana-propagator image"
+        return 1
+    fi
+
+    info_log "Starting the spoke on $container..."
+    docker cp "$spoke" "$container:/usr/local/sbin/cedana-spoke" &&
+        docker exec "$container" chmod 0755 /usr/local/sbin/cedana-spoke || {
+        error_log "Could not install the spoke on $container"
+        return 1
+    }
+    docker exec -e STORAGE="$SLURM_SPOKE_STORAGE" -e HOST="$container" -e PORT="$SLURM_SPOKE_GRPC_PORT" \
+        "$container" bash -c '
+        set -euo pipefail
+        mkdir -p /etc/cedana
+        cat >/etc/systemd/system/cedana-spoke.service <<EOF
+[Unit]
+Description=Cedana spoke
+After=network-online.target munge.service
+
+[Service]
+ExecStart=/usr/local/sbin/cedana-spoke --platform=slurm --grpc-listen=:${PORT} --host-names=${HOST} --storage=${STORAGE}
+User=root
+Restart=always
+RestartSec=5
+StandardOutput=append:/var/log/cedana-spoke.log
+StandardError=append:/var/log/cedana-spoke.log
+
+[Install]
+WantedBy=multi-user.target
+EOF
+        systemctl daemon-reload
+        systemctl enable cedana-spoke.service >/dev/null 2>&1
+        systemctl restart cedana-spoke.service
+    ' || {
+        error_log "Could not start the spoke on $container"
+        return 1
+    }
+
+    local waited=0
+    while [ "$waited" -lt 60 ]; do
+        docker exec "$container" curl -fsk "https://localhost:$SLURM_SPOKE_API_PORT/slurm/ca" >/dev/null 2>&1 && break
+        sleep 2
+        waited=$((waited + 2))
+    done
+    if [ "$waited" -ge 60 ]; then
+        error_log "The spoke on $container did not answer within 60s"
+        docker exec "$container" tail -40 /var/log/cedana-spoke.log 2>/dev/null || true
+        return 1
+    fi
+    debug_log "The spoke answers on $container (${waited}s)"
+}
+
+# Waits until the agent of every compute node is connected to the spoke.
+wait_for_slurm_agents() {
+    local timeout="${1:-120}" c node waited=0 missing
+    while [ "$waited" -lt "$timeout" ]; do
+        missing=""
+        for c in $(_slurm_compute_containers); do
+            node="$(docker exec "$c" hostname -s)"
+            slurm_spoke_api GET /nodes 2>/dev/null |
+                jq -e --arg n "$node" '[.nodes[]? | select(.name == $n and .ready)] | length > 0' >/dev/null 2>&1 ||
+                missing+=" $node"
+        done
+        [ -z "$missing" ] && return 0
+        sleep 3
+        waited=$((waited + 3))
+    done
+    error_log "The agents of$missing did not connect to the spoke within ${timeout}s"
+    slurm_spoke_api GET /nodes || true
+    for c in $(_slurm_compute_containers); do
+        docker exec "$c" tail -30 /var/log/cedana-slurm.log 2>/dev/null || true
+    done
+    docker exec "$(slurm_spoke_container)" tail -40 /var/log/cedana-spoke.log 2>/dev/null || true
+    return 1
+}
+
+# Calls the spoke's API of this cluster as root, and prints the answer. Fails, printing the answer
+# to stderr, unless the spoke answered 2xx.
+#   slurm_spoke_api <method> <path under /v1/clusters/local> [json body]
+slurm_spoke_api() {
+    local method="$1" path="$2" body="${3:-}" out code
+    out="$(docker exec -e METHOD="$method" -e URL="https://localhost:$SLURM_SPOKE_API_PORT/v1/clusters/local$path" \
+        -e BODY="$body" -e CA="$SLURM_SPOKE_CA" "$(slurm_spoke_container)" bash -c '
+        args=(-sS -X "$METHOD" --cacert "$CA" -H "Authorization: Bearer $(munge -s cedana-spoke)" -w "\n%{http_code}")
+        [ -n "$BODY" ] && args+=(-H "Content-Type: application/json" -d "$BODY")
+        curl "${args[@]}" "$URL"
+    ' 2>&1)" || {
+        echo "$out" >&2
+        return 1
+    }
+    code="${out##*$'\n'}"
+    out="${out%$'\n'*}"
+    if [[ "$code" != 2?? ]]; then
+        echo "HTTP $code: $out" >&2
+        return 1
+    fi
+    echo "$out"
+}
+
+# Asks the spoke to checkpoint a job, and prints the operation's id. A job is checkpointable once
+# its monitor has registered with its node's agent, a moment after it starts: until then the spoke
+# refuses, so this retries for a while.
+checkpoint_slurm_job() {
+    local job="$1" timeout="${2:-60}" waited=0 out
+    while :; do
+        if out="$(slurm_spoke_api POST /operations:checkpoint "{\"workload_id\": \"$job\"}" 2>&1)"; then
+            jq -r '.id' <<<"$out"
+            return 0
+        fi
+        if [ "$waited" -ge "$timeout" ]; then
+            error_log "The spoke did not checkpoint job $job: $out"
+            return 1
+        fi
+        debug_log "Checkpoint of job $job refused, retrying: $out"
+        sleep 3
+        waited=$((waited + 3))
+    done
+}
+
+# Prints an operation, as the spoke has it.
+slurm_operation() {
+    slurm_spoke_api GET "/operations/$1"
+}
+
+# Waits for an operation to succeed; fails as soon as it ends otherwise.
+wait_for_slurm_operation() {
+    local id="$1" timeout="${2:-300}" waited=0 op state
+    while [ "$waited" -lt "$timeout" ]; do
+        if op="$(slurm_operation "$id" 2>&1)"; then
+            state="$(jq -r '.state // empty' <<<"$op")"
+            case "$state" in
+            OPERATION_STATE_SUCCEEDED)
+                debug_log "Operation $id succeeded"
+                return 0
+                ;;
+            OPERATION_STATE_FAILED | OPERATION_STATE_CANCELLED | OPERATION_STATE_TIMED_OUT)
+                error_log "Operation $id ended $state: $(jq -c '{failureReason, message, stages}' <<<"$op")"
+                return 1
+                ;;
+            esac
+        fi
+        sleep 3
+        waited=$((waited + 3))
+    done
+    error_log "Operation $id did not end within ${timeout}s (state ${state:-unknown})"
+    [ -n "${op:-}" ] && echo "$op" >&2
+    return 1
+}
+
+# Asks the spoke to restore a checkpoint, which it submits as a new job of the checkpointed job's
+# user; prints the restore operation.
+restore_slurm_checkpoint() {
+    slurm_spoke_api POST /operations:restore "{\"checkpoint_id\": \"$1\"}"
+}
+
+# Prints the operations of a job, newest first, one JSON object a line.
+slurm_job_operations() {
+    slurm_spoke_api GET "/operations?workload_id=$1" | jq -c '.operations[]?'
+}

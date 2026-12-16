@@ -183,6 +183,22 @@ jobs:
           name: ${{ fromJSON(inputs.slurm_versions)[0] }}-amd64
           path: slurm-bin
 
+      # The spoke is the cedana-propagator image (download.yml's propagator_version)
+      - name: Download spoke digest
+        id: spoke
+        continue-on-error: true # without download.yml's propagator image, the latest one of main
+        uses: actions/download-artifact@v7
+        with:
+          name: propagator-digests-amd64
+          path: /tmp/propagator-digests
+
+      - name: Download spoke image name
+        if: steps.spoke.outcome == 'success'
+        uses: actions/download-artifact@v7
+        with:
+          name: propagator-image-name
+          path: /tmp/propagator-image-name
+
       - name: Extract cedana-slurm
         run: mv slurm-bin/cedana-slurm cedana-slurm
 
@@ -199,9 +215,7 @@ jobs:
           cp ./criu /tmp/cedana-preflight-bin/criu
           sudo cp ./cedana /usr/local/bin/cedana
           sudo -E cedana plugin install criu
-          sudo -E cedana plugin install \
-            runc \
-            storage/cedana
+          sudo -E cedana plugin install runc
 
       - name: Install slurm binaries
         run: |
@@ -234,7 +248,6 @@ jobs:
       - name: Setup SLURM cluster
         shell: bash
         env:
-          CEDANA_CHECKPOINT_DIR: cedana://ci
           CEDANA_BIN: /tmp/cedana-preflight-bin/cedana
           CRIU_BIN: /tmp/cedana-preflight-bin/criu
           CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
@@ -255,18 +268,24 @@ jobs:
             echo "Prebaked node image $NODE_IMAGE unavailable; building SLURM from source"
           fi
 
+          if [ -f /tmp/propagator-image-name/name.txt ]; then
+            export CEDANA_SPOKE_IMAGE="$(head -n 1 /tmp/propagator-image-name/name.txt)@sha256:$(ls /tmp/propagator-digests | head -n 1)"
+          else
+            export CEDANA_SPOKE_IMAGE=cedana/cedana-propagator-test:main
+          fi
+          docker pull -q "$CEDANA_SPOKE_IMAGE"
+
           setup_slurm_cluster
           install_cedana_in_slurm
 
       - name: Run ANSIBLE tests
         env:
-          CEDANA_CHECKPOINT_DIR: cedana://ci
           CEDANA_BIN: /usr/local/bin/cedana
           CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
           CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
           GPU: "0"
           # Set so setup_suite skips its own cluster setup
-          SLURM_CLUSTER_ID: ansible-test
+          SLURM_CLUSTER_READY: "1"
         run: |
           set +e
           make test-slurm \
@@ -432,6 +451,22 @@ jobs:
           name: ${{ matrix.slurm }}-amd64
           path: slurm-bin
 
+      # The spoke is the cedana-propagator image (download.yml's propagator_version)
+      - name: Download spoke digest
+        id: spoke
+        continue-on-error: true # without download.yml's propagator image, the latest one of main
+        uses: actions/download-artifact@v7
+        with:
+          name: propagator-digests-amd64
+          path: /tmp/propagator-digests
+
+      - name: Download spoke image name
+        if: steps.spoke.outcome == 'success'
+        uses: actions/download-artifact@v7
+        with:
+          name: propagator-image-name
+          path: /tmp/propagator-image-name
+
       - name: Extract cedana-slurm
         run: mv slurm-bin/cedana-slurm cedana-slurm
 
@@ -476,10 +511,7 @@ jobs:
           cp ./criu /tmp/cedana-preflight-bin/criu
           sudo cp ./cedana /usr/local/bin/cedana
           sudo -E cedana plugin install criu
-          sudo -E cedana plugin install \
-            runc \
-            storage/cedana \
-            storage/s3
+          sudo -E cedana plugin install runc
           if [ "$GPU" = "true" ]; then
             sudo -E cedana plugin install gpu
           fi
@@ -526,8 +558,6 @@ jobs:
             for f in \
               /usr/local/bin/cedana \
               /usr/local/bin/cedana-slurm \
-              /usr/local/lib/libcedana-storage-cedana.so \
-              /usr/local/lib/libcedana-storage-s3.so \
               /usr/local/lib/libcedana-runc.so \
               /usr/local/lib/libcedana-slurm.so
             do
@@ -562,7 +592,6 @@ jobs:
       - name: Setup SLURM cluster
         shell: bash
         env:
-          CEDANA_CHECKPOINT_DIR: cedana://ci
           CEDANA_BIN: /tmp/cedana-preflight-bin/cedana
           CRIU_BIN: /tmp/cedana-preflight-bin/criu
           CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
@@ -587,6 +616,13 @@ jobs:
             echo "Prebaked node image $NODE_IMAGE unavailable; building SLURM from source"
           fi
 
+          if [ -f /tmp/propagator-image-name/name.txt ]; then
+            export CEDANA_SPOKE_IMAGE="$(head -n 1 /tmp/propagator-image-name/name.txt)@sha256:$(ls /tmp/propagator-digests | head -n 1)"
+          else
+            export CEDANA_SPOKE_IMAGE=cedana/cedana-propagator-test:main
+          fi
+          docker pull -q "$CEDANA_SPOKE_IMAGE"
+
           setup_slurm_cluster
           setup_slurm_accounting
           install_cedana_in_slurm
@@ -594,7 +630,6 @@ jobs:
       - name: Setup SLURM samples
         shell: bash
         env:
-          CEDANA_CHECKPOINT_DIR: cedana://ci
           CEDANA_BIN: /usr/local/bin/cedana
           CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
           CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
@@ -604,11 +639,10 @@ jobs:
           source test/helpers/slurm_setup.bash
           setup_slurm_samples
 
-      - name: Register SLURM cluster and start daemon
-        id: register
+      - name: Prepare SLURM tests
+        id: prepare
         shell: bash
         env:
-          CEDANA_CHECKPOINT_DIR: cedana://ci
           CEDANA_BIN: /usr/local/bin/cedana
           CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
           CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
@@ -616,22 +650,14 @@ jobs:
         run: |
           source test/helpers/utils.bash
           source test/helpers/slurm_setup.bash
-          source test/helpers/slurm_propagator.bash
-
-          CLUSTER_NAME="test-slurm-$(date +%s%N)"
-          SLURM_CLUSTER_ID=$(register_slurm_cluster "$CLUSTER_NAME")
-          echo "SLURM_CLUSTER_ID=$SLURM_CLUSTER_ID" >> $GITHUB_ENV
-          echo "CEDANA_CLUSTER_ID=$SLURM_CLUSTER_ID" >> $GITHUB_ENV
-          echo "CLUSTER_NAME=$CLUSTER_NAME" >> $GITHUB_ENV
 
           setup_slurm_unprivileged_user
-          start_cedana_slurm_daemon
-          validate_slurm_propagator
+          # The test steps use this cluster rather than set up their own
+          echo "SLURM_CLUSTER_READY=1" >> "$GITHUB_ENV"
 
       - name: Run SLURM tests
         if: matrix.suite == 'samples'
         env:
-          CEDANA_CHECKPOINT_DIR: cedana://ci
           CEDANA_BIN: /usr/local/bin/cedana
           CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
           SLURM_SAMPLES_DIR: ${{ github.workspace }}/cedana-samples/slurm
@@ -683,9 +709,8 @@ jobs:
           exit "$test_exit_code"
 
       - name: Run SLURM preemption tests
-        if: ${{ !cancelled() && steps.register.outcome == 'success' && matrix.suite == 'preemption' }}
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && matrix.suite == 'preemption' }}
         env:
-          CEDANA_CHECKPOINT_DIR: cedana://ci
           CEDANA_BIN: /usr/local/bin/cedana
           CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
           SLURM_SAMPLES_DIR: ${{ github.workspace }}/cedana-samples/slurm
@@ -736,9 +761,8 @@ jobs:
       # The unprivileged tag marks tests that need an ordinary user (two users on one node), not
       # the mode: they run on both legs.
       - name: Run SLURM unprivileged tests
-        if: ${{ !cancelled() && steps.register.outcome == 'success' && matrix.suite == 'samples' }}
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && matrix.suite == 'samples' }}
         env:
-          CEDANA_CHECKPOINT_DIR: cedana://ci
           CEDANA_BIN: /usr/local/bin/cedana
           CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
           SLURM_SAMPLES_DIR: ${{ github.workspace }}/cedana-samples/slurm
@@ -787,9 +811,8 @@ jobs:
 
       # Restarts SLURM with a different config, so it runs on a cluster of its own.
       - name: Run SLURM namespace tests
-        if: ${{ !cancelled() && steps.register.outcome == 'success' && matrix.suite == 'namespace' }}
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && matrix.suite == 'namespace' }}
         env:
-          CEDANA_CHECKPOINT_DIR: cedana://ci
           CEDANA_BIN: /usr/local/bin/cedana
           CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
           SLURM_SAMPLES_DIR: ${{ github.workspace }}/cedana-samples/slurm
@@ -896,6 +919,7 @@ jobs:
             for f in \
               /var/log/cedana.log \
               /var/log/cedana-slurm.log \
+              /var/log/cedana-spoke.log \
               /var/log/slurm/slurmctld.log \
               /var/log/slurm/slurmd.log \
               /var/log/slurm/slurmdbd.log \
