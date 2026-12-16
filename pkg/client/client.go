@@ -15,6 +15,7 @@ import (
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/config"
 	cedana_io "github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/metrics"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/utils"
 	"google.golang.org/grpc"
@@ -50,6 +51,18 @@ func New(address, protocol string) (*Client, error) {
 		opts,
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(MAX_MSG_SIZE)),
 	)
+
+	// A process run for an operation (the runtime's `cedana restore`) names it on every call.
+	if op := os.Getenv(metrics.OPERATION_ENV); op != "" {
+		opts = append(opts,
+			grpc.WithChainUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+				return invoker(metrics.WithOperation(ctx, op), method, req, reply, cc, opts...)
+			}),
+			grpc.WithChainStreamInterceptor(func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+				return streamer(metrics.WithOperation(ctx, op), desc, cc, method, opts...)
+			}),
+		)
+	}
 
 	protocol = strings.ToLower(protocol)
 

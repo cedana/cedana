@@ -23,6 +23,7 @@ import (
 	"github.com/cedana/cedana/pkg/barrier"
 	"github.com/cedana/cedana/pkg/client"
 	"github.com/cedana/cedana/pkg/manifest"
+	"github.com/cedana/cedana/pkg/metrics"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/restorereport"
 	"github.com/cedana/cedana/pkg/version"
@@ -399,6 +400,7 @@ func (a *Agent) report(ctx context.Context, msg *apiv1.NodeMessage) {
 // dump returns where each task's dump was written.
 func (a *Agent) dump(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork) (paths []string, stages []*apiv1.Stage, err error) {
 	id := op.GetId()
+	ctx = metrics.WithOperation(ctx, id) // the daemon's spans name the operation
 	w := work.GetWorkload()
 	if len(w.GetExecutions()) != 1 {
 		return nil, nil, failed(apiv1.FailureReason_FAILURE_REASON_INTERNAL, "the work names %d executions, not one", len(w.GetExecutions()))
