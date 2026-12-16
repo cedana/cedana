@@ -262,16 +262,30 @@ _check_graph_siblings_job() {
 # Controller shutdown #
 #######################
 
+# Succeeds while the node has a GPU controller socket that wasn't in $2
+_new_controller_sockets() {
+    local host="$1" before="$2"
+    docker exec "$host" sh -c 'ls /tmp/cedana-gpu-controller-*.sock 2>/dev/null' |
+        grep -vxF -f <(printf '%s\n' "$before") | grep -q .
+}
+
 # Submits a job script that prints "END rc=<exit code>" last, checks it ends COMPLETED 0 and that
 # the node's daemon clears its GPU controller
 _check_gpu_job_script_completes() {
     local script="$1"
-    local job_id job_show exit_code host out_file output
+    local job_id job_show exit_code host out_file output before
+
+    before=$(for c in $(_slurm_compute_containers); do
+        docker exec "$c" sh -c 'ls /tmp/cedana-gpu-controller-*.sock 2>/dev/null' || true
+    done)
 
     job_id=$(slurm_submit_script "$script")
     [ -n "$job_id" ]
 
-    wait_for_slurm_job_state "$job_id" "COMPLETED" 300
+    wait_for_slurm_job_state "$job_id" "COMPLETED" 300 || {
+        cancel_slurm_job "$job_id"
+        return 1
+    }
 
     job_show=$(slurm_exec scontrol show job "$job_id")
     exit_code=$(grep -oP 'ExitCode=\K\S+' <<<"$job_show" | head -1)
@@ -283,7 +297,7 @@ _check_gpu_job_script_completes() {
     output=$(docker exec "$host" cat "$out_file")
     [[ "$output" == *"END rc=0"* ]]
 
-    wait_for_cmd_fail 60 docker exec "$host" sh -c 'ls /tmp/cedana-gpu-controller-*.sock'
+    wait_for_cmd_fail 60 _new_controller_sockets "$host" "$before"
 }
 
 # bats test_tags=run,samples
@@ -314,7 +328,7 @@ EOF
 #SBATCH --gres=gpu:1
 trap 'echo "END rc=$?"' EXIT
 gpu_smr/mem-throughput-saxpy >/dev/null || exit $?
-sleep 2
+sleep 12 # past the daemon's 10 s sync, so it finds the controller before the epilog removes its booking file
 timeout 60 gpu_smr/mem-throughput-saxpy >/dev/null || exit $?
 EOF
 
