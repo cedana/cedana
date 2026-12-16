@@ -49,6 +49,9 @@ helm_install_cedana() {
     }
     helm_cmd="$helm_cmd --set spoke.enrollment.token=$enrollment"
     helm_cmd="$helm_cmd --set spoke.enrollment.cloudUrl=$CEDANA_CLOUD_URL"
+    # Images come from the Cloud the cluster enrolls with, which knows its token
+    local registry="${CEDANA_CLOUD_URL#*://}"
+    helm_cmd="$helm_cmd --set imageRegistry=${registry%%/*}"
     helm_cmd="$helm_cmd --set config.logLevel=$CEDANA_LOG_LEVEL"
     helm_cmd="$helm_cmd --set config.checkpointDir=$CEDANA_CHECKPOINT_DIR"
     helm_cmd="$helm_cmd --set config.checkpointStreams=$CEDANA_CHECKPOINT_STREAMS"
