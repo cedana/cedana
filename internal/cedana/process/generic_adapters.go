@@ -44,11 +44,23 @@ func SetupIO[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[REQ, RE
 				}
 			}()
 		} else if types.Log(req) != "" {
-			outFile, err := os.OpenFile(types.Log(req), OUT_FILE_FLAGS, OUT_FILE_PERMS)
-			if err != nil {
-				return nil, status.Errorf(codes.Internal, "failed to open log file: %v", err)
+			outFile, openErr := os.OpenFile(types.Log(req), OUT_FILE_FLAGS, OUT_FILE_PERMS)
+			if openErr != nil {
+				return nil, status.Errorf(codes.Internal, "failed to open log file: %v", openErr)
 			}
-			defer outFile.Close()
+			// Closed once the job exits, as a runtime that copies its output (containerd)
+			// writes to it until then
+			defer func() {
+				if err != nil {
+					outFile.Close()
+					return
+				}
+				exited := code()
+				opts.WG.Go(func() {
+					<-exited
+					outFile.Close()
+				})
+			}()
 			err = os.Chown(types.Log(req), int(types.UID(req)), int(types.GID(req)))
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to change log file owner: %v", err)
