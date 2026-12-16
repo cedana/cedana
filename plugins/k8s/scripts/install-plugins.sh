@@ -12,6 +12,13 @@ CEDANA_PLUGINS_CRIU_INFINIBAND=${CEDANA_PLUGINS_CRIU_INFINIBAND:-"true"}
 CEDANA_CHECKPOINT_DIR=${CEDANA_CHECKPOINT_DIR:-"/tmp"}
 CEDANA_CHECKPOINT_STREAMS=${CEDANA_CHECKPOINT_STREAMS:-0}
 
+# Where the host shows its PCI devices and its NVIDIA driver. A test sets them to fake paths.
+PCI_DEVICES_DIR=${PCI_DEVICES_DIR:-/sys/bus/pci/devices}
+NVIDIA_PROC_GPUS=${NVIDIA_PROC_GPUS:-/proc/driver/nvidia/gpus}
+NVIDIA_CHROOT_DIR=${NVIDIA_CHROOT_DIR:-/run/driver/nvidia}
+NVIDIA_OPERATOR_LIBS=${NVIDIA_OPERATOR_LIBS:-/run/nvidia/driver/usr/lib/x86_64-linux-gnu}
+LDCONFIG=${LDCONFIG:-/sbin/ldconfig}
+
 # The CRIU plugins install to /usr/lib/criu, which is on the read-only root of Container-Optimized
 # OS: no CRIU plugins there. They serve NVIDIA GPUs and InfiniBand.
 if [ "${HOST_OS_ID:-}" = cos ]; then
@@ -42,7 +49,7 @@ PLUGINS_TO_REMOVE=""
 # Operator. A host with no PCI bus in /sys keeps the GPU plugin.
 has_no_nvidia_pci() {
     local vendor found=false
-    for vendor in /sys/bus/pci/devices/*/vendor; do
+    for vendor in "$PCI_DEVICES_DIR"/*/vendor; do
         [ -r "$vendor" ] || continue
         found=true
         [ "$(cat "$vendor")" = 0x10de ] && return 1
@@ -52,6 +59,46 @@ has_no_nvidia_pci() {
 if [ "$CEDANA_PLUGINS_GPU_VERSION" != "none" ] && has_no_nvidia_pci; then
     echo "No NVIDIA PCI device on this node, no GPU plugin"
     CEDANA_PLUGINS_GPU_VERSION=none
+fi
+
+# nvidia_driver_layout prints where the loaded NVIDIA driver keeps libcuda.so.1: "chroot"
+# ($NVIDIA_CHROOT_DIR, the GPU Operator's driver container), "ldconfig" (the linker cache of the
+# host) or "operator" ($NVIDIA_OPERATOR_LIBS, not in the linker cache yet). It returns 1 while the
+# driver or the library is not there.
+nvidia_driver_layout() {
+    [ -d "$NVIDIA_PROC_GPUS" ] || return 1
+    if [ -d "$NVIDIA_CHROOT_DIR" ]; then
+        echo chroot
+    # grep reads all of its input: with -q, ldconfig gets a SIGPIPE and pipefail fails the check
+    elif "$LDCONFIG" -p | grep libcuda.so.1 >/dev/null; then
+        echo ldconfig
+    elif [ -e "$NVIDIA_OPERATOR_LIBS/libcuda.so.1" ]; then
+        echo operator
+    else
+        return 1
+    fi
+}
+
+# wait_for_nvidia_driver waits up to CEDANA_GPU_DRIVER_WAIT_SECONDS for the driver. A node that an
+# autoscaler adds runs this script before the driver installer finishes, and a GPU plugin
+# installed with no driver fails its health check. Unset or 0: no wait, as before.
+wait_for_nvidia_driver() {
+    local max_wait="${CEDANA_GPU_DRIVER_WAIT_SECONDS:-0}" waited=0
+    [ "$max_wait" -gt 0 ] || return 0
+    until nvidia_driver_layout >/dev/null; do
+        if [ "$waited" -ge "$max_wait" ]; then
+            echo "ERROR: NVIDIA device present, but no driver with libcuda.so.1 after ${max_wait}s" >&2
+            return 1
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+    echo "NVIDIA driver ready after ${waited}s ($(nvidia_driver_layout))"
+}
+
+# A node with no NVIDIA device has no driver to wait for.
+if [ "$CEDANA_PLUGINS_GPU_VERSION" != "none" ]; then
+    wait_for_nvidia_driver || exit 1
 fi
 
 if [ "$CEDANA_PLUGINS_GPU_VERSION" != "none" ]; then
@@ -131,48 +178,15 @@ fi
 echo "Plugins to install:$PLUGINS"
 echo "Plugins to remove: $PLUGINS_TO_REMOVE"
 
-# If gpu driver present then add gpu plugin
-# NOTE: This is no longer used to conditionally add the gpu plugin, but we still
-# log the driver version here for informational purposes.
-echo "Checking for NVIDIA GPU presence..."
-if [ -d /proc/driver/nvidia/gpus/ ]; then
-    if [ ! -d /run/driver/nvidia ]; then
-        # Check if the NVIDIA driver is installed by checking the version
-        # as nvidia-smi is not installed by GPU Operator
-        if [ -r /proc/driver/nvidia/version ] || command -v nvidia-smi >/dev/null 2>&1; then
-            echo "Detected NVIDIA GPU! Ensuring CUDA drivers are installed..."
-            if command -v nvidia-smi >/dev/null 2>&1; then
-                echo "Driver version is $(nvidia-smi --query-gpu=driver_version --format=csv,noheader)"
-            fi
-            if /sbin/ldconfig -p | grep -q libcuda.so.1; then
-                echo "CUDA driver library found!"
-            else
-                echo "WARNING: CUDA driver library (libcuda.so.1) not found in ldconfig cache" >&2
-                # Configure dynamic linker for NVIDIA libraries on the GPU K8 host
-                nvidia_lib_path="/run/nvidia/driver/usr/lib/x86_64-linux-gnu"
-                if [ -d "$nvidia_lib_path" ]; then
-                    echo "NVIDIA driver libraries detected, checking ldconfig configuration ..."
-                    if [ ! -f "/etc/ld.so.conf.d/nvidia.conf" ] || ! grep -qxF "$nvidia_lib_path" "/etc/ld.so.conf.d/nvidia.conf" 2>/dev/null; then
-                        echo "Adding ldconfig path: $nvidia_lib_path"
-                        echo "$nvidia_lib_path" >>/etc/ld.so.conf.d/nvidia.conf
-                        if ! /sbin/ldconfig; then
-                            echo "Failed to update ldconfig cache."
-                        fi
-                        echo "ldconfig has been set successfully!"
-                    else
-                        echo "NVIDIA ldconfig path has already been configured."
-                    fi
-                fi
-            fi
-        fi
-    else
-        echo "Detected NVIDIA GPU with GPU Operator layout at /run/driver/nvidia"
-        echo "Bind mounting /dev/shm to /run/driver/nvidia/dev/shm..."
-        # Bind mount /dev/shm to /run/driver/nvidia/dev/shm
-        # This is required for the gpu-controller to work when chrooted into /run/driver/nvidia
-        mount --rbind /dev/shm /run/driver/nvidia/dev/shm
-        echo "Entering chroot at /run/driver/nvidia to inspect driver..."
-        chroot /run/driver/nvidia bash -c <<'END_CHROOT'
+# nvidia_chroot_check logs the driver of the GPU Operator's driver container.
+nvidia_chroot_check() {
+    echo "Detected NVIDIA GPU with GPU Operator layout at $NVIDIA_CHROOT_DIR"
+    echo "Bind mounting /dev/shm to $NVIDIA_CHROOT_DIR/dev/shm..."
+    # Bind mount /dev/shm to /run/driver/nvidia/dev/shm
+    # This is required for the gpu-controller to work when chrooted into /run/driver/nvidia
+    mount --rbind /dev/shm "$NVIDIA_CHROOT_DIR/dev/shm"
+    echo "Entering chroot at $NVIDIA_CHROOT_DIR to inspect driver..."
+    chroot "$NVIDIA_CHROOT_DIR" bash -c <<'END_CHROOT'
             echo "Nvidia Driver version is $(nvidia-smi --query-gpu=driver_version --format=csv,noheader)"
             if /sbin/ldconfig -p | grep -q libcuda.so.1; then
                 echo "CUDA driver library found!"
@@ -180,11 +194,54 @@ if [ -d /proc/driver/nvidia/gpus/ ]; then
                 echo "WARNING: CUDA driver library (libcuda.so.1) not found in chroot ldconfig cache" >&2
             fi
 END_CHROOT
-        echo "Exited chroot"
+    echo "Exited chroot"
+}
+
+# nvidia_add_ldconfig_path puts the NVIDIA driver libraries of the GPU K8 host in the linker cache.
+nvidia_add_ldconfig_path() {
+    local nvidia_lib_path="$1"
+    echo "WARNING: CUDA driver library (libcuda.so.1) not found in ldconfig cache" >&2
+    echo "NVIDIA driver libraries detected, checking ldconfig configuration ..."
+    if [ ! -f "/etc/ld.so.conf.d/nvidia.conf" ] || ! grep -qxF "$nvidia_lib_path" "/etc/ld.so.conf.d/nvidia.conf" 2>/dev/null; then
+        echo "Adding ldconfig path: $nvidia_lib_path"
+        echo "$nvidia_lib_path" >>/etc/ld.so.conf.d/nvidia.conf
+        if ! "$LDCONFIG"; then
+            echo "Failed to update ldconfig cache."
+        fi
+        echo "ldconfig has been set successfully!"
+    else
+        echo "NVIDIA ldconfig path has already been configured."
     fi
-else
-    echo "No NVIDIA GPU detected (/proc/driver/nvidia/gpus/ not present), skipping GPU driver check"
-fi
+}
+
+# nvidia_log_driver_version logs the driver version when nvidia-smi is on the host: the GPU
+# Operator does not install it there.
+nvidia_log_driver_version() {
+    echo "Detected NVIDIA GPU! Ensuring CUDA drivers are installed..."
+    if command -v nvidia-smi >/dev/null 2>&1; then
+        echo "Driver version is $(nvidia-smi --query-gpu=driver_version --format=csv,noheader)"
+    fi
+}
+
+# NOTE: This is no longer used to conditionally add the gpu plugin, but we still
+# log the driver version here for informational purposes.
+echo "Checking for NVIDIA GPU presence..."
+case "$(nvidia_driver_layout || true)" in
+chroot)
+    nvidia_chroot_check
+    ;;
+ldconfig)
+    nvidia_log_driver_version
+    echo "CUDA driver library found!"
+    ;;
+operator)
+    nvidia_log_driver_version
+    nvidia_add_ldconfig_path "$NVIDIA_OPERATOR_LIBS"
+    ;;
+*)
+    echo "No NVIDIA driver with libcuda.so.1 found, skipping GPU driver check"
+    ;;
+esac
 
 # Install all plugins
 echo "Plugin build mode: $CEDANA_PLUGINS_BUILDS"
