@@ -17,6 +17,7 @@ PCI_DEVICES_DIR=${PCI_DEVICES_DIR:-/sys/bus/pci/devices}
 NVIDIA_PROC_GPUS=${NVIDIA_PROC_GPUS:-/proc/driver/nvidia/gpus}
 NVIDIA_CHROOT_DIR=${NVIDIA_CHROOT_DIR:-/run/driver/nvidia}
 NVIDIA_OPERATOR_LIBS=${NVIDIA_OPERATOR_LIBS:-/run/nvidia/driver/usr/lib/x86_64-linux-gnu}
+NVIDIA_VALIDATIONS=${NVIDIA_VALIDATIONS:-/run/nvidia/validations}
 LDCONFIG=${LDCONFIG:-/sbin/ldconfig}
 
 # The CRIU plugins install to /usr/lib/criu, which is on the read-only root of Container-Optimized
@@ -79,14 +80,28 @@ nvidia_driver_layout() {
     fi
 }
 
-# wait_for_nvidia_driver waits up to CEDANA_GPU_DRIVER_WAIT_SECONDS for the driver. A node that an
+# nvidia_operator_settled reports whether the GPU Operator, when it runs on the node, has finished
+# with containerd: its toolkit adds the nvidia runtime and restarts containerd after the driver
+# loads, and a restart of containerd by this setup meanwhile breaks the Operator's startup (seen
+# on GKE). The Operator writes toolkit-ready once the toolkit works. With no validations directory
+# there is no Operator to wait for.
+nvidia_operator_settled() {
+    [ ! -d "$NVIDIA_VALIDATIONS" ] || [ -e "$NVIDIA_VALIDATIONS/toolkit-ready" ]
+}
+
+# wait_for_nvidia_driver waits up to CEDANA_GPU_DRIVER_WAIT_SECONDS for the driver, and for the
+# GPU Operator to finish with containerd. A node that an
 # autoscaler adds runs this script before the driver installer finishes, and a GPU plugin
 # installed with no driver fails its health check. Unset or 0: no wait, as before.
 wait_for_nvidia_driver() {
     local max_wait="${CEDANA_GPU_DRIVER_WAIT_SECONDS:-0}" waited=0
     [ "$max_wait" -gt 0 ] || return 0
-    until nvidia_driver_layout >/dev/null; do
+    until nvidia_driver_layout >/dev/null && nvidia_operator_settled; do
         if [ "$waited" -ge "$max_wait" ]; then
+            if nvidia_driver_layout >/dev/null; then
+                echo "ERROR: NVIDIA driver present, but the GPU Operator toolkit not ready after ${max_wait}s" >&2
+                return 1
+            fi
             echo "ERROR: NVIDIA device present, but no driver with libcuda.so.1 after ${max_wait}s" >&2
             return 1
         fi

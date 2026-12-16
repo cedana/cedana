@@ -14,6 +14,7 @@ setup() {
     export NVIDIA_CHROOT_DIR="$TMP/run/driver"
     export NVIDIA_OPERATOR_LIBS="$TMP/run/operator-libs"
     export LDCONFIG="$TMP/bin/ldconfig"
+    export NVIDIA_VALIDATIONS="$TMP/run/validations"
     mkdir -p "$TMP/bin" "$PCI_DEVICES_DIR/0000:00:00.0"
     echo 0x8086 >"$PCI_DEVICES_DIR/0000:00:00.0/vendor"
     # ldconfig -p lists libcuda.so.1 once the file $TMP/cuda-in-cache is there.
@@ -61,7 +62,7 @@ on_third_sleep() {
 # functions runs a command with only the functions of the script, without its body.
 functions() {
     run bash -c "set -euo pipefail
-        $(sed -n '/^has_no_nvidia_pci() {$/,/^}$/p; /^nvidia_driver_layout() {$/,/^}$/p; /^wait_for_nvidia_driver() {$/,/^}$/p' "$SCRIPT")
+        $(sed -n '/^has_no_nvidia_pci() {$/,/^}$/p; /^nvidia_driver_layout() {$/,/^}$/p; /^nvidia_operator_settled() {$/,/^}$/p; /^wait_for_nvidia_driver() {$/,/^}$/p' "$SCRIPT")
         $1"
 }
 
@@ -171,4 +172,21 @@ script_to_the_end() {
     [[ "$output" == *"NVIDIA driver ready after 15s (ldconfig)"* ]]
     [[ "$output" == *"CUDA driver library found!"* ]]
     [[ "$output" == *"Plugin build mode"* ]]
+}
+
+@test "with the GPU Operator, the wait also ends only once its toolkit is ready" {
+    mkdir -p "$NVIDIA_PROC_GPUS" "$NVIDIA_VALIDATIONS" "$NVIDIA_OPERATOR_LIBS"
+    touch "$NVIDIA_OPERATOR_LIBS/libcuda.so.1"
+    on_third_sleep "touch '$NVIDIA_VALIDATIONS/toolkit-ready'"
+    CEDANA_GPU_DRIVER_WAIT_SECONDS=540 functions wait_for_nvidia_driver
+    [ "$status" -eq 0 ]
+    [ "$output" = "NVIDIA driver ready after 15s (operator)" ]
+}
+
+@test "a driver whose GPU Operator toolkit never gets ready times out with its own message" {
+    mkdir -p "$NVIDIA_PROC_GPUS" "$NVIDIA_VALIDATIONS" "$NVIDIA_OPERATOR_LIBS"
+    touch "$NVIDIA_OPERATOR_LIBS/libcuda.so.1"
+    CEDANA_GPU_DRIVER_WAIT_SECONDS=20 functions wait_for_nvidia_driver
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the GPU Operator toolkit not ready after 20s"* ]]
 }
