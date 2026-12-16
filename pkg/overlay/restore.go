@@ -1,23 +1,14 @@
 // Package overlay provides shared helpers for restoring a container's
 // overlayfs RW (upper) layer from a dump.
 //
-// It lives in the parent module so that runc plugin, the containerd
-// plugin, and the containerd runtime shim (cedana-containerd-runtime) can all
-// use it.
-//
 // The Linux overlayfs contract states that modifying the underlying
 // upper/lower directories of a *mounted* overlay is undefined behavior.
-// Therefore the RW layer must be restored into the upperdir *before* the
-// overlay is mounted, and only the component that performs the mount can do
-// that: the containerd shim (cedana-containerd-runtime), which populates the
-// upperdir just before mount.All on every restore path (Kubernetes and CLI
-// alike). It drops a marker so the runc plugin's post-mount restore is a
-// no-op.
-//
-// The runc plugin's post-mount restore remains as a fallback for the cases
-// the shim cannot handle (no readable checkpoint directory, e.g. streamed
-// dumps whose RW layer lives inside stream shards, or plain runc restores
-// where the overlay was mounted by a third party).
+// Therefore the RW layer is restored into the upperdir while the overlay is
+// not mounted: the runc plugin unmounts the container's rootfs before the
+// restore, populates its upperdir and mounts it again with the same options.
+// A component that mounts the overlay itself may populate the upperdir before
+// mounting it and drop a marker, which makes the runc plugin's restore a
+// no-op (the old containerd shim, cedana-containerd-runtime, did).
 package overlay
 
 import (

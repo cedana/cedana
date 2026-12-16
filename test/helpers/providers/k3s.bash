@@ -188,7 +188,8 @@ configure_containerd_runtime() {
 
 [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes."cedana"]
   runtime_type = "io.containerd.runc.v2"
-  runtime_path = "/usr/local/bin/cedana-shim-runc-v2"
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes."cedana".options]
+  BinaryName = "/usr/local/bin/cedana-oci-runtime"
 END_CAT
         debug_log "Configured containerd runtime for k3s"
         return 0
@@ -222,7 +223,8 @@ END_CAT
     cat >>"$path" <<'END_CAT'
 [plugins."io.containerd.grpc.v1.cri".containerd.runtimes."cedana"]
     runtime_type = "io.containerd.runc.v2"
-    runtime_path = "/usr/local/bin/cedana-shim-runc-v2"
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes."cedana".options]
+    BinaryName = "/usr/local/bin/cedana-oci-runtime"
 [plugins."io.containerd.cri.v1.images"]
   use_local_image_pull = true
 END_CAT

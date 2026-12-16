@@ -24,7 +24,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
-const shimPath = "/usr/local/bin/cedana-shim-runc-v2"
+const ociRuntimePath = "/usr/local/bin/cedana-oci-runtime"
 
 type containerdFixture struct {
 	name string
@@ -234,8 +234,8 @@ func TestContainerdConfig(t *testing.T) {
 				for _, bin := range bins[minor] {
 					checked++
 					runtimes := mergedRuntimes(t, bin, config)
-					if got := runtimes["cedana"]; got != shimPath {
-						t.Errorf("%s: cedana runtime_path is %q, want %q (runtimes: %v)", filepath.Base(bin), got, shimPath, runtimes)
+					if got := runtimes["cedana"]; got != ociRuntimePath {
+						t.Errorf("%s: cedana runtime's binary is %q, want %q (runtimes: %v)", filepath.Base(bin), got, ociRuntimePath, runtimes)
 					}
 					for _, name := range f.keepRuntimes {
 						if _, ok := runtimes[name]; !ok {
@@ -315,7 +315,7 @@ func runContainerdConfig(t *testing.T, root string, env []string) {
 	cmd.Env = append([]string{
 		"PATH=" + stubs + ":" + os.Getenv("PATH"),
 		"ENV=production",
-		"CEDANA_PLUGINS_BIN_DIR=" + filepath.Dir(shimPath),
+		"CEDANA_PLUGINS_BIN_DIR=" + filepath.Dir(ociRuntimePath),
 	}, env...)
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -363,7 +363,8 @@ func diffSnapshots(a, b map[string]string) string {
 }
 
 // The CRI runtimes of the config as containerd merges it (all imports, migrated to its own
-// config version), by name, with their runtime_path
+// config version), by name, with the binary each runs: its runc shim's BinaryName, else its
+// runtime_path
 func mergedRuntimes(t *testing.T, bin, config string) map[string]string {
 	t.Helper()
 	// Only stdout is the config, containerd logs (e.g. deprecation warnings) to stderr
@@ -388,6 +389,11 @@ func mergedRuntimes(t *testing.T, bin, config string) map[string]string {
 		for name, entry := range entries {
 			fields, _ := entry.(map[string]any)
 			path, _ := fields["runtime_path"].(string)
+			if options, _ := fields["options"].(map[string]any); options != nil {
+				if binary, _ := options["BinaryName"].(string); binary != "" {
+					path = binary
+				}
+			}
 			runtimes[name] = path
 		}
 	}

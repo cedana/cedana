@@ -24,9 +24,11 @@ const (
 // Some runtime binaries are thin wrappers around another runtime, and their
 // containers are handled by the wrapped runtime's plugin. E.g. the (legacy)
 // nvidia-container-runtime just injects NVIDIA's prestart hook into the spec
-// and execs runc, so its containers are runc containers.
+// and execs runc, so its containers are runc containers. Likewise cedana's OCI runtime (the cedana
+// runtime class in Kubernetes) creates each container with `cedana run runc`.
 var WRAPPER_RUNTIME_BINARIES = map[string]string{
 	"nvidia-container-runtime": "runc",
+	"cedana-oci-runtime":       "runc",
 }
 
 // E.g. io.containerd.runc.v2 -> runc, /usr/local/bin/cedana-shim-runc-v2 -> runc

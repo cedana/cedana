@@ -239,12 +239,10 @@ jobs:
         with:
           name: criu-${{ matrix.arch }}
 
-      - name: Download containerd runtime
+      - name: Download OCI runtime
         uses: actions/download-artifact@v7
         with:
-          path: .
-          pattern: containerd-runtime-${{ matrix.arch }}-*
-          merge-multiple: true
+          name: oci-runtime-${{ matrix.arch }}
 
       - name: Download GPU plugin
         if: ${{ matrix.compute == 'CUDA' }}
@@ -272,7 +270,7 @@ jobs:
             runc \
             crun \
             containerd \
-            containerd/runtime-runc \
+            oci-runtime \
             criu \
             storage/cedana \
             storage/s3 \
@@ -322,7 +320,7 @@ jobs:
           HELM_CHART=/tmp/helm-chart
 
           export CEDANA_PLUGINS_CRIU_VERSION=$(cat ./criu-version.txt)
-          export CEDANA_PLUGINS_CONTAINERD_RUNTIME_VERSION=$(cat ./containerd-runtime-version.txt)
+          export CEDANA_PLUGINS_OCI_RUNTIME_VERSION=$(cat ./oci-runtime-version.txt)
           if [ "$GPU" = "1" ]; then
             export CEDANA_PLUGINS_GPU_VERSION=$(cat ./gpu-version.txt)
           fi

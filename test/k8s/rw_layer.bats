@@ -22,13 +22,11 @@ setup_file() {
 # The bug: on restore the container's RW (upper) layer must be repopulated into
 # the fresh snapshot's upperdir.
 #
-# Previously that write happened after the shim had already mounted the overlay
-# (post-mount, in the runc CRIU pre-restore callback).
-# overlayfs does not guarantee that a file created in the upperdir of
-# an already-mounted overlay is visible through the merged mount, so the restored
-# container kept reading the pristine image copy of /etc/ld.so.cache -> the
-# loader resolved the wrong libcuda. The fix populates the upperdir before the
-# overlay is mounted (in the containerd shim / daemon).
+# It used to be written into the upperdir of the already-mounted overlay. overlayfs
+# does not guarantee that a file created in the upperdir of a mounted overlay is
+# visible through the merged mount, so the restored container kept reading the
+# pristine image copy of /etc/ld.so.cache -> the loader resolved the wrong libcuda.
+# The runc plugin now unmounts the overlay, populates the upperdir and mounts it again.
 
 # bats test_tags=dump,restore,rwlayer
 @test "Restore: RW-layer file shadows image copy (overlay coherence)" {
