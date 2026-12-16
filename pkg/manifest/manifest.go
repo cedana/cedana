@@ -20,15 +20,8 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
-const (
-	// Version of the manifest's own layout. Raise it only when older releases could not read the
-	// file; what a dump's data looks like is each part's format (see parts.go).
-	Version = 1
-	// OldestVersion is the oldest manifest version this release restores.
-	OldestVersion = 1
-
-	Suffix = ".manifest.json"
-)
+// Suffix of a dump's manifest; the manifest's own layout is part of cedana's Format (see parts.go).
+const Suffix = ".manifest.json"
 
 // Path of the manifest of the dump at the given path.
 func Path(dump string) string {
@@ -38,7 +31,6 @@ func Path(dump string) string {
 // New describes a finished dump.
 func New(req *daemon.DumpReq, resp *daemon.DumpResp, path string, size int64, installed []plugins.Plugin) *daemon.Manifest {
 	return &daemon.Manifest{
-		Version:   Version,
 		Name:      req.GetName(),
 		Path:      path,
 		Type:      req.GetType(),

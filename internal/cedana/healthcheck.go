@@ -163,7 +163,7 @@ func parts(manager plugins.Manager) map[string]*daemon.Part {
 func shown(parts map[string]*daemon.Part) *daemon.HealthCheckResult {
 	result := &daemon.HealthCheckResult{Name: "compatibility"}
 	for name, part := range parts {
-		data := fmt.Sprintf("%s, format %d (reads from %d)", part.GetVersion(), part.GetFormat(), part.GetOldestFormat())
+		data := fmt.Sprintf("%s, format %d", part.GetVersion(), part.GetFormat())
 		for fact, value := range part.GetFacts() {
 			data += fmt.Sprintf(", %s %s", fact, strings.Join(value.GetValues(), " "))
 		}

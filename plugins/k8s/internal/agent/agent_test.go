@@ -81,7 +81,7 @@ func (d fakeDaemon) Deprecate(_ context.Context, req *daemon.DeprecateReq, _ ...
 }
 
 func (fakeDaemon) HealthCheck(context.Context, *daemon.HealthCheckReq, ...grpc.CallOption) (*daemon.HealthCheckResp, error) {
-	return &daemon.HealthCheckResp{Parts: map[string]*daemon.Part{"cedana": {Format: 1, OldestFormat: 1, Version: "v1"}}}, nil
+	return &daemon.HealthCheckResp{Parts: map[string]*daemon.Part{"cedana": {Format: 1, Version: "v1"}}}, nil
 }
 
 func (fakeDaemon) Query(_ context.Context, req *daemon.QueryReq, _ ...grpc.CallOption) (*daemon.QueryResp, error) {
@@ -216,7 +216,7 @@ func TestCheckpoint(t *testing.T) {
 	if manifest.GetOperationId() != "op-1" || manifest.GetSource().GetWorkload().GetName() != "web" || manifest.GetSource().GetExecutionId() != "uid-1" || string(manifest.GetSource().GetSpec()) != `{"kind":"Pod"}` {
 		t.Errorf("manifest does not say where it came from: %v", manifest)
 	}
-	if manifest.GetSizeBytes() != 20 || manifest.GetParts()["cedana"].GetFormat() == 0 || manifest.GetManifestVersion() == 0 {
+	if manifest.GetSizeBytes() != 20 || manifest.GetParts()["cedana"].GetFormat() == 0 {
 		t.Errorf("manifest: %v", manifest)
 	}
 }
@@ -267,7 +267,7 @@ func TestStorage(t *testing.T) {
 	serve(t, d, work("web-1", "uid-1", "main", "sidecar"))
 	d.files.Store("s3://bucket/broken"+manifest.Suffix, []byte("{"))
 	d.files.Store("s3://bucket/lone", []byte("dump"))
-	lone, _ := protojson.Marshal(&daemon.Manifest{Version: 1, Name: "lone", Path: "s3://bucket/lone"})
+	lone, _ := protojson.Marshal(&daemon.Manifest{Name: "lone", Path: "s3://bucket/lone"})
 	d.files.Store("s3://bucket/lone"+manifest.Suffix, lone)
 
 	scan := apiv1.Work_builder{Storage: apiv1.StorageWork_builder{Id: "w1", Scan: proto.String("s3://bucket")}.Build()}.Build()

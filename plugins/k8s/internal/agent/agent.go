@@ -318,7 +318,7 @@ func partsOf(parts map[string]*daemon.Part) map[string]*apiv1.Part {
 		for fact, value := range p.GetFacts() {
 			facts[fact] = apiv1.Fact_builder{Values: value.GetValues()}.Build()
 		}
-		out[name] = apiv1.Part_builder{Format: p.GetFormat(), OldestFormat: p.GetOldestFormat(), Version: p.GetVersion(), Facts: facts}.Build()
+		out[name] = apiv1.Part_builder{Format: p.GetFormat(), Version: p.GetVersion(), Facts: facts}.Build()
 	}
 	return out
 }

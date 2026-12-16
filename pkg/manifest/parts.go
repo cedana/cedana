@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"cmp"
 	"fmt"
 	"os/exec"
 	"regexp"
@@ -33,26 +34,21 @@ const (
 	FactGPUParent   = "parent"         // gpu: the dump a delta was taken against
 )
 
-// A component's format says what its part of a dump looks like. It is raised only when the
-// component starts writing something its older releases cannot read, and oldest follows only when
-// it stops reading an old one: never just because there was a release.
-type format struct{ current, oldest uint32 }
+// Format is what cedana's own part of a dump looks like: the dump's layout and its manifest. Every
+// other component declares its own format in its own repository (see plugins.FormatFlag), so
+// raising one never needs a change here. Raise a format only when the component starts writing
+// something its older releases cannot read, never just because it was released.
+const Format = 1
 
-var formats = map[string]format{
-	PartCedana: {1, 1},
-	PartCRIU:   {1, 1},
-	PartGPU:    {1, 1},
-}
+// Behind is how many formats back a component still reads: a node restores a part whose format is
+// its own or up to Behind before it, so every component reads its last Behind+1 formats.
+const Behind = 4
 
 // Machine returns the components on this machine: what a dump taken here is made of, and what a
 // dump is compared with to restore here.
 func Machine(installed []plugins.Plugin) map[string]*daemon.Part {
-	part := func(name, release string, facts map[string]string) *daemon.Part {
-		f, known := formats[name]
-		if !known {
-			f = format{1, 1}
-		}
-		p := &daemon.Part{Format: f.current, OldestFormat: f.oldest, Version: release}
+	part := func(name, release string, format uint32, facts map[string]string) *daemon.Part {
+		p := &daemon.Part{Format: format, Version: release}
 		for fact, value := range facts {
 			if value != "" {
 				if p.Facts == nil {
@@ -64,7 +60,7 @@ func Machine(installed []plugins.Plugin) map[string]*daemon.Part {
 		return p
 	}
 	parts := map[string]*daemon.Part{
-		PartCedana: part(PartCedana, version.GetVersion(), map[string]string{FactArch: runtime.GOARCH, FactKernel: kernel()}),
+		PartCedana: part(PartCedana, version.GetVersion(), Format, map[string]string{FactArch: runtime.GOARCH, FactKernel: kernel()}),
 	}
 	for _, p := range installed {
 		if !p.IsInstalled() {
@@ -74,12 +70,13 @@ func Machine(installed []plugins.Plugin) map[string]*daemon.Part {
 		if p.Name == PartGPU {
 			facts = map[string]string{FactGPUDriver: gpuDriver()}
 		}
-		parts[p.Name] = part(p.Name, p.Version, facts)
+		parts[p.Name] = part(p.Name, p.Version, p.Format, facts)
 	}
 	// CRIU also runs from a configured path or the PATH, with no plugin installed.
 	if parts[PartCRIU] == nil {
-		if _, err := exec.LookPath("criu"); config.Global.CRIU.BinaryPath != "" || err == nil {
-			parts[PartCRIU] = part(PartCRIU, "", nil)
+		binary := cmp.Or(config.Global.CRIU.BinaryPath, "criu")
+		if _, err := exec.LookPath(binary); err == nil {
+			parts[PartCRIU] = part(PartCRIU, "", plugins.BinaryFormat(binary), nil)
 		}
 	}
 	return parts
@@ -98,7 +95,6 @@ func written(req *daemon.DumpReq, resp *daemon.DumpResp, path string, installed 
 	machine, parts := Machine(installed), map[string]*daemon.Part{}
 	for _, name := range took {
 		if p := machine[name]; p != nil {
-			p.OldestFormat = 0
 			parts[name] = p
 		}
 	}
@@ -140,17 +136,6 @@ var rules = []rule{
 // Check compares a dump with the components of this machine. A restore must not go ahead with any
 // block; warnings say what may go wrong without refusing it.
 func Check(m *daemon.Manifest, machine map[string]*daemon.Part) (blocks, warnings []string) {
-	if v := m.GetVersion(); v < OldestVersion || v > Version {
-		blocks = append(blocks, fmt.Sprintf(
-			"manifest version %d is outside the versions this release reads (%d to %d)", v, OldestVersion, Version,
-		))
-	}
-	// Dumps are restorable for a fixed number of releases, whatever their formats.
-	if writer := m.GetParts()[PartCedana].GetVersion(); older(writer, version.OldestRestorable) {
-		blocks = append(blocks, fmt.Sprintf(
-			"taken by cedana %s, older than %s, the oldest release %s restores from", writer, version.OldestRestorable, version.GetVersion(),
-		))
-	}
 	names := make([]string, 0, len(m.GetParts()))
 	for name := range m.GetParts() {
 		names = append(names, name)
@@ -165,9 +150,9 @@ func Check(m *daemon.Manifest, machine map[string]*daemon.Part) (blocks, warning
 		switch {
 		case dump.GetFormat() == 0 || here.GetFormat() == 0: // one side does not say
 		case dump.GetFormat() > here.GetFormat():
-			blocks = append(blocks, fmt.Sprintf("%s: the dump's part is in format %d, and %s here reads up to %d", name, dump.GetFormat(), here.GetVersion(), here.GetFormat()))
-		case dump.GetFormat() < here.GetOldestFormat():
-			blocks = append(blocks, fmt.Sprintf("%s: the dump's part is in format %d, and %s here no longer reads below %d", name, dump.GetFormat(), here.GetVersion(), here.GetOldestFormat()))
+			blocks = append(blocks, fmt.Sprintf("%s: the dump's part is in format %d, newer than this machine's %d", name, dump.GetFormat(), here.GetFormat()))
+		case dump.GetFormat()+Behind < here.GetFormat():
+			blocks = append(blocks, fmt.Sprintf("%s: the dump's part is in format %d, more than %d behind this machine's %d", name, dump.GetFormat(), Behind, here.GetFormat()))
 		}
 		if older(here.GetVersion(), dump.GetVersion()) {
 			warnings = append(warnings, fmt.Sprintf("%s: the dump was written by a newer release (%s) than is installed here (%s)", name, dump.GetVersion(), here.GetVersion()))

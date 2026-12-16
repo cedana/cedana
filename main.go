@@ -13,9 +13,6 @@ import (
 // loaded from ldflag definitions
 var Version = "dev"
 
-// OldestRestorable is set at build time for releases. See version.OldestRestorable.
-var OldestRestorable = ""
-
 func main() {
 	// Grandparent context to deal with OS interrupts
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -24,7 +21,6 @@ func main() {
 
 	defer stop()
 	version.PutVersion(Version)
-	version.OldestRestorable = OldestRestorable
 
 	if err := run(ctx, Version); err != nil {
 		os.Exit(1)
