@@ -3,9 +3,10 @@ name: Publish
 permissions:
   contents: write
   packages: write
+  id-token: write # a GitHub Actions token is how the jobs publish to and read Cedana Cloud's registry
 
 env:
-  CEDANA_URL: ${{ vars.CEDANA_URL }}
+  CEDANA_CLOUD_URL: ${{ vars.CEDANA_CLOUD_URL }}
 
 on:
   workflow_call:
@@ -20,16 +21,16 @@ on:
         description: "Publish to GitHub releases"
         required: false
         default: false
-      propagator:
+      registry:
         type: boolean
-        description: "Publish to propagator"
+        description: "Publish to Cedana Cloud's registry"
         required: false
         default: false
-      propagator_repo:
+      registry_build:
         type: string
-        description: "Propagator repository to publish to"
+        description: "Registry channel to publish to: alpha or release"
         required: false
-        default: cedana
+        default: release
       dockerhub:
         type: boolean
         description: "Publish images to DockerHub"
@@ -111,9 +112,9 @@ jobs:
               *.tar.gz \
               install-release.sh
 
-  propagator:
+  registry:
     name: Cedana
-    if: inputs.propagator
+    if: inputs.registry
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -135,88 +136,42 @@ jobs:
         with:
           name: cedana-scripts-${{ matrix.arch }}
 
-      - name: Upload cedana & install-release.sh
+      - name: Publish cedana & install-release.sh
         env:
-          CEDANA_AUTH_TOKEN: ${{ secrets.CEDANA_AUTH_TOKEN }}
+          BUILD: ${{ inputs.registry_build }}
         run: |
           set -euo pipefail
-
-          FILES=(
-            "cedana"
-          )
-          if [[ "${{ matrix.arch }}" == "amd64" ]]; then
-            FILES+=("install-release.sh")
-          fi
-
           REF="${{ github.head_ref || github.ref_name }}"
           ARCH="${{ matrix.arch }}"
+          REPOSITORY=cedana
+          publish() { # FILE: to Cedana Cloud's registry, under its version and as the latest of its build
+            local file="$1" token checksum response url attempt
+            local -a headers
+            token=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=cedana-cloud" | jq -er .value)
+            checksum=$(python3 -c 'import sys, zlib, base64, struct; print(base64.b64encode(struct.pack(">I", zlib.crc32(open(sys.argv[1], "rb").read()) & 0xffffffff)).decode())' "$file")
+            response=$(curl -sS --fail-with-body -X POST "${CEDANA_CLOUD_URL}/v1/staff/registry/uploads" \
+              -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+              -d "$(jq -nc --arg r "$REPOSITORY" --arg n "$(basename "$file")" --arg v "$REF" --arg a "$ARCH" --arg b "$BUILD" --arg c "$checksum" \
+                '{repository: $r, name: $n, version: $v, arch: $a, build: $b, checksum: $c}')")
+            mapfile -t headers < <(jq -r '.headers | to_entries[] | "-H", "\(.key): \(.value)"' <<<"$response")
+            for url in $(jq -r '.urls[]' <<<"$response"); do
+              for attempt in 1 2 3 4 5; do
+                curl -sS --fail -X PUT "$url" "${headers[@]}" --upload-file "$file" && break
+                [ "$attempt" = 5 ] && { echo "Error: failed to upload $file"; return 1; }
+                sleep 2
+              done
+            done
+            echo "Published $file"
+          }
 
-          REPOSITORY="${{ inputs.propagator_repo }}"
-          BUILD=""
-          if [[ "$REPOSITORY" == "cedana-alpha" ]]; then
-            REPOSITORY="cedana"
-            BUILD="alpha"
+          publish cedana
+          if [[ "$ARCH" == "amd64" ]]; then
+            publish install-release.sh
           fi
 
-          for FILE in "${FILES[@]}"; do
-            CHECKSUM="$(python3 -c 'import sys, zlib, base64, struct; print(base64.b64encode(struct.pack(">I", zlib.crc32(open(sys.argv[1], "rb").read()) & 0xffffffff)).decode())' "$FILE")"
-
-            echo "Querying propagator for ${FILE} ..."
-            RESPONSE="$(
-              curl -sS --fail -X POST \
-                "${CEDANA_URL}/plugins/upload/${FILE}" \
-                -H "Authorization: Bearer $CEDANA_AUTH_TOKEN" \
-                -H "Content-Type: application/json" \
-                -d "{\"repository\":\"${REPOSITORY}\",\"version\":\"${REF}\",\"arch\":\"${ARCH}\",\"build\":\"${BUILD}\",\"checksum\":\"${CHECKSUM}\"}"
-            )"
-
-            VERSION_UPLOAD_URL="$(echo "$RESPONSE" | jq -r '.version_upload_url')"
-            LATEST_UPLOAD_URL="$(echo "$RESPONSE" | jq -r '.latest_upload_url')"
-
-            test -n "$VERSION_UPLOAD_URL" && [ "$VERSION_UPLOAD_URL" != "null" ] || {
-              echo "version_upload_url missing in response: $RESPONSE"
-              exit 1
-            }
-
-            test -n "$LATEST_UPLOAD_URL" && [ "$LATEST_UPLOAD_URL" != "null" ] || {
-              echo "latest_upload_url missing in response: $RESPONSE"
-              exit 1
-            }
-
-            for TYPE in "version" "latest"; do
-              if [ "$TYPE" = "version" ]; then
-                URL="$VERSION_UPLOAD_URL"
-              else
-                URL="$LATEST_UPLOAD_URL"
-              fi
-
-              success=false
-              for attempt in {1..5}; do
-                echo "Uploading ${FILE} to ${TYPE} URL (Attempt $attempt) ..."
-                if curl -sS --fail -X PUT "$URL" \
-                  -H "Content-Type: application/octet-stream" \
-                  -H "x-amz-meta-version: ${REF}" \
-                  -H "x-amz-checksum-crc32: ${CHECKSUM}" \
-                  -H "x-amz-sdk-checksum-algorithm: CRC32" \
-                  --upload-file "$FILE"; then
-                  success=true
-                  break
-                else
-                  echo "Upload failed on attempt $attempt. Retrying in 2 seconds..."
-                  sleep 2
-                fi
-              done
-              if [ "$success" = "false" ]; then
-                echo "Error: Failed to upload ${FILE} after 5 attempts."
-                exit 1
-              fi
-              echo "Successfully uploaded ${FILE} to ${TYPE}"
-            done
-          done
-
-  propagator-plugin:
+  registry-plugins:
     name: Plugins
-    if: inputs.propagator
+    if: inputs.registry
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -232,21 +187,33 @@ jobs:
           pattern: plugin-${{ matrix.arch }}*
           merge-multiple: true
 
-      - name: Upload plugins to Propagator
+      - name: Publish plugins
         env:
-          CEDANA_AUTH_TOKEN: ${{ secrets.CEDANA_AUTH_TOKEN }}
+          BUILD: ${{ inputs.registry_build }}
         run: |
           set -euo pipefail
-
           REF="${{ github.head_ref || github.ref_name }}"
           ARCH="${{ matrix.arch }}"
-
-          REPOSITORY="${{ inputs.propagator_repo }}"
-          BUILD=""
-          if [[ "$REPOSITORY" == "cedana-alpha" ]]; then
-            REPOSITORY="cedana"
-            BUILD="alpha"
-          fi
+          REPOSITORY=cedana
+          publish() { # FILE: to Cedana Cloud's registry, under its version and as the latest of its build
+            local file="$1" token checksum response url attempt
+            local -a headers
+            token=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=cedana-cloud" | jq -er .value)
+            checksum=$(python3 -c 'import sys, zlib, base64, struct; print(base64.b64encode(struct.pack(">I", zlib.crc32(open(sys.argv[1], "rb").read()) & 0xffffffff)).decode())' "$file")
+            response=$(curl -sS --fail-with-body -X POST "${CEDANA_CLOUD_URL}/v1/staff/registry/uploads" \
+              -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+              -d "$(jq -nc --arg r "$REPOSITORY" --arg n "$(basename "$file")" --arg v "$REF" --arg a "$ARCH" --arg b "$BUILD" --arg c "$checksum" \
+                '{repository: $r, name: $n, version: $v, arch: $a, build: $b, checksum: $c}')")
+            mapfile -t headers < <(jq -r '.headers | to_entries[] | "-H", "\(.key): \(.value)"' <<<"$response")
+            for url in $(jq -r '.urls[]' <<<"$response"); do
+              for attempt in 1 2 3 4 5; do
+                curl -sS --fail -X PUT "$url" "${headers[@]}" --upload-file "$file" && break
+                [ "$attempt" = 5 ] && { echo "Error: failed to upload $file"; return 1; }
+                sleep 2
+              done
+            done
+            echo "Published $file"
+          }
 
           PLUGINS=(
             "runc"
@@ -266,65 +233,7 @@ jobs:
 
           PIDS=()
           for P in "${PLUGINS[@]}"; do
-            (
-              set -euo pipefail
-              PLUGIN=$(echo "$P" | sed 's/\//-/g')
-              FILE="libcedana-${PLUGIN}.so"
-
-              CHECKSUM="$(python3 -c 'import sys, zlib, base64, struct; print(base64.b64encode(struct.pack(">I", zlib.crc32(open(sys.argv[1], "rb").read()) & 0xffffffff)).decode())' "$FILE")"
-
-              echo "Querying propagator for ${FILE} ..."
-              RESPONSE="$(
-                curl -sS --fail -X POST \
-                  "${CEDANA_URL}/plugins/upload/${FILE}" \
-                  -H "Authorization: Bearer $CEDANA_AUTH_TOKEN" \
-                  -H "Content-Type: application/json" \
-                  -d "{\"repository\":\"${REPOSITORY}\",\"version\":\"${REF}\",\"arch\":\"${ARCH}\",\"build\":\"${BUILD}\",\"checksum\":\"${CHECKSUM}\"}"
-              )"
-
-              VERSION_UPLOAD_URL="$(echo "$RESPONSE" | jq -r '.version_upload_url')"
-              LATEST_UPLOAD_URL="$(echo "$RESPONSE" | jq -r '.latest_upload_url')"
-
-              test -n "$VERSION_UPLOAD_URL" && [ "$VERSION_UPLOAD_URL" != "null" ] || {
-                echo "version_upload_url missing in response: $RESPONSE"
-                exit 1
-              }
-
-              test -n "$LATEST_UPLOAD_URL" && [ "$LATEST_UPLOAD_URL" != "null" ] || {
-                echo "latest_upload_url missing in response: $RESPONSE"
-                exit 1
-              }
-
-              for TYPE in "version" "latest"; do
-                if [ "$TYPE" = "version" ]; then
-                  URL="$VERSION_UPLOAD_URL"
-                else
-                  URL="$LATEST_UPLOAD_URL"
-                fi
-
-                success=false
-                for attempt in {1..5}; do
-                  echo "Uploading ${FILE} to ${TYPE} URL (Attempt $attempt) ..."
-                  if curl -sS --fail -X PUT "$URL" \
-                    -H "Content-Type: application/octet-stream" \
-                    -H "x-amz-meta-version: ${REF}" \
-                    -H "x-amz-checksum-crc32: ${CHECKSUM}" \
-                    -H "x-amz-sdk-checksum-algorithm: CRC32" \
-                    --upload-file "$FILE"; then
-                    success=true
-                    break
-                  else
-                    echo "Upload failed on attempt $attempt. Retrying in 2 seconds..."
-                    sleep 2
-                  fi
-                done
-                if [ "$success" = "false" ]; then
-                  echo "Error: Failed to upload ${FILE} after 5 attempts."
-                  exit 1
-                fi
-              done
-              echo "Successfully uploaded ${FILE}"
-            ) &
+            publish "libcedana-${P//\//-}.so" &
             PIDS+=($!)
           done
 
@@ -407,7 +316,7 @@ jobs:
   post-summary:
     name: Post Summary
     runs-on: ubuntu-24.04
-    needs: ["github", "propagator", "propagator-plugin", "dockerhub"]
+    needs: ["github", "registry", "registry-plugins", "dockerhub"]
     strategy:
       fail-fast: false
       matrix:
@@ -432,18 +341,14 @@ jobs:
           echo "tag=$(git tag --sort=-creatordate | sed -n '2p')" >> $GITHUB_OUTPUT
 
       - name: Download previous plugin binaries
-        env:
-          CEDANA_AUTH_TOKEN: ${{ secrets.CEDANA_AUTH_TOKEN }}
         run: |
           set -euo pipefail
 
           PREVIOUS_TAG="${{ steps.previous-tag.outputs.tag }}"
           ARCH="${{ matrix.arch }}"
 
-          BUILD=""
-          if [[ "${{ inputs.propagator_repo }}" == "cedana-alpha" ]]; then
-            BUILD="alpha"
-          fi
+          BUILD="${{ inputs.registry_build }}"
+          CLOUD_TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=cedana-cloud" | jq -er .value)
 
           mkdir -p previous
 
@@ -467,8 +372,8 @@ jobs:
           if [[ -n "${PREVIOUS_TAG}" ]]; then
             for FILE in "${PLUGINS[@]}"; do
               if curl -fL \
-                "${CEDANA_URL}/plugins/download/${FILE}?version=${PREVIOUS_TAG}&arch=${ARCH}&build=${BUILD}" \
-                -H "Authorization: Bearer $CEDANA_AUTH_TOKEN" \
+                "${CEDANA_CLOUD_URL}/v1/registry/binaries/${FILE}/file?version=${PREVIOUS_TAG}&arch=${ARCH}&build=${BUILD}" \
+                -H "Authorization: Bearer $CLOUD_TOKEN" \
                 --output "previous/${FILE}" && \
                 test -f "previous/${FILE}" && \
                 test -s "previous/${FILE}"; then
@@ -481,18 +386,14 @@ jobs:
           fi
 
       - name: Download current plugin binaries
-        env:
-          CEDANA_AUTH_TOKEN: ${{ secrets.CEDANA_AUTH_TOKEN }}
         run: |
           set -euo pipefail
 
           CURRENT_TAG="${{ steps.tag.outputs.tag }}"
           ARCH="${{ matrix.arch }}"
 
-          BUILD=""
-          if [[ "${{ inputs.propagator_repo }}" == "cedana-alpha" ]]; then
-            BUILD="alpha"
-          fi
+          BUILD="${{ inputs.registry_build }}"
+          CLOUD_TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=cedana-cloud" | jq -er .value)
 
           mkdir -p current
 
@@ -515,8 +416,8 @@ jobs:
 
           for FILE in "${PLUGINS[@]}"; do
             if curl -fL \
-              "${CEDANA_URL}/plugins/download/${FILE}?version=${CURRENT_TAG}&arch=${ARCH}&build=${BUILD}" \
-              -H "Authorization: Bearer $CEDANA_AUTH_TOKEN" \
+              "${CEDANA_CLOUD_URL}/v1/registry/binaries/${FILE}/file?version=${CURRENT_TAG}&arch=${ARCH}&build=${BUILD}" \
+              -H "Authorization: Bearer $CLOUD_TOKEN" \
               --output "current/${FILE}" && \
               test -f "current/${FILE}" && \
               test -s "current/${FILE}"; then

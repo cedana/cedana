@@ -60,8 +60,8 @@ jobs:
     secrets: inherit
     with:
       debug: ${{ startsWith(github.event_name, 'workflow') && inputs.debug_publish }}
-      propagator: true
-      propagator_repo: cedana-alpha
+      registry: true
+      registry_build: alpha
       dockerhub: true
       post_summary: false
 
