@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"bytes"
 	"context"
 	"errors"
@@ -134,7 +135,7 @@ func work(pod, uid string, tasks ...string) *apiv1.Work {
 // run gives the agent work, one piece after the other, and returns what it reported after its hello.
 func run(t *testing.T, d fakeDaemon, work ...*apiv1.Work) []*apiv1.NodeMessage {
 	t.Helper()
-	a := &Agent{Daemon: d, Node: "n1", ContainerName: func(bundle string) (string, error) { return bundle, nil }}
+	a := &Agent{Daemon: d, Node: "n1", Container: func(bundle string) (string, *criu.CriuOpts, error) { return bundle, nil, nil }}
 	var mu sync.Mutex
 	var sent []*apiv1.NodeMessage
 	answered := make(chan struct{}, len(work))
@@ -222,7 +223,7 @@ func TestCheckpoint(t *testing.T) {
 
 // A stream that breaks does not hold up the next one, and what was in flight reports there.
 func TestReportsOnTheNextStream(t *testing.T) {
-	a := &Agent{Daemon: fakeDaemon{files: &sync.Map{}}, Node: "n1", ContainerName: func(bundle string) (string, error) { return bundle, nil }}
+	a := &Agent{Daemon: fakeDaemon{files: &sync.Map{}}, Node: "n1", Container: func(bundle string) (string, *criu.CriuOpts, error) { return bundle, nil, nil }}
 	broken, given := errors.New("stream broke"), false
 	err := a.Serve(context.Background(),
 		func(m *apiv1.NodeMessage) error {
@@ -391,4 +392,24 @@ func TestRestoreReports(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Error("sent reports were not removed")
+}
+
+func TestDumpOpts(t *testing.T) {
+	own, err := ownCriuOpts([]string{"PATH=/bin", `CEDANA_CRIU_OPTS={"file_locks": true, "tcp_established": false}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := dumpOpts(own)
+	if !opts.GetFileLocks() || opts.GetTcpEstablished() || !opts.GetLeaveRunning() || !opts.GetLinkRemap() {
+		t.Errorf("the container's options on the node's defaults: %v", opts)
+	}
+	if defaultDumpOpts.GetFileLocks() || !defaultDumpOpts.GetTcpEstablished() {
+		t.Error("the node's defaults were changed")
+	}
+	if own, err := ownCriuOpts([]string{"PATH=/bin"}); err != nil || own != nil {
+		t.Errorf("no options: %v %v", own, err)
+	}
+	if _, err := ownCriuOpts([]string{"CEDANA_CRIU_OPTS={"}); err == nil {
+		t.Error("invalid options were taken")
+	}
 }

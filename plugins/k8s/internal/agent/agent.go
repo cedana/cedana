@@ -41,6 +41,9 @@ const (
 	HOST_ROOT = "/host"
 	// The helper pod's own identity, which the spoke checks with the cluster.
 	TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	// A container's own CRIU options (JSON, e.g. {"file_locks": true}), on top of the node's
+	// defaults for its dumps; cedana-oci-runtime applies them to its restores.
+	CRIU_OPTS_ENV = "CEDANA_CRIU_OPTS"
 	// Set by the kubelet's CRI on each container's OCI spec.
 	CONTAINER_NAME_ANNOTATION = "io.kubernetes.cri.container-name"
 )
@@ -72,8 +75,8 @@ type Agent struct {
 	Daemon            Daemon
 	Node              string
 	ContainerdAddress string
-	// Name of a container, from its OCI bundle.
-	ContainerName func(bundle string) (string, error)
+	// Name of a container and the CRIU options it asks for (nil for none), from its OCI bundle.
+	Container func(bundle string) (name string, opts *criu.CriuOpts, err error)
 	// Where the node's runtime leaves its restore reports, as the helper sees it.
 	RestoreReports string
 
@@ -93,7 +96,7 @@ func New(cedana *client.Client, containerdAddress string) (*Agent, error) {
 		}
 	}
 	return &Agent{
-		Daemon: cedana, Node: node, ContainerdAddress: containerdAddress, ContainerName: containerName,
+		Daemon: cedana, Node: node, ContainerdAddress: containerdAddress, Container: container,
 		RestoreReports: filepath.Join(HOST_ROOT, restorereport.Dir),
 	}, nil
 }
@@ -122,12 +125,44 @@ func (a *Agent) Run(ctx context.Context, address, caPath string) error {
 	return a.Serve(ctx, stream.Send, stream.Recv)
 }
 
-func containerName(bundle string) (string, error) {
+func container(bundle string) (string, *criu.CriuOpts, error) {
 	spec, err := runc.LoadSpec(filepath.Join(HOST_ROOT, bundle, "config.json"))
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return spec.Annotations[CONTAINER_NAME_ANNOTATION], nil
+	name := spec.Annotations[CONTAINER_NAME_ANNOTATION]
+	var env []string
+	if spec.Process != nil {
+		env = spec.Process.Env
+	}
+	opts, err := ownCriuOpts(env)
+	if err != nil {
+		return "", nil, fmt.Errorf("container %s: %w", name, err)
+	}
+	return name, opts, nil
+}
+
+// ownCriuOpts are the CRIU options a container's environment asks for; nil for none.
+func ownCriuOpts(env []string) (*criu.CriuOpts, error) {
+	for _, kv := range env {
+		if value, ok := strings.CutPrefix(kv, CRIU_OPTS_ENV+"="); ok && value != "" {
+			opts := &criu.CriuOpts{}
+			if err := protojson.Unmarshal([]byte(value), opts); err != nil {
+				return nil, fmt.Errorf("invalid %s: %w", CRIU_OPTS_ENV, err)
+			}
+			return opts, nil
+		}
+	}
+	return nil, nil
+}
+
+// dumpOpts are the node's defaults with a container's own options on top.
+func dumpOpts(own *criu.CriuOpts) *criu.CriuOpts {
+	opts := proto.Clone(defaultDumpOpts).(*criu.CriuOpts)
+	if own != nil {
+		proto.Merge(opts, own)
+	}
+	return opts
 }
 
 // The pod's service account token, read for each call as the kubelet rotates it.
@@ -390,12 +425,13 @@ func (a *Agent) dump(ctx context.Context, op *apiv1.Operation, work *apiv1.Check
 		return nil, nil, failed(apiv1.FailureReason_FAILURE_REASON_ID_MISMATCH, "pod %s/%s is now %s, not %s", w.GetNamespace(), exec.GetName(), pod.GetUID(), exec.GetId())
 	}
 	containers := map[string]*containerd.Containerd{}
+	criuOpts := map[string]*criu.CriuOpts{}
 	for _, c := range pod.GetContainerd() {
-		name, err := a.ContainerName(c.GetRunc().GetBundle())
+		name, opts, err := a.Container(c.GetRunc().GetBundle())
 		if err != nil {
 			return nil, nil, fmt.Errorf("read the spec of container %s: %w", c.GetID(), err)
 		}
-		containers[name] = c
+		containers[name], criuOpts[name] = c, dumpOpts(opts)
 	}
 
 	// Kept in every dump's manifest: once the pod is gone, this is what says where it came from.
@@ -423,7 +459,7 @@ func (a *Agent) dump(ctx context.Context, op *apiv1.Operation, work *apiv1.Check
 		c.Address, c.Image = a.ContainerdAddress, nil
 		req := &daemon.DumpReq{
 			Name: work.GetCheckpointId() + "-" + task.GetName(), Type: "containerd", Dir: work.GetStorage(),
-			Criu: defaultDumpOpts, Details: &daemon.Details{Containerd: c},
+			Criu: criuOpts[task.GetName()], Details: &daemon.Details{Containerd: c},
 			Labels: map[string]string{
 				manifest.LabelCheckpoint:     work.GetCheckpointId(),
 				manifest.LabelCheckpointName: work.GetCheckpointName(),
