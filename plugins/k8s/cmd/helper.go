@@ -269,6 +269,7 @@ func superviseAgent(ctx context.Context) {
 		log.Error().Err(err).Msg("this node's name is not known: it takes no checkpoint requests")
 		return
 	}
+	go a.Restores(ctx)
 	backoff := SPOKE_MIN_BACKOFF
 	for {
 		started := time.Now()

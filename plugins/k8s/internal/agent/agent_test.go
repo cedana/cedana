@@ -19,6 +19,7 @@ import (
 	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/profiling"
+	"github.com/cedana/cedana/pkg/restorereport"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -327,4 +328,67 @@ func TestCheckpointFailures(t *testing.T) {
 			t.Errorf("%s: a failed checkpoint must not report a manifest", tt.name)
 		}
 	}
+}
+
+// What the runtime reports of a restore waits for a stream, reaches the spoke as one container of
+// the restore, and is then removed.
+func TestRestoreReports(t *testing.T) {
+	dir := t.TempDir()
+	a := &Agent{Daemon: fakeDaemon{files: &sync.Map{}}, Node: "n1", RestoreReports: dir}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go a.Restores(ctx)
+
+	now := time.Now().UTC()
+	for _, r := range []restorereport.Report{
+		{Operation: "op-1", Task: "uid/main", Outcome: restorereport.Restored, StartedAt: now, DurationMs: 1200, Bytes: 9},
+		{Operation: "op-2", Task: "uid/main", Outcome: restorereport.StartedFresh, Error: "criu: no", StartedAt: now},
+		{Operation: "op-3", Task: "uid/main", Outcome: restorereport.Restored, StartedAt: now.Add(-48 * time.Hour)}, // given up
+	} {
+		if err := restorereport.Write(dir, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(1500 * time.Millisecond) // no stream: they wait
+	if files, _ := restorereport.Pending(dir); len(files) != 2 {
+		t.Fatalf("waiting: %v", files)
+	}
+
+	got, closed := make(chan *apiv1.Operation, 4), make(chan struct{})
+	defer close(closed)
+	go a.Serve(ctx, func(m *apiv1.NodeMessage) error {
+		if m.GetHello() != nil && !m.GetHello().GetRestoreReports() {
+			t.Error("the hello does not say restores are reported")
+		}
+		if m.HasOperation() {
+			got <- m.GetOperation()
+		}
+		return nil
+	}, func() (*apiv1.Work, error) { <-closed; return nil, io.EOF })
+
+	ops := map[string]*apiv1.Operation{}
+	for len(ops) < 2 {
+		select {
+		case op := <-got:
+			ops[op.GetId()] = op
+		case <-time.After(5 * time.Second):
+			t.Fatalf("reported only %v", ops)
+		}
+	}
+	ok, fresh := ops["op-1"], ops["op-2"]
+	if ok.GetState() != apiv1.OperationState_OPERATION_STATE_SUCCEEDED || ok.GetStages()[0].GetTaskId() != "uid/main" ||
+		ok.GetStages()[0].GetDuration().AsDuration() != 1200*time.Millisecond || ok.GetStages()[0].GetBytes() != 9 {
+		t.Errorf("restored: %v", ok)
+	}
+	if fresh.GetState() != apiv1.OperationState_OPERATION_STATE_FAILED || fresh.GetFailureReason() != apiv1.FailureReason_FAILURE_REASON_STARTED_FRESH ||
+		fresh.GetMessage() != "main: the restore failed, so it started fresh: criu: no" {
+		t.Errorf("started fresh: %v", fresh)
+	}
+	for range 50 {
+		if files, _ := restorereport.Pending(dir); len(files) == 0 {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Error("sent reports were not removed")
 }

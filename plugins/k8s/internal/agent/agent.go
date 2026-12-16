@@ -24,6 +24,7 @@ import (
 	"github.com/cedana/cedana/pkg/client"
 	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/profiling"
+	"github.com/cedana/cedana/pkg/restorereport"
 	"github.com/cedana/cedana/pkg/version"
 	"github.com/cedana/cedana/plugins/runc/pkg/runc"
 	"github.com/rs/zerolog/log"
@@ -32,6 +33,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const (
@@ -72,6 +74,8 @@ type Agent struct {
 	ContainerdAddress string
 	// Name of a container, from its OCI bundle.
 	ContainerName func(bundle string) (string, error)
+	// Where the node's runtime leaves its restore reports, as the helper sees it.
+	RestoreReports string
 
 	send    func(*apiv1.NodeMessage) error // of the stream held now; nil between streams
 	mu      sync.Mutex                     // serializes send, and guards send and cancels
@@ -88,7 +92,10 @@ func New(cedana *client.Client, containerdAddress string) (*Agent, error) {
 			return nil, err
 		}
 	}
-	return &Agent{Daemon: cedana, Node: node, ContainerdAddress: containerdAddress, ContainerName: containerName}, nil
+	return &Agent{
+		Daemon: cedana, Node: node, ContainerdAddress: containerdAddress, ContainerName: containerName,
+		RestoreReports: filepath.Join(HOST_ROOT, restorereport.Dir),
+	}, nil
 }
 
 // Run holds the stream to the spoke at address until it breaks or ctx is done. The spoke must
@@ -143,7 +150,9 @@ const REPORT_FOR = 10 * time.Minute
 // Serve says hello and then does the work that arrives, until recv fails. It does not wait for
 // work in flight: that goes on, under ctx, and reports on the stream held when it ends.
 func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, recv func() (*apiv1.Work, error)) error {
-	hello := apiv1.NodeHello_builder{Node: a.Node, Versions: map[string]string{"cedana": version.Version}, Parts: a.parts(ctx)}.Build()
+	hello := apiv1.NodeHello_builder{
+		Node: a.Node, Versions: map[string]string{"cedana": version.Version}, Parts: a.parts(ctx), RestoreReports: true,
+	}.Build()
 	if err := send(apiv1.NodeMessage_builder{Hello: hello}.Build()); err != nil {
 		return err
 	}
@@ -188,6 +197,71 @@ func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, 
 			}()
 		}
 	}
+}
+
+// RESTORE_REPORTS_KEPT is how long a restore's report waits for a stream to the spoke: past it,
+// the spoke has given the restore up.
+const RESTORE_REPORTS_KEPT = 24 * time.Hour
+
+// Restores sends the spoke what this node's runtime reported of each restore it ran
+// (restorereport), and removes each report once sent, until ctx is done. Reports wait while there
+// is no stream.
+func (a *Agent) Restores(ctx context.Context) {
+	for {
+		files, _ := restorereport.Pending(a.RestoreReports)
+		for _, f := range files {
+			r, err := restorereport.Read(f)
+			if err != nil {
+				log.Warn().Err(err).Str("file", f).Msg("a restore report could not be read; removed")
+				os.Remove(f)
+				continue
+			}
+			if time.Since(r.StartedAt) > RESTORE_REPORTS_KEPT {
+				log.Warn().Str("operation_id", r.Operation).Msg("a restore report was never sent; removed")
+				os.Remove(f)
+				continue
+			}
+			err = errors.New("not connected")
+			a.mu.Lock()
+			if a.send != nil {
+				err = a.send(apiv1.NodeMessage_builder{Operation: restoreOperation(r)}.Build())
+			}
+			a.mu.Unlock()
+			if err == nil {
+				log.Info().Str("operation_id", r.Operation).Str("task", r.Task).Str("outcome", r.Outcome).Msg("restore reported")
+				os.Remove(f)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// restoreOperation is a runtime's report as the spoke takes it: one container of a restore.
+func restoreOperation(r restorereport.Report) *apiv1.Operation {
+	stage := apiv1.Stage_builder{
+		Name: "restore", TaskId: r.Task, StartedAt: timestamppb.New(r.StartedAt),
+		Duration: durationpb.New(time.Duration(r.DurationMs) * time.Millisecond), Bytes: r.Bytes, Error: r.Error,
+	}.Build()
+	op := apiv1.Operation_builder{
+		Id: r.Operation, Kind: apiv1.OperationKind_OPERATION_KIND_RESTORE, State: apiv1.OperationState_OPERATION_STATE_SUCCEEDED,
+		Stages: []*apiv1.Stage{stage},
+	}.Build()
+	container := r.Task[strings.LastIndex(r.Task, "/")+1:]
+	switch r.Outcome {
+	case restorereport.Restored:
+	case restorereport.StartedFresh:
+		op.SetState(apiv1.OperationState_OPERATION_STATE_FAILED)
+		op.SetFailureReason(apiv1.FailureReason_FAILURE_REASON_STARTED_FRESH)
+		op.SetMessage(fmt.Sprintf("%s: the restore failed, so it started fresh: %s", container, r.Error))
+	default:
+		op.SetState(apiv1.OperationState_OPERATION_STATE_FAILED)
+		op.SetMessage(fmt.Sprintf("%s: the restore failed: %s", container, r.Error))
+	}
+	return op
 }
 
 // parts are the components on this node, from the daemon's health check. Without them the node
