@@ -12,6 +12,7 @@ import (
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/rs/zerolog/log"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // StartTiming starts a timer and returns a function that should be called to end the timer.
@@ -28,7 +29,8 @@ func StartTiming(ctx context.Context, f ...any) (childCtx context.Context, end f
 	data.Name = getName(f...)
 
 	start := time.Now()
-	childCtx, span := otel.Tracer(metrics.TRACER_NAME).Start(ctx, data.Name)
+	// The root span names the cluster operation it is for, which is how the spoke finds its trace.
+	childCtx, span := otel.Tracer(metrics.TRACER_NAME).Start(ctx, data.Name, trace.WithAttributes(metrics.OperationOf(ctx)...))
 
 	childCtx, cancel := context.WithCancel(context.WithValue(childCtx, keys.PROFILING_CONTEXT_KEY, data))
 

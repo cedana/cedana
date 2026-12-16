@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"context"
+	"os"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/config"
@@ -35,12 +36,17 @@ func WithOperation(ctx context.Context, id string) context.Context {
 	return metadata.AppendToOutgoingContext(ctx, OPERATION_KEY, id)
 }
 
-// operationOf is the operation a call names, if any.
-func operationOf(ctx context.Context) []attribute.KeyValue {
+// OperationOf is the operation the work under ctx is for, as a span attribute: the one the call
+// names, else the process's own (OPERATION_ENV), else none.
+func OperationOf(ctx context.Context) []attribute.KeyValue {
+	id := os.Getenv(OPERATION_ENV)
 	if ids := metadata.ValueFromIncomingContext(ctx, OPERATION_KEY); len(ids) > 0 && ids[0] != "" {
-		return []attribute.KeyValue{attribute.String(OPERATION_ATTRIBUTE, ids[0])}
+		id = ids[0]
 	}
-	return nil
+	if id == "" {
+		return nil
+	}
+	return []attribute.KeyValue{attribute.String(OPERATION_ATTRIBUTE, id)}
 }
 
 func UnaryTracer(host *daemon.Host) grpc.UnaryServerInterceptor {
@@ -51,7 +57,7 @@ func UnaryTracer(host *daemon.Host) grpc.UnaryServerInterceptor {
 
 		tracer := otel.Tracer(TRACER_NAME)
 
-		ctx, span := tracer.Start(ctx, info.FullMethod, trace.WithSpanKind(trace.SpanKindServer), trace.WithAttributes(operationOf(ctx)...))
+		ctx, span := tracer.Start(ctx, info.FullMethod, trace.WithSpanKind(trace.SpanKindServer))
 		resp, err := handler(ctx, req)
 		span.End()
 
@@ -83,7 +89,7 @@ func StreamTracer(host *daemon.Host) grpc.StreamServerInterceptor {
 		tracer := otel.Tracer(TRACER_NAME)
 
 		ctx := ss.Context()
-		_, span := tracer.Start(ctx, info.FullMethod, trace.WithSpanKind(trace.SpanKindServer), trace.WithAttributes(operationOf(ctx)...))
+		ctx, span := tracer.Start(ctx, info.FullMethod, trace.WithSpanKind(trace.SpanKindServer))
 		err := handler(srv, ss)
 		span.End()
 
