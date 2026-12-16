@@ -262,12 +262,47 @@ _check_graph_siblings_job() {
 # Controller shutdown #
 #######################
 
-# The script outlives its CUDA process, and the GPU controller sends it SIGUSR2.
-# The wrapper of cedana-slurm makes the script ignore the signal. See CED-2541.
+# Succeeds while the node has a GPU controller socket that wasn't in $2
+_new_controller_sockets() {
+    local host="$1" before="$2"
+    docker exec "$host" sh -c 'ls /tmp/cedana-gpu-controller-*.sock 2>/dev/null' |
+        grep -vxF -f <(printf '%s\n' "$before") | grep -q .
+}
+
+# Submits a job script that prints "END rc=<exit code>" last, checks it ends COMPLETED 0 and that
+# the node's daemon clears its GPU controller
+_check_gpu_job_script_completes() {
+    local script="$1"
+    local job_id job_show exit_code host out_file output before
+
+    before=$(for c in $(_slurm_compute_containers); do
+        docker exec "$c" sh -c 'ls /tmp/cedana-gpu-controller-*.sock 2>/dev/null' || true
+    done)
+
+    job_id=$(slurm_submit_script "$script")
+    [ -n "$job_id" ]
+
+    wait_for_slurm_job_state "$job_id" "COMPLETED" 300 || {
+        cancel_slurm_job "$job_id"
+        return 1
+    }
+
+    job_show=$(slurm_exec scontrol show job "$job_id")
+    exit_code=$(grep -oP 'ExitCode=\K\S+' <<<"$job_show" | head -1)
+    [ "$exit_code" = "0:0" ]
+
+    # The output is on the job's node.
+    host=$(_get_batch_host "$job_id")
+    out_file=$(grep -oP 'StdOut=\K\S+' <<<"$job_show" | head -1)
+    output=$(docker exec "$host" cat "$out_file")
+    [[ "$output" == *"END rc=0"* ]]
+
+    wait_for_cmd_fail 60 _new_controller_sockets "$host" "$before"
+}
+
 # bats test_tags=run,samples
 @test "Run: a GPU job script that outlives its CUDA process ends COMPLETED 0" {
     local script="$BATS_TEST_TMPDIR/exit-race.sbatch"
-    local job_id job_show exit_code host out_file output
 
     cat >"$script" <<'EOF'
 #!/bin/bash
@@ -279,18 +314,40 @@ gpu_smr/mem-throughput-saxpy >/dev/null || exit $?
 sleep 1
 EOF
 
-    job_id=$(slurm_submit_script "$script")
-    [ -n "$job_id" ]
+    _check_gpu_job_script_completes "$script"
+}
 
-    wait_for_slurm_job_state "$job_id" "COMPLETED" 300
+# bats test_tags=run,samples
+@test "Run: a GPU job script runs two CUDA processes one after the other" {
+    local script="$BATS_TEST_TMPDIR/sequential.sbatch"
 
-    job_show=$(slurm_exec scontrol show job "$job_id")
-    exit_code=$(grep -oP 'ExitCode=\K\S+' <<<"$job_show" | head -1)
-    [ "$exit_code" = "0:0" ]
+    cat >"$script" <<'EOF'
+#!/bin/bash
+#SBATCH --job-name=sequential
+#SBATCH --output=sequential-%j.out
+#SBATCH --gres=gpu:1
+trap 'echo "END rc=$?"' EXIT
+gpu_smr/mem-throughput-saxpy >/dev/null || exit $?
+sleep 12 # past the daemon's 10 s sync, so it finds the controller before the epilog removes its booking file
+timeout 60 gpu_smr/mem-throughput-saxpy >/dev/null || exit $?
+EOF
 
-    # The output is on the job's node.
-    host=$(_get_batch_host "$job_id")
-    out_file=$(grep -oP 'StdOut=\K\S+' <<<"$job_show" | head -1)
-    output=$(docker exec "$host" cat "$out_file")
-    [[ "$output" == *"END rc=0"* ]]
+    _check_gpu_job_script_completes "$script"
+}
+
+# bats test_tags=run,samples
+@test "Run: a GPU job script runs under the interpreter its #! line names" {
+    local script="$BATS_TEST_TMPDIR/python.sbatch"
+
+    cat >"$script" <<'EOF'
+#!/usr/bin/env python3
+#SBATCH --job-name=python
+#SBATCH --output=python-%j.out
+#SBATCH --gres=gpu:1
+import subprocess
+subprocess.run(["gpu_smr/mem-throughput-saxpy"], check=True, stdout=subprocess.DEVNULL)
+print("END rc=0")
+EOF
+
+    _check_gpu_job_script_completes "$script"
 }

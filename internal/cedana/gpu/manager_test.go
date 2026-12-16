@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -192,6 +194,21 @@ func TestPoolSyncSkipsHeldController(t *testing.T) {
 	}
 	if len(m.held) != 0 {
 		t.Fatalf("%d controllers still recorded as skipped", len(m.held))
+	}
+}
+
+// The epilog removes a dead controller's booking file, and pool.Sync opens a discovered controller's
+// booking file without O_CREATE
+func TestPoolSyncClearsControllerWithoutBookingFile(t *testing.T) {
+	m, _ := newTestPoolManager(t, 0)
+	c := newStaleController(t, &m.controllers)
+	c.Booking = flock.New(filepath.Join(t.TempDir(), "booking"), flock.SetFlag(os.O_RDWR))
+
+	if err := syncReturns(t, m, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if m.controllers.Get(c.ID) != nil {
+		t.Fatal("the sync did not clear the controller whose booking file is gone")
 	}
 }
 
