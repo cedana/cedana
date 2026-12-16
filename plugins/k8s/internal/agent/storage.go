@@ -167,7 +167,7 @@ func checkpointsOf(node string, manifests []*daemon.Manifest) (checkpoints []*ap
 		}
 		c.SetTasks(append(c.GetTasks(), apiv1.TaskCheckpoint_builder{
 			TaskId: labels[manifest.LabelTask], TaskName: labels[manifest.LabelTaskName], Node: on,
-			Path: m.GetPath(), StorageState: stored(tierOf(m.GetStorageTier())), StorageTier: tierOf(m.GetStorageTier()),
+			Path: m.GetPath(), StorageState: stored(m.GetPath(), tierOf(m.GetStorageTier())), StorageTier: tierOf(m.GetStorageTier()),
 			Checksum: manifest.GPUChecksum(m), SizeBytes: m.GetSize(), Gpu: m.GetParts()[manifest.PartGPU] != nil,
 		}.Build()))
 	}
@@ -207,9 +207,13 @@ func tierOf(tier string) apiv1.StorageTier {
 	return apiv1.StorageTier_STORAGE_TIER_UNSPECIFIED
 }
 
-// stored is the state of a dump stored on tier: durable on shared storage (NFS and up), and
-// otherwise local to the node that wrote it, as is one whose storage declares no tier.
-func stored(tier apiv1.StorageTier) apiv1.StorageState {
+// stored is the state of a dump at path stored on tier: durable on shared storage (NFS and up),
+// and otherwise local to the node that wrote it, as is one whose storage declares no tier. CSX
+// holds a dump on the node until it has moved it to NFS, and tells the spoke when it has.
+func stored(path string, tier apiv1.StorageTier) apiv1.StorageState {
+	if strings.HasPrefix(path, "csx://") {
+		return apiv1.StorageState_STORAGE_STATE_LOCAL
+	}
 	switch tier {
 	case apiv1.StorageTier_STORAGE_TIER_NFS, apiv1.StorageTier_STORAGE_TIER_OBJECT:
 		return apiv1.StorageState_STORAGE_STATE_DURABLE

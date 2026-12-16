@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
@@ -11,9 +12,32 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/rs/zerolog/log"
 )
+
+// DOOR_TOKEN_PATH is where the door's token is kept on the host (mounted at /host).
+const DOOR_TOKEN_PATH = "/host/run/cedana/door-token"
+
+// DoorToken returns the door's token kept at path, making one when there is none. It is kept on
+// the host, so it stays the same while the host is up: CSX, which runs on the host, is given it
+// when it starts and must still get in after the helper restarts.
+func DoorToken(path string) (string, error) {
+	if raw, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(raw)) != "" {
+		return strings.TrimSpace(string(raw)), nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", err
+	}
+	token := rand.Text()
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(token), 0o600); err != nil {
+		return "", err
+	}
+	return token, os.Rename(tmp, path)
+}
 
 // Door returns a handler that forwards every request to the spoke's door (its registry, storage and
 // telemetry routes) at address, as this pod: what runs on the node (the daemon, plugin installs)

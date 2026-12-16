@@ -3,7 +3,6 @@ package cmd
 import (
 	"bufio"
 	"context"
-	"crypto/rand"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -129,7 +128,11 @@ func serveDoor(ctx context.Context) (*http.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	token := rand.Text()
+	token, err := agent.DoorToken(agent.DOOR_TOKEN_PATH)
+	if err != nil {
+		listener.Close()
+		return nil, fmt.Errorf("keep the door's token: %w", err)
+	}
 	door := &http.Server{Handler: agent.Door(net.JoinHostPort(host, config.Global.K8s.SpokeDoorPort), config.Global.K8s.SpokeCA, agent.TOKEN_PATH, token)}
 	go door.Serve(listener)
 

@@ -61,3 +61,19 @@ func TestDoor(t *testing.T) {
 		t.Errorf("the spoke's headers were not passed back: %v", header)
 	}
 }
+
+// The door's token is made once and kept, readable only by root
+func TestDoorToken(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "run", "cedana", "door-token")
+	first, err := DoorToken(path)
+	if err != nil || first == "" {
+		t.Fatalf("token %q: %v", first, err)
+	}
+	again, err := DoorToken(path)
+	if err != nil || again != first {
+		t.Fatalf("a restarted helper made a new token: %q, %q (%v)", first, again, err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("kept as %v (%v)", info.Mode(), err)
+	}
+}
