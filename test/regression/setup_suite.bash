@@ -5,16 +5,18 @@
 source "${BATS_TEST_DIRNAME}"/../helpers/utils.bash
 source "${BATS_TEST_DIRNAME}"/../helpers/daemon.bash
 source "${BATS_TEST_DIRNAME}"/../helpers/containerd.bash
-source "${BATS_TEST_DIRNAME}"/../helpers/metrics.bash
+source "${BATS_TEST_DIRNAME}"/../helpers/cloud.bash
+
+# The daemons here talk to Cedana Cloud themselves (plugins, cedana:// checkpoints), as a cluster
+# the suite enrolls and removes when done
+export REGRESSION_CLUSTER="ci-regression-$(unix_nano)"
 
 setup_suite() {
-    check_env CEDANA_URL
-    check_env CEDANA_AUTH_TOKEN
-
-    info_log "====================================="
-    info_log "Logs for this host can be viewed at:"
-    info log_url_host "$CEDANA_URL"
-    info_log "====================================="
+    check_env CEDANA_CLOUD_URL
+    check_env CEDANA_CLOUD_TOKEN_URL
+    check_env CEDANA_CLOUD_CLIENT_ID
+    check_env CEDANA_CLOUD_CLIENT_SECRET
+    cloud_enroll "$REGRESSION_CLUSTER" || return 1
 
     if command -v nvidia-ctk &>/dev/null && [ -f /.dockerenv  ]; then
         nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml
@@ -28,6 +30,8 @@ setup_suite() {
 
 teardown_suite() {
     stop_containerd
+
+    cloud_unenroll "$REGRESSION_CLUSTER"
 
     check_gpu_shm_leaks
 }

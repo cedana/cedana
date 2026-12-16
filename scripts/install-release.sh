@@ -63,7 +63,7 @@ fuser -k -TERM "$APP_PATH" || true
 sleep 5
 
 curl -fSL \
-    "${CEDANA_URL}"/download?version="$VERSION"\&arch="$ARCH"\&build="$CEDANA_PLUGINS_BUILDS" \
+    "${CEDANA_URL}/v1/registry/binaries/cedana/file?version=${VERSION}&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" \
     -H "Authorization: Bearer ${CEDANA_AUTH_TOKEN}" \
     -o "$APP_PATH.tmp"
 mv -f "$APP_PATH.tmp" "$APP_PATH"

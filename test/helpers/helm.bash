@@ -41,16 +41,14 @@ helm_install_cedana() {
 
     # This deployment's values
     helm_cmd="$helm_cmd --create-namespace -n $namespace"
-    helm_cmd="$helm_cmd --set config.url=$CEDANA_URL"
-    helm_cmd="$helm_cmd --set config.authToken=$CEDANA_AUTH_TOKEN"
-    helm_cmd="$helm_cmd --set config.clusterId=$cluster_id"
-    if [ -n "${REGISTRY_TOKEN:-}" ]; then
-        create_namespace "$namespace"
-        kubectl create secret docker-registry cedana-ci-pull -n "$namespace" --docker-server=registry.cedana.ai \
-            --docker-username="$(echo "$REGISTRY_URL" | cut -d/ -f3)" --docker-password="$REGISTRY_TOKEN" \
-            --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-        helm_cmd="$helm_cmd --set imagePullSecrets[0].name=cedana-ci-pull"
-    fi
+    # Enrolled with Cedana Cloud, which stores cedana:// checkpoints and lets the nodes pull the images
+    local enrollment
+    enrollment=$(cloud_enrollment_token) || {
+        error_log "Could not make an enrollment token"
+        return 1
+    }
+    helm_cmd="$helm_cmd --set spoke.enrollment.token=$enrollment"
+    helm_cmd="$helm_cmd --set spoke.enrollment.cloudUrl=$CEDANA_CLOUD_URL"
     helm_cmd="$helm_cmd --set config.logLevel=$CEDANA_LOG_LEVEL"
     helm_cmd="$helm_cmd --set config.checkpointDir=$CEDANA_CHECKPOINT_DIR"
     helm_cmd="$helm_cmd --set config.checkpointStreams=$CEDANA_CHECKPOINT_STREAMS"

@@ -27,9 +27,15 @@ setup_spoke_access() {
 
     kubectl port-forward -n "$CEDANA_NAMESPACE" "svc/$SPOKE_SERVICE" "$SPOKE_PORT":8090 &>/tmp/spoke-port-forward.log &
     SPOKE_PORT_FORWARD_PID=$!
-    # "local" is the name a spoke's own cluster answers to
-    SPOKE_URL="http://127.0.0.1:$SPOKE_PORT/v1/clusters/local"
-    export SPOKE_URL SPOKE_TOKEN SPOKE_PORT_FORWARD_PID
+    # The API is HTTPS with the spoke's own CA, whose certificate also names localhost.
+    # "local" is the name a spoke's own cluster answers to.
+    SPOKE_CA=/tmp/spoke-ca.crt
+    wait_for_cmd 120 spoke_ca_saved || {
+        error_log "The spoke has not published its CA"
+        return 1
+    }
+    SPOKE_URL="https://localhost:$SPOKE_PORT/v1/clusters/local"
+    export SPOKE_URL SPOKE_TOKEN SPOKE_CA SPOKE_PORT_FORWARD_PID
 
     # The helper is Ready before it connects: the spoke's CA takes a while to reach its volume
     wait_for_cmd 300 spoke_nodes_ready || {
@@ -38,6 +44,11 @@ setup_spoke_access() {
         return 1
     }
     debug_log "Spoke API is at $SPOKE_URL"
+}
+
+# Saves the spoke's CA, which the spoke publishes once it is up
+spoke_ca_saved() {
+    kubectl get configmap cedana-spoke-ca -n "$CEDANA_NAMESPACE" -o jsonpath='{.data.ca\.crt}' >"$SPOKE_CA" && [ -s "$SPOKE_CA" ]
 }
 
 teardown_spoke_access() {
@@ -57,7 +68,7 @@ spoke_api() {
     local payload="${3:-}"
 
     local response
-    response=$(curl -s --max-time 30 -X "$method" "$SPOKE_URL/$path" \
+    response=$(curl -s --max-time 30 --cacert "$SPOKE_CA" -X "$method" "$SPOKE_URL/$path" \
             -H "Authorization: Bearer $SPOKE_TOKEN" \
             -H "Content-Type: application/json" \
             ${payload:+-d "$payload"} \

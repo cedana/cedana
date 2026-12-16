@@ -20,6 +20,8 @@
 #   PROVIDER                        - Provider to use (default: generic)
 #   KUBECONFIG                      - Path to kubeconfig for generic provider (default: ~/.kube/config)
 #   CLUSTER_NAME                    - Name the spoke gives this cluster (default: auto-generated)
+#   CEDANA_CLOUD_*                  - Cedana Cloud and the machine user the cluster is enrolled as
+#                                     (see helpers/cloud.bash)
 #   SKIP_HELM                       - If set to "1", skip helm install/uninstall (assumes Cedana is already installed)
 #   GPU                             - If set to "1", run GPU tests
 #   CEDANA_NAMESPACE                - Namespace for Cedana components (default: cedana-system)
@@ -45,7 +47,7 @@ source "${BATS_TEST_DIRNAME}"/../helpers/providers/provider.bash
 source "${BATS_TEST_DIRNAME}"/../helpers/k8s.bash
 source "${BATS_TEST_DIRNAME}"/../helpers/helm.bash
 source "${BATS_TEST_DIRNAME}"/../helpers/spoke.bash
-source "${BATS_TEST_DIRNAME}"/../helpers/metrics.bash
+source "${BATS_TEST_DIRNAME}"/../helpers/cloud.bash
 
 # daemon.bash turns on GPU restore verification for the tests' own daemons. Here only the shim
 # (restores) would get it, through containerd's environment on K3s, and not the node's daemon
@@ -62,8 +64,12 @@ export CEDANA_NAMESPACE="${CEDANA_NAMESPACE:-cedana-system}"
 export TAIL_PID=""
 
 setup_suite() {
-    check_env CEDANA_URL
-    check_env CEDANA_AUTH_TOKEN
+    if [ "${SKIP_HELM:-0}" != "1" ]; then
+        check_env CEDANA_CLOUD_URL
+        check_env CEDANA_CLOUD_TOKEN_URL
+        check_env CEDANA_CLOUD_CLIENT_ID
+        check_env CEDANA_CLOUD_CLIENT_SECRET
+    fi
 
     install_kubectl
     install_helm
@@ -130,6 +136,7 @@ teardown_suite() {
     # Uninstall helm chart unless skipped
     if [ "${SKIP_HELM:-0}" != "1" ]; then
         helm_uninstall_cedana "$CEDANA_NAMESPACE"
+        cloud_unenroll "$CLUSTER_NAME"
     else
         debug_log "Skipping helm uninstall"
     fi

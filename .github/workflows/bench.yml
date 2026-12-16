@@ -62,8 +62,6 @@ on:
 
 env:
   HF_TOKEN: ${{ secrets.HF_TOKEN }}
-  CEDANA_URL: ${{ vars.CEDANA_URL }}
-  CEDANA_AUTH_TOKEN: ${{ secrets.CEDANA_AUTH_TOKEN }}
   SAMPLES: ${{ inputs.samples }}
   RETRIES: 2
   DEBUG: 0

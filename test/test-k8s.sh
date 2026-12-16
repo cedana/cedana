@@ -294,19 +294,6 @@ if [ ! -d "$SAMPLES_DIR" ]; then
     git clone https://github.com/cedana/cedana-samples.git
 fi
 
-# === Cedana Configuration ===
-# The suite checks these are set (the chart needs them)
-# If not already set in your environment, we'll fetch them from the cluster
-if [ -z "$CEDANA_URL" ]; then
-    CEDANA_URL=$(kubectl get cm cedana-config -n "$CEDANA_NAMESPACE" -o jsonpath='{.data.url}' 2>/dev/null)
-    export CEDANA_URL
-fi
-
-if [ -z "$CEDANA_AUTH_TOKEN" ]; then
-    CEDANA_AUTH_TOKEN=$(kubectl get secret cedana-secrets -n "$CEDANA_NAMESPACE" -o jsonpath='{.data.auth-token}' 2>/dev/null | base64 -d)
-    export CEDANA_AUTH_TOKEN
-fi
-
 # Pre-flight checks
 echo "======================================="
 echo "Pre-flight Checks"
@@ -341,19 +328,6 @@ if ! kubectl get service cedana-spoke -n "$CEDANA_NAMESPACE" &>/dev/null; then
     exit 1
 fi
 echo "✓ Spoke service exists: cedana-spoke"
-
-# Check Cedana credentials
-if [ -z "$CEDANA_URL" ]; then
-    echo "ERROR: CEDANA_URL is not set"
-    exit 1
-fi
-echo "✓ CEDANA_URL: $CEDANA_URL"
-
-if [ -z "$CEDANA_AUTH_TOKEN" ]; then
-    echo "ERROR: CEDANA_AUTH_TOKEN is not set"
-    exit 1
-fi
-echo "✓ CEDANA_AUTH_TOKEN: ${CEDANA_AUTH_TOKEN:0:20}... (${#CEDANA_AUTH_TOKEN} chars)"
 
 echo ""
 echo "======================================="
