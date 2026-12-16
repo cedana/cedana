@@ -25,6 +25,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -67,6 +68,8 @@ func init() {
 		String(flags.ChecksumFlag.Full, "", "expected GPU state checksum from the dump; a mismatch fails a strict restore")
 	restoreCmd.PersistentFlags().
 		String(flags.ChecksumFileFlag.Full, "", "write the GPU state checksum read by the restore to this file")
+	restoreCmd.PersistentFlags().
+		String(flags.ResultFileFlag.Full, "", "with --no-server, write the restore result (RestoreResp) as JSON to this file once restored, before the restored process exits")
 	restoreCmd.MarkFlagsMutuallyExclusive(
 		flags.AttachFlag.Full,
 		flags.OutFlag.Full,
@@ -216,8 +219,14 @@ var restoreCmd = &cobra.Command{
 				cedana.Finalize()
 				return utils.GRPCErrorColored(err)
 			}
-			// Before Finalize, which waits for the restored process to exit.
+			// Before Finalize, which waits for the restored process to exit: a caller learns that
+			// the restore succeeded while what it restored still runs.
 			writeChecksumFile(cmd, resp.GetChecksum())
+			if resultFile, _ := cmd.Flags().GetString(flags.ResultFileFlag.Full); resultFile != "" {
+				if data, err := protojson.Marshal(resp); err != nil || os.WriteFile(resultFile, data, 0o644) != nil {
+					fmt.Fprintf(os.Stderr, "cedana: writing the restore result to %s failed\n", resultFile)
+				}
+			}
 
 			data := cedana.Finalize()
 			if config.Global.Profiling.Enabled && data != nil {
