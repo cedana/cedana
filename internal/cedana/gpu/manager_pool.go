@@ -127,8 +127,11 @@ func (m *ManagerPool) Sync(ctx context.Context) error {
 
 	for i, controller := range remaining {
 		acquired, err := controller.Booking.TryLock()
-		if errors.Is(err, os.ErrNotExist) {
-			acquired = true // Removed with the dead controller's other files, so nobody can hold it
+		// The epilog removes a dead controller's booking file with its other files. No lock is held then,
+		// so only the liveness re-check below protects a live controller whose file was removed.
+		noBooking := errors.Is(err, os.ErrNotExist)
+		if noBooking {
+			acquired = true
 		} else if err != nil {
 			log.Debug().Err(err).Str("ID", controller.ID).Str("reason", remainingReason[i]).Msg("failed to lock stale GPU controller for clearing")
 		}
@@ -137,7 +140,8 @@ func (m *ManagerPool) Sync(ctx context.Context) error {
 			// lock, so it may have been attached since it was synced above.
 			if controller.Sync(ctx, false) == nil {
 				controller.syncFails = 0
-				if status, _ := controller.Status(); status != CONTROLLER_STALE {
+				// A live controller with no booking file may still be starting under its spawner's lock
+				if status, _ := controller.Status(); status != CONTROLLER_STALE || noBooking {
 					controller.Booking.Unlock()
 					continue
 				}
