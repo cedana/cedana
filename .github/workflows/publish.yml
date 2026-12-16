@@ -139,9 +139,9 @@ jobs:
       - name: Publish cedana & install-release.sh
         env:
           BUILD: ${{ inputs.registry_build }}
+          REF: ${{ github.head_ref || github.ref_name }}
         run: |
           set -euo pipefail
-          REF="${{ github.head_ref || github.ref_name }}"
           ARCH="${{ matrix.arch }}"
           REPOSITORY=cedana
           publish() { # FILE: to Cedana Cloud's registry, under its version and as the latest of its build
@@ -190,9 +190,9 @@ jobs:
       - name: Publish plugins
         env:
           BUILD: ${{ inputs.registry_build }}
+          REF: ${{ github.head_ref || github.ref_name }}
         run: |
           set -euo pipefail
-          REF="${{ github.head_ref || github.ref_name }}"
           ARCH="${{ matrix.arch }}"
           REPOSITORY=cedana
           publish() { # FILE: to Cedana Cloud's registry, under its version and as the latest of its build
