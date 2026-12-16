@@ -1,4 +1,4 @@
-package agent
+package nodeagent
 
 import (
 	"encoding/pem"
@@ -27,7 +27,11 @@ func TestDoor(t *testing.T) {
 	if err := os.WriteFile(tokenPath, []byte("pod-token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	door := httptest.NewServer(Door(spoke.Listener.Addr().String(), caPath, tokenPath, "door-token"))
+	credential := func() (string, error) {
+		token, err := os.ReadFile(tokenPath)
+		return string(token), err
+	}
+	door := httptest.NewServer(Door(spoke.Listener.Addr().String(), caPath, credential, "door-token"))
 	defer door.Close()
 
 	request := func(token string) (int, string, http.Header) {

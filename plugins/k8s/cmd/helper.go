@@ -19,6 +19,7 @@ import (
 	"github.com/cedana/cedana/pkg/client"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/metrics"
+	"github.com/cedana/cedana/pkg/nodeagent"
 	"github.com/cedana/cedana/pkg/script"
 	"github.com/cedana/cedana/pkg/version"
 	"github.com/cedana/cedana/plugins/k8s/internal/agent"
@@ -116,7 +117,7 @@ var setupCmd = &cobra.Command{
 	},
 }
 
-// serveDoor serves the spoke's door on the node (see agent.Door), and makes it the connection of
+// serveDoor serves the spoke's door on the node (see nodeagent.Door), and makes it the connection of
 // this process and of what setup installs and starts: the plugin install and the host's config
 // take it from the environment. Returns once the spoke's CA is there, as setup needs the door.
 func serveDoor(ctx context.Context) (*http.Server, error) {
@@ -128,12 +129,12 @@ func serveDoor(ctx context.Context) (*http.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	token, err := agent.DoorToken(agent.DOOR_TOKEN_PATH)
+	token, err := nodeagent.DoorToken(agent.DOOR_TOKEN_PATH)
 	if err != nil {
 		listener.Close()
 		return nil, fmt.Errorf("keep the door's token: %w", err)
 	}
-	door := &http.Server{Handler: agent.Door(net.JoinHostPort(host, config.Global.K8s.SpokeDoorPort), config.Global.K8s.SpokeCA, agent.TOKEN_PATH, token)}
+	door := &http.Server{Handler: nodeagent.Door(net.JoinHostPort(host, config.Global.K8s.SpokeDoorPort), config.Global.K8s.SpokeCA, agent.PodToken, token)}
 	go door.Serve(listener)
 
 	config.Global.Connection.URL = "http://" + config.Global.K8s.Door

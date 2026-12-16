@@ -1,0 +1,459 @@
+// Package nodeagent is a node's side of the stream to its cluster's spoke: it takes the checkpoint
+// work the spoke sends, has its platform's Dumper dump the tasks on this node, and reports how it
+// went. It also does the spoke's work in checkpoint storage, sends the restores the node's runtime
+// reports, and serves the door through which the node reaches the spoke. Kubernetes' helper and
+// SLURM's agent are its platforms.
+package nodeagent
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"buf.build/gen/go/cedana/cedana/grpc/go/propagator/v1/propagatorv1grpc"
+	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
+	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
+	"github.com/cedana/cedana/pkg/client"
+	"github.com/cedana/cedana/pkg/manifest"
+	"github.com/cedana/cedana/pkg/profiling"
+	"github.com/cedana/cedana/pkg/restorereport"
+	"github.com/cedana/cedana/pkg/version"
+	"github.com/rs/zerolog/log"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+// Reaches checkpoint storage, and says what is installed on this node. The daemon's client.
+type Daemon interface {
+	ListPath(ctx context.Context, args *daemon.ListPathReq, opts ...grpc.CallOption) (*daemon.ListPathResp, error)
+	ReadPath(ctx context.Context, args *daemon.ReadPathReq, opts ...grpc.CallOption) (io.ReadCloser, error)
+	DeletePath(ctx context.Context, args *daemon.DeletePathReq, opts ...grpc.CallOption) (*daemon.DeletePathResp, error)
+	Compatibility(ctx context.Context, args *daemon.CompatibilityReq, opts ...grpc.CallOption) (*daemon.CompatibilityResp, error)
+	Deprecate(ctx context.Context, args *daemon.DeprecateReq, opts ...grpc.CallOption) (*daemon.DeprecateResp, error)
+	HealthCheck(ctx context.Context, args *daemon.HealthCheckReq, opts ...grpc.CallOption) (*daemon.HealthCheckResp, error)
+}
+
+var _ Daemon = (*client.Client)(nil)
+
+// Dumper dumps this node's tasks of the execution in a checkpoint's work, the way its platform
+// runs them. A failure it can name the reason of is a Failed error.
+type Dumper interface {
+	Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork) ([]Dumped, []*apiv1.Stage, error)
+}
+
+// A task's dump, as the daemon answered it.
+type Dumped struct {
+	Task *apiv1.Task
+	Resp *daemon.DumpResp
+}
+
+type Agent struct {
+	Daemon Daemon
+	Node   string
+	Dumper Dumper
+	// Where the node's runtime leaves its restore reports, as the agent sees it.
+	RestoreReports string
+	// How the agent proves who it is to the spoke: its platform's identity for a node.
+	Credentials credentials.PerRPCCredentials
+
+	send           func(*apiv1.NodeMessage) error // of the stream held now; nil between streams
+	mu             sync.Mutex                     // serializes send, and guards send, cancels and checkpointable
+	cancels        map[string]context.CancelFunc
+	checkpointable []string // what the node last said it can checkpoint; nil when its platform does not say
+}
+
+// Run holds the stream to the spoke at address until it breaks or ctx is done. The spoke must
+// present a certificate signed by the CA in caPath; the agent sends it its Credentials.
+func (a *Agent) Run(ctx context.Context, address, caPath string) error {
+	// Read each time: the spoke publishes its CA after it starts, and may replace it.
+	ca, err := os.ReadFile(caPath)
+	if err != nil {
+		return fmt.Errorf("read the spoke's CA certificate: %w", err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(ca) {
+		return fmt.Errorf("no certificate in %s", caPath)
+	}
+	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(credentials.NewClientTLSFromCert(roots, "")), grpc.WithPerRPCCredentials(a.Credentials))
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	stream, err := propagatorv1grpc.NewNodeAgentClient(conn).Connect(ctx)
+	if err != nil {
+		return err
+	}
+	return a.Serve(ctx, stream.Send, stream.Recv)
+}
+
+// How long the agent keeps trying to report, across streams: about as long as the spoke waits for
+// a node before it gives the operation up.
+const REPORT_FOR = 10 * time.Minute
+
+// Serve says hello and then does the work that arrives, until recv fails. It does not wait for
+// work in flight: that goes on, under ctx, and reports on the stream held when it ends.
+func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, recv func() (*apiv1.Work, error)) error {
+	hello := apiv1.NodeHello_builder{
+		Node: a.Node, Versions: map[string]string{"cedana": version.Version}, Parts: a.parts(ctx), RestoreReports: true,
+	}.Build()
+	if err := send(apiv1.NodeMessage_builder{Hello: hello}.Build()); err != nil {
+		return err
+	}
+	log.Info().Str("node", a.Node).Msg("connected to the spoke")
+	a.mu.Lock()
+	if a.checkpointable != nil {
+		if err := send(apiv1.NodeMessage_builder{Checkpointable: apiv1.Checkpointable_builder{WorkloadIds: a.checkpointable}.Build()}.Build()); err != nil {
+			a.mu.Unlock()
+			return err
+		}
+	}
+	a.send = send
+	if a.cancels == nil {
+		a.cancels = map[string]context.CancelFunc{}
+	}
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.send = nil
+		a.mu.Unlock()
+	}()
+	for {
+		work, err := recv()
+		if err != nil {
+			return err
+		}
+		id := work.GetOperation().GetId()
+		switch {
+		case work.GetCancel():
+			a.mu.Lock()
+			if cancel := a.cancels[id]; cancel != nil {
+				cancel()
+			}
+			a.mu.Unlock()
+		case work.HasStorage():
+			go a.storage(ctx, work.GetStorage())
+		case work.HasCheckpoint():
+			opCtx, cancel := context.WithCancel(ctx)
+			a.mu.Lock()
+			a.cancels[id] = cancel
+			a.mu.Unlock()
+			go func() {
+				defer cancel()
+				a.checkpoint(opCtx, work.GetOperation(), work.GetCheckpoint())
+				a.mu.Lock()
+				delete(a.cancels, id)
+				a.mu.Unlock()
+			}()
+		}
+	}
+}
+
+// SetCheckpointable tells the spoke which workloads on this node it can checkpoint, where the node
+// is what knows (on SLURM, the jobs submitted with --cedana). It is told again on each new stream.
+func (a *Agent) SetCheckpointable(workloadIDs []string) {
+	slices.Sort(workloadIDs)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.checkpointable != nil && slices.Equal(a.checkpointable, workloadIDs) {
+		return
+	}
+	a.checkpointable = append([]string{}, workloadIDs...)
+	if a.send != nil {
+		if err := a.send(apiv1.NodeMessage_builder{Checkpointable: apiv1.Checkpointable_builder{WorkloadIds: a.checkpointable}.Build()}.Build()); err != nil {
+			log.Warn().Err(err).Msg("could not tell the spoke what this node can checkpoint; it is told on the next stream")
+		}
+	}
+}
+
+// RESTORE_REPORTS_KEPT is how long a restore's report waits for a stream to the spoke: past it,
+// the spoke has given the restore up.
+const RESTORE_REPORTS_KEPT = 24 * time.Hour
+
+// Restores sends the spoke what this node's runtime reported of each restore it ran
+// (restorereport), and removes each report once sent, until ctx is done. Reports wait while there
+// is no stream.
+func (a *Agent) Restores(ctx context.Context) {
+	for {
+		files, _ := restorereport.Pending(a.RestoreReports)
+		for _, f := range files {
+			r, err := restorereport.Read(f)
+			if err != nil {
+				log.Warn().Err(err).Str("file", f).Msg("a restore report could not be read; removed")
+				os.Remove(f)
+				continue
+			}
+			if time.Since(r.StartedAt) > RESTORE_REPORTS_KEPT {
+				log.Warn().Str("operation_id", r.Operation).Msg("a restore report was never sent; removed")
+				os.Remove(f)
+				continue
+			}
+			err = errors.New("not connected")
+			a.mu.Lock()
+			if a.send != nil {
+				err = a.send(apiv1.NodeMessage_builder{Operation: restoreOperation(r)}.Build())
+			}
+			a.mu.Unlock()
+			if err == nil {
+				log.Info().Str("operation_id", r.Operation).Str("task", r.Task).Str("outcome", r.Outcome).Msg("restore reported")
+				os.Remove(f)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// restoreOperation is a runtime's report as the spoke takes it: one container of a restore.
+func restoreOperation(r restorereport.Report) *apiv1.Operation {
+	stage := apiv1.Stage_builder{
+		Name: "restore", TaskId: r.Task, StartedAt: timestamppb.New(r.StartedAt),
+		Duration: durationpb.New(time.Duration(r.DurationMs) * time.Millisecond), Bytes: r.Bytes, Error: r.Error,
+	}.Build()
+	op := apiv1.Operation_builder{
+		Id: r.Operation, Kind: apiv1.OperationKind_OPERATION_KIND_RESTORE, State: apiv1.OperationState_OPERATION_STATE_SUCCEEDED,
+		Stages: []*apiv1.Stage{stage},
+	}.Build()
+	container := r.Task[strings.LastIndex(r.Task, "/")+1:]
+	switch r.Outcome {
+	case restorereport.Restored:
+	case restorereport.StartedFresh:
+		op.SetState(apiv1.OperationState_OPERATION_STATE_FAILED)
+		op.SetFailureReason(apiv1.FailureReason_FAILURE_REASON_STARTED_FRESH)
+		op.SetMessage(fmt.Sprintf("%s: the restore failed, so it started fresh: %s", container, r.Error))
+	default:
+		op.SetState(apiv1.OperationState_OPERATION_STATE_FAILED)
+		op.SetMessage(fmt.Sprintf("%s: the restore failed: %s", container, r.Error))
+	}
+	return op
+}
+
+// parts are the components on this node, from the daemon's health check. Without them the node
+// still works: the spoke just cannot show them.
+func (a *Agent) parts(ctx context.Context) map[string]*apiv1.Part {
+	resp, err := a.Daemon.HealthCheck(ctx, &daemon.HealthCheckReq{})
+	if err != nil {
+		log.Warn().Err(err).Msg("this node's components could not be read from the daemon")
+		return nil
+	}
+	return partsOf(resp.GetParts())
+}
+
+// partsOf is the daemon's parts as the spoke's API has them.
+func partsOf(parts map[string]*daemon.Part) map[string]*apiv1.Part {
+	out := map[string]*apiv1.Part{}
+	for name, p := range parts {
+		facts := map[string]*apiv1.Fact{}
+		for fact, value := range p.GetFacts() {
+			facts[fact] = apiv1.Fact_builder{Values: value.GetValues()}.Build()
+		}
+		out[name] = apiv1.Part_builder{Format: p.GetFormat(), Version: p.GetVersion(), Facts: facts}.Build()
+	}
+	return out
+}
+
+// A failure with the reason the spoke shows for it.
+type failure struct {
+	reason apiv1.FailureReason
+	err    error
+}
+
+func (f *failure) Error() string { return f.err.Error() }
+
+// Failed is a failure for the reason the spoke shows for it.
+func Failed(reason apiv1.FailureReason, format string, a ...any) error {
+	return &failure{reason, fmt.Errorf(format, a...)}
+}
+
+// checkpoint dumps this node's tasks of the execution and reports the outcome.
+func (a *Agent) checkpoint(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork) {
+	dumps, stages, err := a.Dumper.Dump(ctx, op, work)
+	a.Finish(ctx, op, work, dumps, stages, err)
+}
+
+// Finish reports the outcome of a checkpoint: the checkpoint as this node left it, when it wrote
+// any of it, then the operation's end with the stages and storage metrics of each dump. It is
+// also how a checkpoint the node started by itself is reported, such as a SLURM job's on its
+// preemption warning: op then says everything the spoke records of it.
+func (a *Agent) Finish(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork, dumps []Dumped, stages []*apiv1.Stage, err error) {
+	id := op.GetId()
+	log := log.With().Str("operation_id", id).Str("checkpoint_id", work.GetCheckpointId()).Logger()
+	report := proto.CloneOf(op)
+	report.SetCheckpointId(work.GetCheckpointId())
+	report.SetStages(stages)
+	report.SetStorageMetrics(storageMetrics(dumps))
+	report.SetState(apiv1.OperationState_OPERATION_STATE_SUCCEEDED)
+	if err != nil {
+		report.SetState(apiv1.OperationState_OPERATION_STATE_FAILED)
+		report.SetFailureReason(apiv1.FailureReason_FAILURE_REASON_INTERNAL)
+		if f := (*failure)(nil); errors.As(err, &f) {
+			report.SetFailureReason(f.reason)
+		}
+		if ctx.Err() != nil {
+			report.SetState(apiv1.OperationState_OPERATION_STATE_CANCELLED)
+		}
+		report.SetMessage(err.Error())
+		log.Error().Err(err).Msg("checkpoint failed")
+	} else {
+		log.Info().Int("tasks", len(dumps)).Msg("checkpoint written")
+	}
+	if c := a.written(ctx, op, work, dumps, err != nil); c != nil {
+		a.report(ctx, apiv1.NodeMessage_builder{Checkpoint: c}.Build())
+	}
+	a.report(ctx, apiv1.NodeMessage_builder{Operation: report}.Build())
+}
+
+// Labels are what a task's dump keeps in its manifest: once the workload is gone, they say where
+// it came from.
+func Labels(op *apiv1.Operation, work *apiv1.CheckpointWork, task *apiv1.Task, node string) map[string]string {
+	source, _ := protojson.Marshal(work.GetWorkload()) // a message always marshals
+	return map[string]string{
+		manifest.LabelCheckpoint:     work.GetCheckpointId(),
+		manifest.LabelCheckpointName: work.GetCheckpointName(),
+		manifest.LabelOperation:      op.GetId(),
+		manifest.LabelPolicy:         op.GetPolicy(),
+		manifest.LabelNode:           node,
+		manifest.LabelTask:           task.GetId(),
+		manifest.LabelTaskName:       task.GetName(),
+		manifest.LabelWorkload:       string(source),
+		manifest.LabelSpec:           string(work.GetSpec()),
+	}
+}
+
+// written is the checkpoint as this node left it; nil when it wrote none of it. A dump with a
+// manifest is what storage holds. One without is still being stored, or failed when the checkpoint
+// did: its manifest is written last, once its data is stored, so the next scan of storage finds
+// what became of it.
+func (a *Agent) written(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork, dumps []Dumped, broke bool) *apiv1.Checkpoint {
+	if len(dumps) == 0 {
+		return nil
+	}
+	var manifests []*daemon.Manifest
+	var unfinished []Dumped
+	for _, d := range dumps {
+		m, err := a.manifest(ctx, manifest.Path(d.Resp.GetPaths()[0]))
+		if err != nil {
+			log.Debug().Err(err).Str("path", d.Resp.GetPaths()[0]).Msg("no manifest yet")
+			unfinished = append(unfinished, d)
+			continue
+		}
+		manifests = append(manifests, m)
+	}
+	var c *apiv1.Checkpoint
+	if checkpoints := checkpointsOf(a.Node, manifests); len(checkpoints) == 1 {
+		c = checkpoints[0]
+	} else {
+		w := work.GetWorkload()
+		source := apiv1.CheckpointSource_builder{ClusterId: w.GetClusterId(), Workload: w, Spec: work.GetSpec()}.Build()
+		if len(w.GetExecutions()) == 1 {
+			source.SetExecutionId(w.GetExecutions()[0].GetId())
+		}
+		c = apiv1.Checkpoint_builder{
+			Id: work.GetCheckpointId(), Name: work.GetCheckpointName(), OperationId: op.GetId(), Policy: op.GetPolicy(),
+			CreatedAt: timestamppb.Now(), Source: source,
+		}.Build()
+	}
+	state := apiv1.StorageState_STORAGE_STATE_WRITING
+	if broke {
+		state = apiv1.StorageState_STORAGE_STATE_FAILED
+	}
+	for _, d := range unfinished {
+		c.SetTasks(append(c.GetTasks(), apiv1.TaskCheckpoint_builder{
+			TaskId: d.Task.GetId(), TaskName: d.Task.GetName(), Node: a.Node, Path: d.Resp.GetPaths()[0],
+			StorageState: state, StorageTier: tierOf(d.Resp.GetStorageTier()),
+		}.Build()))
+	}
+	switch {
+	case broke:
+		c.SetState(apiv1.CheckpointState_CHECKPOINT_STATE_FAILED)
+	case len(unfinished) > 0:
+		c.SetState(apiv1.CheckpointState_CHECKPOINT_STATE_WRITING)
+	}
+	return c
+}
+
+// storageMetrics are what storage reported of each dump.
+func storageMetrics(dumps []Dumped) (metrics []*apiv1.StorageMetric) {
+	for _, d := range dumps {
+		reported := d.Resp.GetStorageMetrics()
+		for _, name := range slices.Sorted(maps.Keys(reported)) {
+			metrics = append(metrics, apiv1.StorageMetric_builder{Name: name, TaskId: d.Task.GetId(), Value: reported[name]}.Build())
+		}
+	}
+	return metrics
+}
+
+// report sends msg on the stream to the spoke, waiting for the next one when there is none: an end
+// the spoke never hears leaves the operation open until its deadline.
+func (a *Agent) report(ctx context.Context, msg *apiv1.NodeMessage) {
+	err := errors.New("not connected")
+	for until := time.Now().Add(REPORT_FOR); time.Now().Before(until) && ctx.Err() == nil; {
+		a.mu.Lock()
+		if a.send != nil {
+			err = a.send(msg)
+		}
+		a.mu.Unlock()
+		if err == nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+		}
+	}
+	log.Error().Err(err).Str("operation_id", msg.GetOperation().GetId()).Msg("could not report to the spoke")
+}
+
+// The stage for what a dump does around its named parts: finding the container and reading its state.
+const PREPARE_STAGE = "prepare"
+
+// StagesOf sums a dump's profile into the operation's stages. The profile times every step by its
+// function's name, under a category for the parts worth telling apart ("criu", "storage", "gpu"):
+// a stage is a category, and the steps under none are the preparation.
+func StagesOf(data *profiling.Data, taskID string) (stages []*apiv1.Stage) {
+	if data == nil {
+		return nil
+	}
+	profiling.Clean(data)
+	profiling.Flatten(data)
+	byName := map[string]*apiv1.Stage{}
+	parallel := map[string]time.Duration{} // the longest parallel step counted so far, by stage
+	for _, c := range data.Components {
+		if c.Redundant {
+			continue
+		}
+		name, _, categorized := strings.Cut(c.Name, ":")
+		if !categorized && strings.ContainsAny(name, "./") {
+			name = PREPARE_STAGE // a function's name; a category by itself is its heading
+		}
+		stage := byName[name]
+		if stage == nil {
+			stage = apiv1.Stage_builder{Name: name, TaskId: taskID, Duration: durationpb.New(0)}.Build()
+			byName[name] = stage
+			stages = append(stages, stage)
+		}
+		// Steps that ran side by side (the shards of a dump) took as long as the longest of them.
+		took := time.Duration(c.Duration)
+		if c.Parallel {
+			took = max(took-parallel[name], 0)
+			parallel[name] += took
+		}
+		stage.SetDuration(durationpb.New(stage.GetDuration().AsDuration() + took))
+		stage.SetBytes(stage.GetBytes() + c.IO)
+	}
+	return stages
+}

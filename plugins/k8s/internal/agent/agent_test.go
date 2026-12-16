@@ -19,6 +19,7 @@ import (
 	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
 	cedana_io "github.com/cedana/cedana/pkg/io"
 	"github.com/cedana/cedana/pkg/manifest"
+	"github.com/cedana/cedana/pkg/nodeagent"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/restorereport"
@@ -145,10 +146,15 @@ func work(pod, uid string, tasks ...string) *apiv1.Work {
 	}.Build()
 }
 
+// testAgent is node n1's agent, whose containers are named after their bundles.
+func testAgent(d fakeDaemon) *nodeagent.Agent {
+	return newAgent(d, "n1", &Pods{Daemon: d, Node: "n1", Container: func(bundle string) (string, *criu.CriuOpts, error) { return bundle, nil, nil }})
+}
+
 // run gives the agent work, one piece after the other, and returns what it reported after its hello.
 func run(t *testing.T, d fakeDaemon, work ...*apiv1.Work) []*apiv1.NodeMessage {
 	t.Helper()
-	a := &Agent{Daemon: d, Node: "n1", Container: func(bundle string) (string, *criu.CriuOpts, error) { return bundle, nil, nil }}
+	a := testAgent(d)
 	var mu sync.Mutex
 	var sent []*apiv1.NodeMessage
 	answered := make(chan struct{}, len(work))
@@ -212,7 +218,7 @@ func TestCheckpoint(t *testing.T) {
 		name    string
 		seconds float64
 		bytes   int64
-	}{{PREPARE_STAGE, 2, 0}, {"criu", 5, 0}, {"storage", 2, 100}}
+	}{{nodeagent.PREPARE_STAGE, 2, 0}, {"criu", 5, 0}, {"storage", 2, 100}}
 	for i, w := range want {
 		if s := end.GetStages()[i]; s.GetName() != w.name || s.GetDuration().AsDuration().Seconds() != w.seconds || s.GetBytes() != w.bytes || s.GetTaskId() == "" {
 			t.Errorf("stage %d: %v, want %v", i, s, w)
@@ -275,7 +281,7 @@ func TestCheckpointStorage(t *testing.T) {
 
 // A stream that breaks does not hold up the next one, and what was in flight reports there.
 func TestReportsOnTheNextStream(t *testing.T) {
-	a := &Agent{Daemon: fakeDaemon{files: &sync.Map{}}, Node: "n1", Container: func(bundle string) (string, *criu.CriuOpts, error) { return bundle, nil, nil }}
+	a := testAgent(fakeDaemon{files: &sync.Map{}})
 	broken, given := errors.New("stream broke"), false
 	err := a.Serve(context.Background(),
 		func(m *apiv1.NodeMessage) error {
@@ -392,7 +398,8 @@ func TestCheckpointFailures(t *testing.T) {
 // the restore, and is then removed.
 func TestRestoreReports(t *testing.T) {
 	dir := t.TempDir()
-	a := &Agent{Daemon: fakeDaemon{files: &sync.Map{}}, Node: "n1", RestoreReports: dir}
+	a := testAgent(fakeDaemon{files: &sync.Map{}})
+	a.RestoreReports = dir
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go a.Restores(ctx)
