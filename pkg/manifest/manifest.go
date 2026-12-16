@@ -31,13 +31,14 @@ func Path(dump string) string {
 // New describes a finished dump.
 func New(req *daemon.DumpReq, resp *daemon.DumpResp, path string, size int64, installed []plugins.Plugin) *daemon.Manifest {
 	return &daemon.Manifest{
-		Name:      req.GetName(),
-		Path:      path,
-		Type:      req.GetType(),
-		CreatedAt: time.Now().Unix(),
-		Size:      size,
-		Parts:     written(req, resp, path, installed),
-		Labels:    req.GetLabels(),
+		Name:        req.GetName(),
+		Path:        path,
+		Type:        req.GetType(),
+		CreatedAt:   time.Now().Unix(),
+		Size:        size,
+		Parts:       written(req, resp, path, installed),
+		Labels:      req.GetLabels(),
+		StorageTier: resp.GetStorageTier(),
 	}
 }
 

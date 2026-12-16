@@ -6,6 +6,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	cedana_io "github.com/cedana/cedana/pkg/io"
+	"golang.org/x/sys/unix"
 )
 
 // Default filesystem storage
@@ -73,4 +76,19 @@ func (s *Storage) CreatePath(_ context.Context, dir, name string) (path string, 
 	}
 
 	return filepath.Join(dir, name), nil, nil
+}
+
+// Tier is the storage tier of the directory: memory for a tmpfs such as /dev/shm, NFS for an NFS
+// mount, and otherwise local disk.
+func Tier(dir string) string {
+	var fs unix.Statfs_t
+	if err := unix.Statfs(dir, &fs); err == nil {
+		switch fs.Type {
+		case unix.TMPFS_MAGIC, unix.RAMFS_MAGIC:
+			return cedana_io.TierMemory
+		case unix.NFS_SUPER_MAGIC:
+			return cedana_io.TierNFS
+		}
+	}
+	return cedana_io.TierLocalDisk
 }

@@ -12,6 +12,7 @@ import (
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
 	"github.com/cedana/cedana/pkg/config"
+	cedana_io "github.com/cedana/cedana/pkg/io"
 	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc/codes"
@@ -166,7 +167,7 @@ func checkpointsOf(node string, manifests []*daemon.Manifest) (checkpoints []*ap
 		}
 		c.SetTasks(append(c.GetTasks(), apiv1.TaskCheckpoint_builder{
 			TaskId: labels[manifest.LabelTask], TaskName: labels[manifest.LabelTaskName], Node: on,
-			Path: m.GetPath(), NodeLocal: !strings.Contains(m.GetPath(), "://"),
+			Path: m.GetPath(), StorageState: stored(tierOf(m.GetStorageTier())), StorageTier: tierOf(m.GetStorageTier()),
 			Checksum: manifest.GPUChecksum(m), SizeBytes: m.GetSize(), Gpu: m.GetParts()[manifest.PartGPU] != nil,
 		}.Build()))
 	}
@@ -189,4 +190,29 @@ func checkpointsOf(node string, manifests []*daemon.Manifest) (checkpoints []*ap
 		}
 	}
 	return checkpoints
+}
+
+// tierOf is a storage's declared tier as the spoke's API has it; unspecified when it declares none.
+func tierOf(tier string) apiv1.StorageTier {
+	switch tier {
+	case cedana_io.TierMemory:
+		return apiv1.StorageTier_STORAGE_TIER_MEMORY
+	case cedana_io.TierLocalDisk:
+		return apiv1.StorageTier_STORAGE_TIER_LOCAL_DISK
+	case cedana_io.TierNFS:
+		return apiv1.StorageTier_STORAGE_TIER_NFS
+	case cedana_io.TierObject:
+		return apiv1.StorageTier_STORAGE_TIER_OBJECT
+	}
+	return apiv1.StorageTier_STORAGE_TIER_UNSPECIFIED
+}
+
+// stored is the state of a dump stored on tier: durable on shared storage (NFS and up), and
+// otherwise local to the node that wrote it, as is one whose storage declares no tier.
+func stored(tier apiv1.StorageTier) apiv1.StorageState {
+	switch tier {
+	case apiv1.StorageTier_STORAGE_TIER_NFS, apiv1.StorageTier_STORAGE_TIER_OBJECT:
+		return apiv1.StorageState_STORAGE_STATE_DURABLE
+	}
+	return apiv1.StorageState_STORAGE_STATE_LOCAL
 }

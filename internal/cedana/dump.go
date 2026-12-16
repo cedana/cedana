@@ -170,6 +170,7 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 		dir := req.GetDir()
 
 		var storage io.Storage = &filesystem.Storage{}
+		tier := filesystem.Tier(dir)
 
 		if strings.Contains(dir, "://") {
 			pluginName := fmt.Sprintf("storage/%s", strings.Split(dir, "://")[0])
@@ -183,9 +184,19 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 			if err != nil {
 				return nil, status.Error(codes.Unavailable, err.Error())
 			}
+			// A plugin that does not declare its tier is taken to be on this machine alone.
+			tier = ""
+			if err := features.StorageTier.IfAvailable(func(_ string, declared string) error {
+				tier = declared
+				return nil
+			}, pluginName); err != nil {
+				log.Debug().Err(err).Str("plugin", pluginName).Msg("storage plugin declares no tier")
+			}
 		}
+		resp.StorageTier = tier
 
-		opts.Storage = storage
+		measured := io.Measure(storage)
+		opts.Storage = measured
 
 		streams := req.Streams
 		if streams == 0 {
@@ -231,6 +242,8 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 			})
 			return code, nil
 		}
+
+		resp.StorageMetrics = measured.Report(ctx, stored.Size)
 
 		if err := writeManifest(ctx); err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to write dump manifest: %v", err)
