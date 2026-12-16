@@ -51,14 +51,20 @@ type (
 		// Requires CAP_SYS_PTRACE,CAP_DAC_READ_SEARCH,CAP_CHECKPOINT_RESTORE on the cedana-slurm binary.
 		// Can also be set with CEDANA_SLURM_UNPRIVILEGED=1.
 		Unprivileged bool `json:"unprivileged" key:"unprivileged" yaml:"unprivileged" mapstructure:"unprivileged"`
-		// DBHost is the hostname of the slurmdbd database server
-		DBHost string `json:"db_host" key:"db_host" yaml:"db_host" mapstructure:"db_host"`
-		// DBSocket is the socket path of the slurmdbd database server (if using UNIX socket connection)
-		DBSocket string `json:"db_socket" key:"db_socket" yaml:"db_socket" mapstructure:"db_socket"`
-		// DBPort is the port of the slurmdbd database server
-		DBPort int `json:"db_port" key:"db_port" yaml:"db_port" mapstructure:"db_port"`
-		// DBName is the name of the slurmdbd database to connect to
-		DBName string `json:"db_name" key:"db_name" yaml:"db_name" mapstructure:"db_name"`
+		// Spoke is the gRPC address (host:port) of the cluster's spoke, which runs on one compute node.
+		// The node agent connects to it for checkpoint requests
+		Spoke string `json:"spoke" key:"spoke" yaml:"spoke" mapstructure:"spoke"`
+		// SpokeCA is the path of the CA certificate that signed the spoke's. The node agent fetches it
+		// from the spoke, and trusts it once MUNGE says the spoke's root vouched for it
+		SpokeCA string `json:"spoke_ca" key:"spoke_ca" yaml:"spoke_ca" mapstructure:"spoke_ca"`
+		// SpokeAPIPort is the port of the spoke's API (HTTPS, same host as Spoke), which serves its CA
+		SpokeAPIPort string `json:"spoke_api_port" key:"spoke_api_port" yaml:"spoke_api_port" mapstructure:"spoke_api_port"`
+		// SpokeDoorPort is the port the spoke serves the registry, storage, telemetry and declarative
+		// restore on (HTTPS, same host as Spoke)
+		SpokeDoorPort string `json:"spoke_door_port" key:"spoke_door_port" yaml:"spoke_door_port" mapstructure:"spoke_door_port"`
+		// Door is the address on the node (host:port) where the node agent serves the spoke's door to
+		// the daemon, which uses it as its connection URL
+		Door string `json:"door" key:"door" yaml:"door" mapstructure:"door"`
 	}
 
 	K8s struct {
