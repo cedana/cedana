@@ -132,7 +132,10 @@ helm_uninstall_cedana() {
 
     if ! helm_is_cedana_installed "$namespace"; then
         debug_log "Helm chart is not installed"
-        return 0
+        # An uninstall whose uninstaller never ran (its image could not be pulled) leaves the
+        # namespace and the uninstaller behind on the shared clusters
+        delete_namespace "$namespace"
+        return
     fi
 
     helm uninstall cedana -n "$namespace" --wait --timeout=2m --ignore-not-found || {
