@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"time"
 )
 
 // A file read from cedana:// storage.
@@ -123,10 +124,16 @@ func (u *upload) Close() error {
 	}
 	if u.err != nil && u.uploadID != "" {
 		// Its parts would otherwise be kept, and paid for, until the bucket's lifecycle drops them.
-		_ = u.storage.post(context.WithoutCancel(u.ctx), "abortMultipart", map[string]any{"path": u.path, "uploadId": u.uploadID}, nil)
+		// Asked even when the upload was cancelled, but not waited on for long.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(u.ctx), abortTimeout)
+		_ = u.storage.post(ctx, "abortMultipart", map[string]any{"path": u.path, "uploadId": u.uploadID}, nil)
+		cancel()
 	}
 	return u.err
 }
+
+// abortTimeout is how long a failed upload waits for its parts to be dropped.
+const abortTimeout = 30 * time.Second
 
 // sendPart sends the spool as the next part, starting the multipart upload with the first.
 func (u *upload) sendPart() error {
