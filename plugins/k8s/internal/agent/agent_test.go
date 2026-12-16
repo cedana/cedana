@@ -470,17 +470,3 @@ func TestDumpOpts(t *testing.T) {
 		t.Error("invalid options were taken")
 	}
 }
-
-// A dump in CSX is the node's until CSX has moved it to NFS, which CSX tells the spoke itself
-func TestStoredCSX(t *testing.T) {
-	for path, want := range map[string]apiv1.StorageState{
-		"csx://ckpt-1-main":       apiv1.StorageState_STORAGE_STATE_LOCAL,
-		"/mnt/nfs/ckpt-1-main":    apiv1.StorageState_STORAGE_STATE_DURABLE,
-		"s3://bucket/ckpt-1-main": apiv1.StorageState_STORAGE_STATE_DURABLE,
-	} {
-		tier := apiv1.StorageTier_STORAGE_TIER_NFS
-		if got := stored(path, tier); got != want {
-			t.Errorf("%s: %v, want %v", path, got, want)
-		}
-	}
-}

@@ -85,8 +85,10 @@ func (s *Storage) Delete(ctx context.Context, path string) error {
 	return nil
 }
 
+// IsDir says csx:// itself is a directory, so that listing it fails in ReadDir: CSX cannot list
+// its objects, and an empty list would read as none being there.
 func (s *Storage) IsDir(ctx context.Context, path string) (bool, error) {
-	return false, nil
+	return strings.Trim(strings.TrimPrefix(path, PATH_PREFIX), "/") == "", nil
 }
 
 func (s *Storage) ReadDir(ctx context.Context, path string) ([]string, error) {
