@@ -282,14 +282,12 @@ func Failed(reason apiv1.FailureReason, format string, a ...any) error {
 // checkpoint dumps this node's tasks of the execution and reports the outcome.
 func (a *Agent) checkpoint(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork) {
 	dumps, stages, err := a.Dumper.Dump(ctx, op, work)
-	a.Finish(ctx, op, work, dumps, stages, err)
+	a.finish(ctx, op, work, dumps, stages, err)
 }
 
-// Finish reports the outcome of a checkpoint: the checkpoint as this node left it, when it wrote
-// any of it, then the operation's end with the stages and storage metrics of each dump. It is
-// also how a checkpoint the node started by itself is reported, such as a SLURM job's on its
-// preemption warning: op then says everything the spoke records of it.
-func (a *Agent) Finish(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork, dumps []Dumped, stages []*apiv1.Stage, err error) {
+// finish reports the outcome of a checkpoint: the checkpoint as this node left it, when it wrote
+// any of it, then the operation's end with the stages and storage metrics of each dump.
+func (a *Agent) finish(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork, dumps []Dumped, stages []*apiv1.Stage, err error) {
 	id := op.GetId()
 	log := log.With().Str("operation_id", id).Str("checkpoint_id", work.GetCheckpointId()).Logger()
 	report := proto.CloneOf(op)

@@ -58,7 +58,7 @@ func (s *stream) wait(t *testing.T, n int) []*apiv1.NodeMessage {
 	return nil
 }
 
-func TestCheckpointableAndStarted(t *testing.T) {
+func TestCheckpointable(t *testing.T) {
 	a := &Agent{Daemon: noStorage{}, Node: "c1"}
 	a.SetCheckpointable([]string{"13", "12"}) // before any stream: told after the hello
 	s := &stream{stop: make(chan struct{})}
@@ -74,22 +74,6 @@ func TestCheckpointableAndStarted(t *testing.T) {
 		t.Fatalf("a change is sent at once: %v", sent[2])
 	}
 
-	// A checkpoint the node started by itself is reported with all the spoke records of it.
-	op := apiv1.Operation_builder{
-		Id: "p1", Kind: apiv1.OperationKind_OPERATION_KIND_CHECKPOINT, Trigger: apiv1.Trigger_TRIGGER_PREEMPTION, Owner: "alice", WorkloadId: "12",
-	}.Build()
-	work := apiv1.CheckpointWork_builder{CheckpointId: "ck1"}.Build()
-	task := apiv1.Task_builder{Id: "12.batch", Name: "batch"}.Build()
-	a.Finish(context.Background(), op, work, []Dumped{{Task: task, Resp: &daemon.DumpResp{Paths: []string{"/ck/ck1"}}}}, nil, nil)
-	sent = s.wait(t, 5)
-	c, end := sent[3].GetCheckpoint(), sent[4].GetOperation()
-	if c.GetId() != "ck1" || c.GetState() != apiv1.CheckpointState_CHECKPOINT_STATE_WRITING || c.GetTasks()[0].GetPath() != "/ck/ck1" {
-		t.Errorf("the checkpoint, its manifest not written yet: %v", c)
-	}
-	if end.GetId() != "p1" || end.GetState() != apiv1.OperationState_OPERATION_STATE_SUCCEEDED || end.GetTrigger() != apiv1.Trigger_TRIGGER_PREEMPTION ||
-		end.GetOwner() != "alice" || end.GetCheckpointId() != "ck1" {
-		t.Errorf("the operation: %v", end)
-	}
 	close(s.stop)
 	<-done
 }
