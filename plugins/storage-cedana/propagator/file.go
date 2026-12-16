@@ -2,31 +2,22 @@ package propagator
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 )
 
-// Cedana managed file
+// A file read from cedana:// storage.
 type File struct {
 	ctx         context.Context
 	downloadURL string
-	uploadURL   string
 
 	reader io.ReadCloser
-	// Uploads are spooled to a temp file and sent on Close: the presigned S3 PUT
-	// needs a Content-Length, which a streamed (chunked) body cannot provide.
-	spool *os.File
 }
 
 func NewDownloadableFile(ctx context.Context, downloadUrl string) *File {
 	return &File{ctx: ctx, downloadURL: downloadUrl}
-}
-
-func NewUploadableFile(ctx context.Context, uploadUrl string) *File {
-	return &File{ctx: ctx, uploadURL: uploadUrl}
 }
 
 func (c *File) Read(p []byte) (int, error) {
@@ -50,59 +41,146 @@ func (c *File) Read(p []byte) (int, error) {
 	return c.reader.Read(p)
 }
 
-func (c *File) Write(p []byte) (int, error) {
-	if c.spool == nil {
-		f, err := os.CreateTemp("", "cedana-upload-*")
-		if err != nil {
-			return 0, fmt.Errorf("failed to create upload spool: %w", err)
-		}
-		c.spool = f
+func (c *File) Close() error {
+	if c.reader != nil {
+		return c.reader.Close()
 	}
-
-	return c.spool.Write(p)
+	return nil
 }
 
-func (c *File) Close() error {
-	var err error
+// PartSize is how much of a file is spooled to disk before it is sent: a file up to this size goes
+// in one PUT, and a larger one in parts of this size. S3 takes up to 10,000 parts, so a file may be
+// up to about 1.25 TiB.
+var PartSize int64 = 128 << 20
 
-	if c.reader != nil {
-		err = errors.Join(err, c.reader.Close())
-	}
-	if c.spool != nil {
-		err = errors.Join(err, c.upload())
-	}
+// upload is a file being written to cedana:// storage, spooled to disk one part at a time: a
+// presigned PUT needs a Content-Length, which a streamed (chunked) body cannot give.
+type upload struct {
+	ctx     context.Context
+	storage *Storage
+	path    string
 
+	spool    *os.File
+	size     int64  // bytes in the spool
+	uploadID string // once the first part is sent
+	parts    []part
+	err      error // the first failure; nothing more is sent after it
+}
+
+type part struct {
+	Number int32  `json:"number"`
+	ETag   string `json:"etag"`
+}
+
+func (u *upload) Write(p []byte) (int, error) {
+	if u.err != nil {
+		return 0, u.err
+	}
+	written := 0
+	for len(p) > 0 {
+		if u.spool == nil {
+			if u.spool, u.err = os.CreateTemp("", "cedana-upload-*"); u.err != nil {
+				return written, fmt.Errorf("failed to create upload spool: %w", u.err)
+			}
+		}
+		n, err := u.spool.Write(p[:min(int64(len(p)), PartSize-u.size)])
+		written, u.size, p = written+n, u.size+int64(n), p[n:]
+		if err == nil && u.size == PartSize {
+			err = u.sendPart()
+		}
+		if err != nil {
+			u.err = err
+			return written, err
+		}
+	}
+	return written, nil
+}
+
+// Close sends what is left: in one PUT if no part was sent, else as the last part, and then
+// completes the upload. A multipart upload that fails is aborted.
+func (u *upload) Close() error {
+	defer func() {
+		if u.spool != nil {
+			u.spool.Close()
+			os.Remove(u.spool.Name())
+		}
+	}()
+	if u.err == nil && u.uploadID == "" {
+		var res struct {
+			URL string `json:"url"`
+		}
+		if err := u.storage.post(u.ctx, "upload", map[string]any{"path": u.path}, &res); err != nil {
+			return fmt.Errorf("failed to get upload URL: %w", err)
+		}
+		_, err := u.put(res.URL)
+		return err
+	}
+	if u.err == nil && u.size > 0 {
+		u.err = u.sendPart()
+	}
+	if u.err == nil {
+		u.err = u.storage.post(u.ctx, "completeMultipart", map[string]any{"path": u.path, "uploadId": u.uploadID, "parts": u.parts}, nil)
+	}
+	if u.err != nil && u.uploadID != "" {
+		// Its parts would otherwise be kept, and paid for, until the bucket's lifecycle drops them.
+		_ = u.storage.post(context.WithoutCancel(u.ctx), "abortMultipart", map[string]any{"path": u.path, "uploadId": u.uploadID}, nil)
+	}
+	return u.err
+}
+
+// sendPart sends the spool as the next part, starting the multipart upload with the first.
+func (u *upload) sendPart() error {
+	if u.uploadID == "" {
+		var res struct {
+			UploadID string `json:"uploadId"`
+		}
+		if err := u.storage.post(u.ctx, "startMultipart", map[string]any{"path": u.path}, &res); err != nil {
+			return fmt.Errorf("failed to start the upload: %w", err)
+		}
+		u.uploadID = res.UploadID
+	}
+	number := int32(len(u.parts) + 1)
+	var res struct {
+		URL string `json:"url"`
+	}
+	if err := u.storage.post(u.ctx, "uploadPart", map[string]any{"path": u.path, "uploadId": u.uploadID, "partNumber": number}, &res); err != nil {
+		return fmt.Errorf("failed to get the URL of part %d: %w", number, err)
+	}
+	etag, err := u.put(res.URL)
+	if err != nil {
+		return fmt.Errorf("part %d: %w", number, err)
+	}
+	u.parts = append(u.parts, part{Number: number, ETag: etag})
+	u.size = 0
+	if err := u.spool.Truncate(0); err != nil {
+		return err
+	}
+	_, err = u.spool.Seek(0, io.SeekStart)
 	return err
 }
 
-// upload sends the spooled bytes with a known Content-Length and removes the spool.
-func (c *File) upload() error {
-	defer os.Remove(c.spool.Name())
-	defer c.spool.Close()
-
-	size, err := c.spool.Seek(0, io.SeekCurrent)
+// put sends the spool (nothing, if none) to url with its Content-Length, and returns its ETag.
+func (u *upload) put(url string) (string, error) {
+	var body io.Reader = http.NoBody
+	if u.spool != nil {
+		if _, err := u.spool.Seek(0, io.SeekStart); err != nil {
+			return "", err
+		}
+		body = io.LimitReader(u.spool, u.size)
+	}
+	req, err := http.NewRequestWithContext(u.ctx, http.MethodPut, url, body)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if _, err := c.spool.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-
-	req, err := http.NewRequestWithContext(c.ctx, "PUT", c.uploadURL, c.spool)
-	if err != nil {
-		return err
-	}
-	req.ContentLength = size
+	req.ContentLength = u.size
 	req.Header.Set("Content-Type", "application/octet-stream")
-
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("upload failed: %w", err)
+		return "", fmt.Errorf("upload failed: %w", err)
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("upload failed with status: %s", resp.Status)
+		return "", fmt.Errorf("upload failed with status: %s", resp.Status)
 	}
-	return nil
+	return resp.Header.Get("ETag"), nil
 }

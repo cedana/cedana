@@ -3,54 +3,193 @@ package propagator
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
+	"sync"
 	"testing"
+
+	"github.com/cedana/cedana/pkg/config"
 )
 
-// Presigned S3 PUTs need a Content-Length: a streamed (chunked) upload is rejected
-func TestUploadSendsContentLength(t *testing.T) {
-	var got []byte
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// fakeCloud is Cedana Cloud's storage routes and the bucket behind them: whole files, and
+// multipart uploads assembled on completion.
+type fakeCloud struct {
+	t      *testing.T
+	server *httptest.Server
+
+	mu       sync.Mutex
+	files    map[string][]byte
+	parts    map[string]map[int][]byte // upload id → part number → bytes
+	calls    []string
+	failPart int // a PUT of this part number fails
+}
+
+func newFakeCloud(t *testing.T) *fakeCloud {
+	f := &fakeCloud{t: t, files: map[string][]byte{}, parts: map[string]map[int][]byte{}}
+	mux := http.NewServeMux()
+	route := func(action string, fn func(body map[string]any) any) {
+		mux.HandleFunc("POST /v1/storage/files:"+action, func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			f.mu.Lock()
+			f.calls = append(f.calls, action)
+			res := fn(body)
+			f.mu.Unlock()
+			json.NewEncoder(w).Encode(res)
+		})
+	}
+	url := func(query string) map[string]string { return map[string]string{"url": f.server.URL + "/blob?" + query} }
+	route("upload", func(b map[string]any) any { return url("path=" + b["path"].(string)) })
+	route("startMultipart", func(b map[string]any) any {
+		id := fmt.Sprintf("u%d", len(f.parts)+1)
+		f.parts[id] = map[int][]byte{}
+		return map[string]string{"uploadId": id}
+	})
+	route("uploadPart", func(b map[string]any) any {
+		return url(fmt.Sprintf("upload=%s&part=%v", b["uploadId"], b["partNumber"]))
+	})
+	route("completeMultipart", func(b map[string]any) any {
+		var whole []byte
+		for i, p := range b["parts"].([]any) {
+			p := p.(map[string]any)
+			n := int(p["number"].(float64))
+			if n != i+1 || p["etag"] != fmt.Sprintf(`"etag-%d"`, n) {
+				f.t.Errorf("completed with part %v, want number %d and its ETag", p, i+1)
+			}
+			whole = append(whole, f.parts[b["uploadId"].(string)][n]...)
+		}
+		f.files[b["path"].(string)] = whole
+		delete(f.parts, b["uploadId"].(string))
+		return map[string]any{}
+	})
+	route("abortMultipart", func(b map[string]any) any {
+		delete(f.parts, b["uploadId"].(string))
+		return map[string]any{}
+	})
+	mux.HandleFunc("PUT /blob", func(w http.ResponseWriter, r *http.Request) {
 		if r.ContentLength < 0 || len(r.TransferEncoding) > 0 {
 			http.Error(w, "MissingContentLength", http.StatusLengthRequired)
 			return
 		}
-		got, _ = io.ReadAll(r.Body)
-	}))
-	defer server.Close()
+		data, _ := io.ReadAll(r.Body)
+		q := r.URL.Query()
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if q.Get("upload") == "" {
+			f.files[q.Get("path")] = data
+			return
+		}
+		n, _ := strconv.Atoi(q.Get("part"))
+		if n == f.failPart {
+			http.Error(w, "InternalError", http.StatusInternalServerError)
+			return
+		}
+		f.parts[q.Get("upload")][n] = data
+		w.Header().Set("ETag", fmt.Sprintf(`"etag-%d"`, n))
+	})
+	f.server = httptest.NewServer(mux)
+	t.Cleanup(f.server.Close)
+	return f
+}
 
-	want := bytes.Repeat([]byte("checkpoint"), 100_000)
-	f := NewUploadableFile(context.Background(), server.URL)
-	for rest := want; len(rest) > 0; {
-		n := min(64<<10, len(rest))
-		if _, err := f.Write(rest[:n]); err != nil {
-			t.Fatalf("write: %v", err)
+func (f *fakeCloud) storage() *Storage {
+	return &Storage{config.Connection{URL: f.server.URL, AuthToken: "token"}}
+}
+
+// write writes data to path in chunks, as a dump does, and returns Close's error.
+func write(t *testing.T, s *Storage, path string, data []byte) error {
+	t.Helper()
+	w, err := s.Create(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rest := data; len(rest) > 0; {
+		n := min(7, len(rest))
+		if _, err := w.Write(rest[:n]); err != nil {
+			w.Close()
+			return err
 		}
 		rest = rest[n:]
 	}
-	if err := f.Close(); err != nil {
-		t.Fatalf("upload failed: %v", err)
+	return w.Close()
+}
+
+func withPartSize(t *testing.T, n int64) {
+	was := PartSize
+	PartSize = n
+	t.Cleanup(func() { PartSize = was })
+}
+
+// A file up to a part goes in one PUT with a Content-Length (presigned PUTs need one); an empty
+// file is still made.
+func TestSmallFileIsOnePut(t *testing.T) {
+	withPartSize(t, 64)
+	f := newFakeCloud(t)
+	want := bytes.Repeat([]byte("checkpoint"), 5)
+	if err := write(t, f.storage(), "cedana://dir/small", want); err != nil {
+		t.Fatal(err)
 	}
-	if !bytes.Equal(got, want) {
-		t.Errorf("uploaded %d bytes, want %d", len(got), len(want))
+	if err := write(t, f.storage(), "cedana://dir/empty", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(f.files["dir/small"], want) || f.files["dir/empty"] == nil || len(f.files["dir/empty"]) != 0 {
+		t.Errorf("files %q", f.files)
+	}
+	if !slices.Equal(f.calls, []string{"upload", "upload"}) {
+		t.Errorf("calls %v, want one upload each", f.calls)
 	}
 }
 
-// The upload happens on Close, so a failed upload must be Close's error, not lost
+// A file larger than a part (over 5 GB in S3) goes in parts, completed in order with their ETags.
+func TestLargeFileIsMultipart(t *testing.T) {
+	withPartSize(t, 16)
+	f := newFakeCloud(t)
+	want := bytes.Repeat([]byte("0123456789"), 5) // 50 bytes: parts of 16, 16, 16 and 2
+	if err := write(t, f.storage(), "cedana://dir/large", want); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(f.files["dir/large"], want) {
+		t.Errorf("assembled %q, want %q", f.files["dir/large"], want)
+	}
+	if want := []string{"startMultipart", "uploadPart", "uploadPart", "uploadPart", "uploadPart", "completeMultipart"}; !slices.Equal(f.calls, want) {
+		t.Errorf("calls %v, want %v", f.calls, want)
+	}
+}
+
+// A failed part fails the write and aborts the upload, so its parts are not kept.
+func TestFailedPartAborts(t *testing.T) {
+	withPartSize(t, 16)
+	f := newFakeCloud(t)
+	f.failPart = 2
+	if err := write(t, f.storage(), "cedana://dir/large", bytes.Repeat([]byte("x"), 50)); err == nil {
+		t.Fatal("a failed part was not an error")
+	}
+	if len(f.parts) != 0 || f.files["dir/large"] != nil {
+		t.Errorf("left parts %v, files %v", f.parts, f.files)
+	}
+	if f.calls[len(f.calls)-1] != "abortMultipart" || slices.Contains(f.calls, "completeMultipart") {
+		t.Errorf("calls %v, want it aborted and never completed", f.calls)
+	}
+}
+
+// The upload happens on Close, so a failed upload must be Close's error, not lost.
 func TestUploadFailureIsReturnedByClose(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
+		if r.Method == http.MethodPost {
+			json.NewEncoder(w).Encode(map[string]string{"url": "http://" + r.Host + "/blob"})
+			return
+		}
 		http.Error(w, "InternalError", http.StatusInternalServerError)
 	}))
 	defer server.Close()
-
-	f := NewUploadableFile(context.Background(), server.URL)
-	if _, err := f.Write([]byte("checkpoint")); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-	if err := f.Close(); err == nil {
+	s := &Storage{config.Connection{URL: server.URL, AuthToken: "token"}}
+	if err := write(t, s, "cedana://file", []byte("checkpoint")); err == nil {
 		t.Error("Close returned no error for a failed upload")
 	}
 }

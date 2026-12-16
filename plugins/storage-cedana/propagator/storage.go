@@ -34,7 +34,7 @@ func (s *Storage) Open(ctx context.Context, path string) (io.ReadCloser, error) 
 	var res struct {
 		URL string `json:"url"`
 	}
-	if err := s.post(ctx, "download", path, &res); err != nil {
+	if err := s.post(ctx, "download", map[string]any{"path": path}, &res); err != nil {
 		return nil, fmt.Errorf("failed to get download URL: %v", err)
 	}
 
@@ -47,14 +47,8 @@ func (s *Storage) Create(ctx context.Context, path string) (io.WriteCloser, erro
 		return nil, err
 	}
 
-	var res struct {
-		URL string `json:"url"`
-	}
-	if err := s.post(ctx, "upload", path, &res); err != nil {
-		return nil, fmt.Errorf("failed to get upload URL: %v", err)
-	}
-
-	return NewUploadableFile(ctx, res.URL), nil
+	// The URL to send it to is asked for once it is written: a dump can outlast a URL.
+	return &upload{ctx: ctx, storage: s, path: path}, nil
 }
 
 func (s *Storage) Delete(ctx context.Context, path string) error {
@@ -63,7 +57,7 @@ func (s *Storage) Delete(ctx context.Context, path string) error {
 		return err
 	}
 
-	if err := s.post(ctx, "delete", path, nil); err != nil {
+	if err := s.post(ctx, "delete", map[string]any{"path": path}, nil); err != nil {
 		return fmt.Errorf("failed to delete: %v", err)
 	}
 	return nil
@@ -109,9 +103,9 @@ func (s *Storage) ReadPath(ctx context.Context, path string) (string, func() err
 // Helpers //
 /////////////
 
-// post calls the action (download, upload, delete) on the file at path
-func (s *Storage) post(ctx context.Context, action, path string, res any) error {
-	body, err := json.Marshal(map[string]string{"path": path})
+// post calls the action (download, upload, delete, and the multipart ones) on a file
+func (s *Storage) post(ctx context.Context, action string, in, res any) error {
+	body, err := json.Marshal(in)
 	if err != nil {
 		return err
 	}
