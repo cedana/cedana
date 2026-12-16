@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
@@ -41,7 +42,7 @@ func init() {
 	dumpCmd.PersistentFlags().
 		String(flags.ResultFileFlag.Full, "", "write the dump result (DumpResp) as JSON to this file")
 	dumpCmd.PersistentFlags().
-		StringToString(flags.LabelFlag.Full, nil, "label kept in the dump's manifest, as key=value (can be multiple)")
+		StringArray(flags.LabelFlag.Full, nil, "label kept in the dump's manifest, as key=value; the value may hold commas (can be multiple)")
 	dumpCmd.MarkPersistentFlagDirname(flags.DirFlag.Full)
 	dumpCmd.PersistentFlags().
 		StringP(flags.CompressionFlag.Full, flags.CompressionFlag.Short, "", "compression algorithm (none, tar, gzip, lz4, zlib)")
@@ -107,7 +108,18 @@ var dumpCmd = &cobra.Command{
 		tcpSkipInFlight, _ := cmd.Flags().GetBool(flags.TcpSkipInFlightFlag.Full)
 		fileLocks, _ := cmd.Flags().GetBool(flags.FileLocksFlag.Full)
 		criuOptsJSON, _ := cmd.Flags().GetString(flags.CriuOptsFlag.Full)
-		labels, _ := cmd.Flags().GetStringToString(flags.LabelFlag.Full)
+		labelArgs, _ := cmd.Flags().GetStringArray(flags.LabelFlag.Full)
+		var labels map[string]string
+		for _, l := range labelArgs {
+			k, v, ok := strings.Cut(l, "=")
+			if !ok || k == "" {
+				return fmt.Errorf("--%s %q is not key=value", flags.LabelFlag.Full, l)
+			}
+			if labels == nil {
+				labels = map[string]string{}
+			}
+			labels[k] = v
+		}
 
 		criuOpts := &criu.CriuOpts{
 			TcpEstablished:  proto.Bool(tcpEstablished),
