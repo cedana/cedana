@@ -5,8 +5,7 @@
 1. Create an account with Cedana, to get access to the containerd plugin. See [authentication](../get-started/authentication.md).
 2. Set the Cedana URL & authentication token in the [configuration](../get-started/configuration.md).
 3. Install the **containerd** plugin with `sudo cedana plugin install containerd`.
-4. Install the containerd runtime plugin for the underlying OCI runtime (see [Supported runtimes](#supported-runtimes)):
-   - If runtime type is `io.containerd.runc.v2`, install the **containerd runtime** plugin (shim) with `sudo cedana plugin install containerd/runtime-runc`.
+4. Install the **OCI runtime** plugin with `sudo cedana plugin install oci-runtime`, and the plugin for the underlying OCI runtime (see [Supported runtimes](#supported-runtimes)):
    - If the runtime binary is `runc` (default), install the lower-level **runc** plugin with `sudo cedana plugin install runc`.
    - If the runtime binary is `crun`, install the lower-level **crun** plugin with `sudo cedana plugin install crun`.
 5. Ensure the daemon is running, see [installation](../get-started/installation.md).
@@ -68,17 +67,15 @@ cedana restore job --attach <job_id>
 
 ## Supported runtimes
 
-The containerd plugin delegates the container checkpoint/restore to the plugin of the underlying OCI runtime. Additionally, running or restoring a container through containerd requires the Cedana containerd runtime (shim) plugin for that runtime type — e.g. **containerd/runtime-runc** for the `io.containerd.runc.v2` runtime type — which is used as the container's runtime in place of the stock shim.
+The containerd plugin delegates the container checkpoint/restore to the plugin of the underlying OCI runtime. A container run or restored through Cedana runs under containerd's own runc shim, with the **oci-runtime** plugin (`cedana-oci-runtime`) as its runtime binary, which creates it through Cedana.
 
 The currently supported runtimes are:
 
-| Runtime         | Runtime type                                                        | Required plugins                  |
-| --------------- | ------------------------------------------------------------------- | --------------------------------- |
-| runc            | `io.containerd.runc.v2`                                             | `runc`, `containerd/runtime-runc` |
-| crun            | `io.containerd.runc.v2` (`BinaryName = "crun"`)                     | `crun`, `containerd/runtime-runc` |
-| nvidia (legacy) | `io.containerd.runc.v2` (`BinaryName = "nvidia-container-runtime"`) | `runc`, `containerd/runtime-runc` |
-
-Note that **crun** runs under the same shim as **runc**, so both runtimes share the **containerd/runtime-runc** plugin.
+| Runtime         | Runtime type                                                        | Required plugins      |
+| --------------- | ------------------------------------------------------------------- | --------------------- |
+| runc            | `io.containerd.runc.v2`                                             | `runc`, `oci-runtime` |
+| crun            | `io.containerd.runc.v2` (`BinaryName = "crun"`)                     | `crun`, `oci-runtime` |
+| nvidia (legacy) | `io.containerd.runc.v2` (`BinaryName = "nvidia-container-runtime"`) | `runc`, `oci-runtime` |
 
 The **nvidia** runtime (`nvidia-container-runtime`) is a thin wrapper around **runc** — it injects NVIDIA's prestart hook into the container spec and then execs **runc** — so its containers are regular runc containers, handled by the **runc** plugin. This hook-based runtime is NVIDIA's legacy approach to GPU support: modern containerd injects GPU devices through [CDI](https://github.com/cncf-tags/container-device-interface) (supported natively since containerd 1.7, enabled by default in 2.0) without requiring a special runtime, and CDI is also what Cedana's own GPU interception uses. Containers using the nvidia runtime nevertheless continue to work.
 

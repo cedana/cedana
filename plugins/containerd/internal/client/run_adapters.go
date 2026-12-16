@@ -2,19 +2,14 @@ package client
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"os"
 	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
-	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
 	containerd_keys "github.com/cedana/cedana/plugins/containerd/pkg/keys"
 	containerd_utils "github.com/cedana/cedana/plugins/containerd/pkg/utils"
 	"github.com/containerd/containerd"
-	"github.com/containerd/containerd/api/types/runc/options"
 	"github.com/containerd/containerd/contrib/nvidia"
 	"github.com/containerd/containerd/oci"
 	"github.com/opencontainers/runtime-spec/specs-go"
@@ -77,37 +72,11 @@ func CreateContainer(next types.Run) types.Run {
 				)
 			}
 
-			var configJson []byte
-			var executablePath string
-
-			configJson, err = json.Marshal(config.Global)
+			annotations, withRuntime, err := withOCIRuntime(opts, containerd_utils.PluginForRuntime(client.Runtime()), nil)
 			if err != nil {
-				return nil, status.Errorf(codes.Internal, "failed to marshal config: %v", err)
+				return nil, err
 			}
-
-			executablePath, err = os.Executable()
-			if err != nil {
-				return nil, status.Errorf(codes.Internal, "failed to get executable path: %v", err)
-			}
-
-			envVars := []string{
-				"CEDANA_CONFIG=" + string(configJson),      // For the shim to call cedana with the current config
-				"CEDANA_EXECUTABLE_PATH=" + executablePath, // For the shim to call cedana
-			}
-			specOpts = append(specOpts, oci.WithEnv(envVars))
-
-			runtime := client.Runtime()
-			pluginName := fmt.Sprintf("containerd/runtime-%s", containerd_utils.PluginForRuntime(runtime))
-
-			// Check if the appropriate containerd runtime is installed
-
-			plugin := opts.Plugins.Getf(pluginName)
-			if !plugin.IsInstalled() {
-				return nil, status.Errorf(codes.FailedPrecondition, "please install the %s plugin to run this container", pluginName)
-			}
-			newRuntime := plugin.BinaryPaths()[0]
-
-			log.Debug().Str("current_runtime", runtime).Str("plugin", pluginName).Str("new_runtime", newRuntime).Msg("using cedana containerd runtime for run")
+			specOpts = append(specOpts, annotations)
 
 			container, err = client.NewContainer(
 				ctx,
@@ -118,7 +87,7 @@ func CreateContainer(next types.Run) types.Run {
 				containerd.WithSnapshotter(details.Snapshotter),
 				containerd.WithNewSnapshot(details.ID, image),
 				containerd.WithNewSpec(specOpts...),
-				containerd.WithRuntime(newRuntime, &options.Options{}),
+				withRuntime,
 			)
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to create container for run: %v", err)

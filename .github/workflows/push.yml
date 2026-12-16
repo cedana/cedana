@@ -48,7 +48,6 @@ jobs:
       gpu_version: main
       streamer_version: main
       helm_chart_version: main
-      containerd_runtime_version: cedana
       oci_runtime_version: main
       slurm_version: main
       csx_version: main

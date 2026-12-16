@@ -42,11 +42,6 @@ on:
         description: Version for streamer binaries (branch name, tag or "release" for latest release)
         required: false
         default: "none"
-      containerd_runtime_version:
-        type: string
-        description: Version for containerd runtime binaries (branch name, tag or "release" for latest release)
-        required: false
-        default: "none"
       oci_runtime_version:
         type: string
         description: Version for OCI runtime binaries (branch name, tag or "release" for latest release)
@@ -507,62 +502,6 @@ jobs:
           name: propagator-image-name
           path: /tmp/image-name/*
           if-no-files-found: error
-
-  containerd-runtime-runc:
-    name: Containerd Runtime
-    if: ${{ inputs.containerd_runtime_version != 'none' }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: true
-      matrix:
-        arch:
-          - amd64
-          - arm64
-    steps:
-      - name: Download runtime
-        env:
-          CEDANA_AUTH_TOKEN: ${{ secrets.CEDANA_AUTH_TOKEN }}
-          VERSION: ${{ inputs.containerd_runtime_version == 'release' && 'latest' || inputs.containerd_runtime_version }}
-        run: |
-          set -euo pipefail
-          case "$CHANNEL" in
-            alpha)
-              # The propagator falls back to the release channel if missing in alpha. "release" is still the latest release.
-              BUILD="alpha"
-              if [ "$VERSION" = "latest" ]; then
-                BUILD=""
-              fi
-              ;;
-            release) BUILD="" ;;
-            auto)
-              BUILD="alpha"
-              if [ "${VERSION#v}" != "$VERSION" ] || [ "$VERSION" = "latest" ]; then
-                BUILD=""
-              fi
-              ;;
-            *) echo "Invalid channel: ${CHANNEL} (expected auto, alpha or release)"; exit 1 ;;
-          esac
-          mkdir -p containerd-runtime-runc
-
-          ARCH="${{ matrix.arch }}"
-          FILE="cedana-shim-runc-v2"
-
-          # Retry: the propagator occasionally refuses a request (e.g. a 401), for no reason
-
-          curl -fL --retry 5 --retry-all-errors --retry-delay 2 \
-            "${CEDANA_URL}/plugins/download/${FILE}?version=${VERSION}&arch=${ARCH}&build=${BUILD}" \
-            -H "Authorization: Bearer $CEDANA_AUTH_TOKEN" \
-            --output "containerd-runtime-runc/${FILE}"
-
-          test -f "containerd-runtime-runc/${FILE}"
-          test -s "containerd-runtime-runc/${FILE}"
-          echo "${VERSION}" > containerd-runtime-runc/containerd-runtime-version.txt
-
-      - name: Upload runtime runc artifacts
-        uses: actions/upload-artifact@v6
-        with:
-          name: containerd-runtime-${{ matrix.arch }}-runc
-          path: ./containerd-runtime-runc/*
 
   oci-runtime:
     name: OCI Runtime

@@ -393,16 +393,8 @@ jobs:
         with:
           name: criu-${{ matrix.arch }}
 
-      - name: Download containerd runtime
-        if: matrix.plugin == 'containerd'
-        uses: actions/download-artifact@v7
-        with:
-          path: .
-          pattern: containerd-runtime-${{ matrix.arch }}-*
-          merge-multiple: true
-
       - name: Download OCI runtime
-        if: matrix.plugin == 'podman'
+        if: matrix.plugin == 'containerd' || matrix.plugin == 'podman'
         uses: actions/download-artifact@v7
         with:
           path: .
@@ -430,10 +422,7 @@ jobs:
           # Plugins below are used across multiple tests, so install them always
           sudo -E cedana plugin install criu storage/cedana storage/s3 storage/gcs
           sudo -E cedana plugin install ${{ matrix.plugin }}
-          if [ "${{ matrix.plugin }}" = "containerd" ]; then
-            sudo -E cedana plugin install runc crun containerd/runtime-runc
-          fi
-          if [ "${{ matrix.plugin }}" = "podman" ]; then
+          if [ "${{ matrix.plugin }}" = "containerd" ] || [ "${{ matrix.plugin }}" = "podman" ]; then
             sudo -E cedana plugin install runc crun oci-runtime
           fi
           if [ "${{ matrix.plugin }}" = "storage/csx" ]; then

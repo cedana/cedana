@@ -8,16 +8,19 @@ import (
 
 	containerd_proto "buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/containerd"
 	"github.com/cedana/cedana/plugins/containerd/internal/defaults"
+	"github.com/cedana/cedana/plugins/containerd/pkg/keys"
 	"github.com/containerd/containerd"
 	"github.com/containerd/containerd/api/types/runc/options"
+	"github.com/containerd/containerd/containers"
 	"github.com/containerd/typeurl/v2"
+	"github.com/opencontainers/runtime-spec/specs-go"
 )
 
 const (
 	RUNTIME_PATTERN = "io.containerd.(.*).v[0-9]+"
 
 	// The runtime may instead be a path to a shim binary, e.g. for containers
-	// created by cedana, which use the cedana shim as the container's runtime
+	// created by the old cedana shim, which was the container's runtime
 	SHIM_BINARY_PATTERN = "(?:containerd|cedana)-shim-(.*)-v[0-9]+$"
 )
 
@@ -28,8 +31,10 @@ const (
 // runtime class in Kubernetes) creates each container with `cedana run runc`.
 var WRAPPER_RUNTIME_BINARIES = map[string]string{
 	"nvidia-container-runtime": "runc",
-	"cedana-oci-runtime":       "runc",
+	OCI_RUNTIME_BINARY:         "runc",
 }
+
+const OCI_RUNTIME_BINARY = "cedana-oci-runtime"
 
 // E.g. io.containerd.runc.v2 -> runc, /usr/local/bin/cedana-shim-runc-v2 -> runc
 func PluginForRuntime(runtime string) string {
@@ -56,10 +61,14 @@ func PluginForContainer(ctx context.Context, client *containerd.Client, id strin
 	if err != nil {
 		return "", "", "", err
 	}
+	plugin, binary = PluginForInfo(info)
+	return plugin, info.Runtime.Name, binary, nil
+}
 
-	runtime = info.Runtime.Name
-	plugin = PluginForRuntime(runtime)
-
+// PluginForInfo is PluginForContainer for a container's info, and its runtime binary. A container
+// cedana-oci-runtime runs names its real runtime in an annotation (runc if it has none, as in
+// Kubernetes).
+func PluginForInfo(info containers.Container) (plugin string, binary string) {
 	if info.Runtime.Options != nil && info.Runtime.Options.GetValue() != nil {
 		v, err := typeurl.UnmarshalAny(info.Runtime.Options)
 		if err == nil {
@@ -68,12 +77,15 @@ func PluginForContainer(ctx context.Context, client *containerd.Client, id strin
 			}
 		}
 	}
-
-	if plugin == "runc" && binary != "" {
-		plugin = pluginForBinary(binary)
+	plugin = PluginForRuntimeBinary(info.Runtime.Name, binary)
+	if filepath.Base(binary) == OCI_RUNTIME_BINARY && info.Spec != nil {
+		if v, err := typeurl.UnmarshalAny(info.Spec); err == nil {
+			if spec, ok := v.(*specs.Spec); ok && spec.Annotations[keys.RUNTIME_ANNOTATION] != "" {
+				plugin = spec.Annotations[keys.RUNTIME_ANNOTATION]
+			}
+		}
 	}
-
-	return plugin, runtime, binary, nil
+	return plugin, binary
 }
 
 // PluginForRuntimeBinary returns the plugin that handles the given runtime

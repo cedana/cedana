@@ -70,7 +70,6 @@ jobs:
       cedana_version: ${{ steps.parse.outputs.cedana_version }}
       gpu_version: ${{ steps.parse.outputs.gpu_version }}
       criu_version: ${{ steps.parse.outputs.criu_version }}
-      containerd_runtime_version: ${{ steps.parse.outputs.containerd_runtime_version }}
       streamer_version: ${{ steps.parse.outputs.streamer_version }}
       csx_version: ${{ steps.parse.outputs.csx_version }}
       oci_runtime_version: ${{ steps.parse.outputs.oci_runtime_version }}
@@ -117,7 +116,6 @@ jobs:
       cedana_version: ${{ needs.manifest.outputs.cedana_version }}
       gpu_version: ${{ needs.manifest.outputs.gpu_version }}
       criu_version: ${{ needs.manifest.outputs.criu_version }}
-      containerd_runtime_version: ${{ needs.manifest.outputs.containerd_runtime_version }}
       streamer_version: ${{ needs.manifest.outputs.streamer_version }}
       csx_version: ${{ needs.manifest.outputs.csx_version }}
       oci_runtime_version: ${{ needs.manifest.outputs.oci_runtime_version }}
