@@ -40,6 +40,8 @@ func init() {
 		BoolP(flags.NoServerFlag.Full, flags.NoServerFlag.Short, false, "run without server")
 	dumpCmd.PersistentFlags().
 		String(flags.ResultFileFlag.Full, "", "write the dump result (DumpResp) as JSON to this file")
+	dumpCmd.PersistentFlags().
+		StringToString(flags.LabelFlag.Full, nil, "label kept in the dump's manifest, as key=value (can be multiple)")
 	dumpCmd.MarkPersistentFlagDirname(flags.DirFlag.Full)
 	dumpCmd.PersistentFlags().
 		StringP(flags.CompressionFlag.Full, flags.CompressionFlag.Short, "", "compression algorithm (none, tar, gzip, lz4, zlib)")
@@ -105,6 +107,7 @@ var dumpCmd = &cobra.Command{
 		tcpSkipInFlight, _ := cmd.Flags().GetBool(flags.TcpSkipInFlightFlag.Full)
 		fileLocks, _ := cmd.Flags().GetBool(flags.FileLocksFlag.Full)
 		criuOptsJSON, _ := cmd.Flags().GetString(flags.CriuOptsFlag.Full)
+		labels, _ := cmd.Flags().GetStringToString(flags.LabelFlag.Full)
 
 		criuOpts := &criu.CriuOpts{
 			TcpEstablished:  proto.Bool(tcpEstablished),
@@ -130,6 +133,7 @@ var dumpCmd = &cobra.Command{
 			Streams:     int32(streams),
 			Criu:        criuOpts,
 			Action:      daemon.DumpAction_DUMP,
+			Labels:      labels,
 		}
 
 		ctx := context.WithValue(cmd.Context(), keys.DUMP_REQ_CONTEXT_KEY, req)
