@@ -105,6 +105,11 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 		return nil, fmt.Errorf("failed to create job manager: %w", err)
 	}
 
+	callers, socketGID, err := newAccess(config.Global.SocketGroup)
+	if err != nil {
+		return nil, err
+	}
+
 	server = &Server{
 		Cedana: Cedana{
 			gpus:     gpuManager,
@@ -113,10 +118,13 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 			lifetime: ctx,
 		},
 		grpcServer: grpc.NewServer(
+			grpc.Creds(peerCredentials{}),
 			grpc.ChainStreamInterceptor(
+				callers.stream(),
 				logging.StreamLogger(),
 			),
 			grpc.ChainUnaryInterceptor(
+				callers.unary(),
 				channel.UnaryLifetime(ctx.Done()),
 				logging.UnaryLogger(),
 				profiling.UnaryProfiler(),
@@ -132,7 +140,9 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 
 	daemongrpc.RegisterDaemonServer(server.grpcServer, server)
 	grpc_health_v1.RegisterHealthServer(server.grpcServer, server.healthServer)
-	reflection.Register(server.grpcServer)
+	if config.Global.Reflection {
+		reflection.Register(server.grpcServer)
+	}
 
 	var listener net.Listener
 
@@ -149,7 +159,7 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 		if address == "" {
 			address = config.DEFAULT_SOCK_ADDR
 		}
-		listener, err = listenUnix(address)
+		listener, err = listenUnix(address, socketGID)
 	case "vsock":
 		if address == "" {
 			return nil, fmt.Errorf("vsock address is required")
@@ -180,7 +190,9 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 // Listens on a unix socket, creating its directory if needed. A daemon that was killed
 // leaves its socket file behind, which would fail the bind, so it is removed first,
 // unless another daemon is still serving on it.
-func listenUnix(address string) (net.Listener, error) {
+//
+// The socket is root's alone, or also its group's when gid is not 0.
+func listenUnix(address string, gid int) (net.Listener, error) {
 	err := os.MkdirAll(filepath.Dir(address), 0o755)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create socket directory: %w", err)
@@ -218,7 +230,14 @@ func listenUnix(address string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = os.Chmod(address, config.DEFAULT_SOCK_PERMS)
+	mode := os.FileMode(config.DEFAULT_SOCK_PERMS)
+	if gid != 0 {
+		mode = config.DEFAULT_SOCK_GROUP_PERMS
+		err = os.Chown(address, -1, gid)
+	}
+	if err == nil {
+		err = os.Chmod(address, mode)
+	}
 	if err != nil {
 		listener.Close()
 		return nil, err

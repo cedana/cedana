@@ -36,6 +36,12 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 		var isDir bool
 		var imagesDirectory string
 
+		if !storage.IsRemote() {
+			if err := WithinRoot(path); err != nil {
+				return nil, err
+			}
+		}
+
 		path, cleanup, err := storage.ReadPath(ctx, path)
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to ReadPath: %v", err)

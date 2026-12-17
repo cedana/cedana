@@ -54,7 +54,10 @@ func (s *Server) DeletePath(ctx context.Context, req *daemon.DeletePathReq) (*da
 // resolves "link/.." through the link, to somewhere else than the cleaned path.
 func checkLocalCheckpoint(path string) (string, error) {
 	cleaned := filepath.Clean(path)
-	return cleaned, checkCleanCheckpoint(path, cleaned)
+	if err := checkCleanCheckpoint(path, cleaned); err != nil {
+		return cleaned, err
+	}
+	return cleaned, filesystem.WithinRoot(cleaned)
 }
 
 func checkCleanCheckpoint(path, cleaned string) error {
