@@ -44,17 +44,17 @@ Each of the below fields can also be set through an environment variable with th
 
 {% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L110-L119" %}
 
-## [AWS](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L203-L214)
+## [AWS](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L203-L220)
 
-{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L203-L214" %}
+{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L203-L220" %}
 
 ## [SLURM](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L49-L62)
 
 {% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L49-L62" %}
 
-## [CSX](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L216-L219)
+## [CSX](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L222-L225)
 
-{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L216-L219" %}
+{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L222-L225" %}
 
 ## [K8s](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L64-L74)
 
