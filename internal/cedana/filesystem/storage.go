@@ -20,7 +20,8 @@ func (s *Storage) Open(_ context.Context, path string) (io.ReadCloser, error) {
 }
 
 func (s *Storage) Create(_ context.Context, path string) (io.WriteCloser, error) {
-	file, err := os.Create(path)
+	// A checkpoint: for its owner alone
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create file: %w", err)
 	}

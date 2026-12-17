@@ -48,6 +48,12 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 				dir = os.TempDir()
 			}
 
+			if !storage.IsRemote() {
+				if err := filesystem.EnsureDefaultDir(dir); err != nil {
+					return nil, err
+				}
+			}
+
 			// Check if the provided dir exists
 			if _, err := os.Stat(dir); os.IsNotExist(err) {
 				return nil, status.Errorf(codes.InvalidArgument, "dump dir does not exist: %s", dir)
