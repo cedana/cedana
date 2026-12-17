@@ -14,6 +14,7 @@ import (
 	"github.com/cedana/cedana/internal/cedana/filesystem"
 	"github.com/cedana/cedana/pkg/config"
 	cedana_io "github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
@@ -117,12 +118,22 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 				storagePath = path
 			}
 
+			// Each shard is hashed as it is written, for the checkpoint to be signed once all are
+			var signer *manifest.StreamSigner
+			shardStorage := streamStorage
+			if key := config.Global.Checkpoint.SigningKey; key != "" {
+				if signer, err = manifest.NewStreamSigner(req.Name, key); err != nil {
+					return nil, status.Errorf(codes.FailedPrecondition, "failed to sign checkpoint: %v", err)
+				}
+				shardStorage = signedStorage{streamStorage, signer}
+			}
+
 			var waitForIO func() error
 			opts.DumpFs, waitForIO, err = NewStreamingFs(
 				ctx,
 				imgStreamer.BinaryPaths()[0],
 				imagesDirectory,
-				streamStorage,
+				shardStorage,
 				storagePath,
 				streams,
 				WRITE_ONLY,
@@ -130,6 +141,15 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 			)
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to create streaming fs: %v", err)
+			}
+			if signer != nil {
+				written := waitForIO
+				waitForIO = func() error {
+					if err := written(); err != nil {
+						return err
+					}
+					return writeSignature(ctx, streamStorage, storagePath, signer)
+				}
 			}
 
 			// XXX: We do not differentiate between leave-running or not, because unfortunately CRIU
@@ -140,7 +160,7 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 
 				upload := func(ctx context.Context) error {
 					var wg sync.WaitGroup
-					errCh := make(chan error, streams)
+					errCh := make(chan error, streams+1)
 
 					for i := range streams {
 						wg.Add(1)
@@ -179,6 +199,27 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 
 					wg.Wait()
 					close(errCh)
+
+					// The manifest and signature, once the shards they are of are uploaded
+					for _, name := range []string{manifest.MANIFEST_FILE, manifest.SIGNATURE_FILE} {
+						if signer == nil || len(errCh) > 0 {
+							break
+						}
+						src, err := streamStorage.Open(ctx, filepath.Join(imagesDirectory, name))
+						if err != nil {
+							errCh <- fmt.Errorf("failed to open %s: %w", name, err)
+							break
+						}
+						dst, err := storage.Create(ctx, path+string(os.PathSeparator)+name)
+						if err == nil {
+							_, err = io.Copy(dst, src)
+							err = errors.Join(err, dst.Close())
+						}
+						src.Close()
+						if err != nil {
+							errCh <- fmt.Errorf("failed to upload %s: %w", name, err)
+						}
+					}
 
 					var uploadErr error
 					for e := range errCh {

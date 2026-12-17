@@ -2,14 +2,15 @@ package streamer
 
 import (
 	"context"
-	"errors"
 	"os"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
+	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -76,6 +77,24 @@ func RestoreFilesystem(streams int32) types.Adapter[types.Restore] {
 				)
 			}
 
+			// Nothing has read the checkpoint yet. A streamed one is never read as a whole: each
+			// shard is checked as it is read, a chunk at a time, and a chunk that differs from the
+			// signed manifest fails the read (also under "warn"), so none of it reaches the restore.
+			if mode := config.Global.Checkpoint.Signing; mode == "warn" || mode == "require" {
+				verified, err := verify(ctx, storage, req.Path, config.Global.Checkpoint.TrustedKeys)
+				if err == nil {
+					storage = verified
+					signed := verified.verifier.Manifest
+					log.Info().Str("name", signed.Name).Str("host", signed.Host).Time("created", signed.Created).Msg("checkpoint signature verified")
+				} else if mode == "require" {
+					return nil, status.Errorf(codes.PermissionDenied, "refusing to restore: %v", err)
+				} else {
+					log.Warn().Err(err).Msg("checkpoint failed verification, restoring anyway (checkpoint.signing is \"warn\")")
+				}
+			} else if mode != "" && mode != "off" {
+				return nil, status.Errorf(codes.InvalidArgument, "invalid checkpoint.signing %q (off, warn, require)", mode)
+			}
+
 			// Setup filesystem that can be used by future adapters to directly read files from the checkpoint
 
 			var waitForIO func() error
@@ -94,8 +113,15 @@ func RestoreFilesystem(streams int32) types.Adapter[types.Restore] {
 
 			defer func() {
 				_, end := profiling.StartTimingCategory(ctx, "storage", waitForIO)
-				err = errors.Join(err, waitForIO())
+				ioErr := waitForIO()
 				end()
+				// A restore from a checkpoint that could not be read, or that is not the one that
+				// was signed, fails in CRIU for want of the rest of it: say why
+				if ioErr != nil && err != nil {
+					err = status.Errorf(status.Code(err), "failed to read the checkpoint: %v: %v", ioErr, err)
+				} else if ioErr != nil {
+					err = status.Errorf(codes.Internal, "failed to read the checkpoint: %v", ioErr)
+				}
 			}()
 
 			return next(ctx, opts, resp, req)

@@ -116,32 +116,13 @@ func Sign(dir, name, keyPath, gpuChecksum string) error {
 		return err
 	}
 
-	host, _ := os.Hostname()
-	data, err := json.Marshal(Manifest{
-		Version:   1,
+	data, sigData, err := seal(Manifest{
 		Name:      name,
-		Host:      host,
-		Cedana:    version.Version,
-		Created:   time.Now().UTC(),
-		Hash:      HASH,
 		ChunkSize: CHUNK_SIZE,
 		Files:     files,
 		GPUFiles:  gpuFiles,
 		Parents:   parents,
-	})
-	if err != nil {
-		return err
-	}
-
-	sig := make([]byte, mldsa65.SignatureSize)
-	if err := mldsa65.SignTo(sk, data, []byte(sigContext), true, sig); err != nil {
-		return fmt.Errorf("failed to sign the checkpoint manifest: %w", err)
-	}
-	sigData, err := json.Marshal(Signature{
-		Algorithm: ALGORITHM,
-		KeyID:     KeyID(pk),
-		Signature: base64.StdEncoding.EncodeToString(sig),
-	})
+	}, pk, sk)
 	if err != nil {
 		return err
 	}
@@ -150,6 +131,29 @@ func Sign(dir, name, keyPath, gpuChecksum string) error {
 		return err
 	}
 	return writeNew(filepath.Join(dir, SIGNATURE_FILE), sigData)
+}
+
+// seal fills in who made the manifest and when, and returns it and its signature as the
+// contents of MANIFEST_FILE and SIGNATURE_FILE.
+func seal(manifest Manifest, pk *mldsa65.PublicKey, sk *mldsa65.PrivateKey) (data, sigData []byte, err error) {
+	manifest.Version = 1
+	manifest.Host, _ = os.Hostname()
+	manifest.Cedana = version.Version
+	manifest.Created = time.Now().UTC()
+	manifest.Hash = HASH
+	if data, err = json.Marshal(manifest); err != nil {
+		return nil, nil, err
+	}
+	sig := make([]byte, mldsa65.SignatureSize)
+	if err := mldsa65.SignTo(sk, data, []byte(sigContext), true, sig); err != nil {
+		return nil, nil, fmt.Errorf("failed to sign the checkpoint manifest: %w", err)
+	}
+	sigData, err = json.Marshal(Signature{
+		Algorithm: ALGORITHM,
+		KeyID:     KeyID(pk),
+		Signature: base64.StdEncoding.EncodeToString(sig),
+	})
+	return data, sigData, err
 }
 
 // The checkpoint directory can belong to the job's user, who could have left a link here for
@@ -172,11 +176,6 @@ func writeNew(path string, data []byte) error {
 // With gpuChecks, the files the GPU plugin hashed are left for it to check as it restores
 // from them: the caller must then see the plugin report the manifest's GPUFiles.
 func Verify(dir, trustedPath string, gpuChecks bool) (*Manifest, error) {
-	trusted, err := loadTrustedKeys(trustedPath)
-	if err != nil {
-		return nil, err
-	}
-
 	data, err := readNoFollow(filepath.Join(dir, MANIFEST_FILE), 64<<20)
 	if err != nil {
 		return nil, fmt.Errorf("checkpoint has no manifest: %w", err)
@@ -185,32 +184,11 @@ func Verify(dir, trustedPath string, gpuChecks bool) (*Manifest, error) {
 	if err != nil {
 		return nil, fmt.Errorf("checkpoint has no signature: %w", err)
 	}
-
-	var signature Signature
-	if err := json.Unmarshal(sigData, &signature); err != nil {
-		return nil, fmt.Errorf("invalid checkpoint signature file: %w", err)
+	signed, err := open(data, sigData, trustedPath)
+	if err != nil {
+		return nil, err
 	}
-	if signature.Algorithm != ALGORITHM {
-		return nil, fmt.Errorf("unsupported signature algorithm %q", signature.Algorithm)
-	}
-	pk, ok := trusted[signature.KeyID]
-	if !ok {
-		return nil, fmt.Errorf("checkpoint is signed by key %s, which is not trusted", signature.KeyID)
-	}
-	sig, err := base64.StdEncoding.DecodeString(signature.Signature)
-	if err != nil || !mldsa65.Verify(pk, data, []byte(sigContext), sig) {
-		return nil, errors.New("checkpoint signature is not valid")
-	}
-
-	// The manifest is authentic from here on
-
-	var manifest Manifest
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		return nil, fmt.Errorf("invalid checkpoint manifest: %w", err)
-	}
-	if manifest.Version != 1 || manifest.Hash != HASH || manifest.ChunkSize <= 0 {
-		return nil, fmt.Errorf("unsupported checkpoint manifest (version %d, hash %q)", manifest.Version, manifest.Hash)
-	}
+	manifest := *signed
 
 	defer allCPUs()()
 	hashed := map[string]bool{}
@@ -270,6 +248,42 @@ func Verify(dir, trustedPath string, gpuChecks bool) (*Manifest, error) {
 	}
 
 	return &manifest, nil
+}
+
+// open returns the manifest in data if sigData is its signature by one of the keys at
+// trustedPath (a public key file, or a directory of them).
+func open(data, sigData []byte, trustedPath string) (*Manifest, error) {
+	trusted, err := loadTrustedKeys(trustedPath)
+	if err != nil {
+		return nil, err
+	}
+
+	var signature Signature
+	if err := json.Unmarshal(sigData, &signature); err != nil {
+		return nil, fmt.Errorf("invalid checkpoint signature file: %w", err)
+	}
+	if signature.Algorithm != ALGORITHM {
+		return nil, fmt.Errorf("unsupported signature algorithm %q", signature.Algorithm)
+	}
+	pk, ok := trusted[signature.KeyID]
+	if !ok {
+		return nil, fmt.Errorf("checkpoint is signed by key %s, which is not trusted", signature.KeyID)
+	}
+	sig, err := base64.StdEncoding.DecodeString(signature.Signature)
+	if err != nil || !mldsa65.Verify(pk, data, []byte(sigContext), sig) {
+		return nil, errors.New("checkpoint signature is not valid")
+	}
+
+	// The manifest is authentic from here on
+
+	manifest := &Manifest{}
+	if err := json.Unmarshal(data, manifest); err != nil {
+		return nil, fmt.Errorf("invalid checkpoint manifest: %w", err)
+	}
+	if manifest.Version != 1 || manifest.Hash != HASH || manifest.ChunkSize <= 0 {
+		return nil, fmt.Errorf("unsupported checkpoint manifest (version %d, hash %q)", manifest.Version, manifest.Hash)
+	}
+	return manifest, nil
 }
 
 // CRIU still appends to its log and writes its stats after the checkpoint is signed, and a
