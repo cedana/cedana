@@ -55,11 +55,11 @@ cloud_enroll() {
     export CEDANA_URL="$CEDANA_CLOUD_URL" CEDANA_AUTH_TOKEN="$credential"
 }
 
-# Removes the enrollment of every cluster of this name
-# @param $1: The cluster's name
+# Removes the enrollment of every cluster of this name or id
+# @param $1: The cluster's name or id
 cloud_unenroll() {
     local name="$1" id
-    for id in $(cloud_api GET /v1/clusters | jq -r --arg n "$name" '.clusters[]? | select(.name == $n) | .id'); do
+    for id in $(cloud_api GET /v1/clusters | jq -r --arg n "$name" '.clusters[]? | select(.name == $n or .id == $n) | .id'); do
         cloud_api DELETE "/v1/clusters/$id" >/dev/null || error_log "Could not remove cluster $id from Cedana Cloud"
     done
 }
