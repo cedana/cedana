@@ -93,8 +93,9 @@ allowVolumeExpansion: true
 EOF
     fi
 
+    # The helper cannot set up Auto Mode's Bottlerocket nodes, so it stays on the others
     if [ "$provisioner" = ebs.csi.eks.amazonaws.com ]; then
-        export SPOKE_NODE_SELECTOR=eks.amazonaws.com/compute-type=auto
+        export HELM_PROVIDER_ARGS="--set-json 'spoke.nodeSelector={\"eks.amazonaws.com/compute-type\":\"auto\"}' --set-json 'daemonHelper.affinity={\"nodeAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":{\"nodeSelectorTerms\":[{\"matchExpressions\":[{\"key\":\"eks.amazonaws.com/compute-type\",\"operator\":\"NotIn\",\"values\":[\"auto\"]}]}]}}}'"
     fi
 }
 

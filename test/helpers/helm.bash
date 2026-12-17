@@ -72,11 +72,9 @@ helm_install_cedana() {
 
     # This build's images and plugins, from environment variables
     helm_cmd="$helm_cmd --set spoke.clusterName=$cluster_id"
-    # key=value, from the provider: where the spoke's volume can be made
-    if [ -n "$SPOKE_NODE_SELECTOR" ]; then
-        local key="${SPOKE_NODE_SELECTOR%%=*}"
-        # helm_cmd runs through eval: helm gets eks\.amazonaws\.com
-        helm_cmd="$helm_cmd --set spoke.nodeSelector.${key//./\\\\.}=${SPOKE_NODE_SELECTOR#*=}"
+    # The provider's own values (e.g. where pods go on EKS), shell-quoted as helm_cmd runs through eval
+    if [ -n "$HELM_PROVIDER_ARGS" ]; then
+        helm_cmd="$helm_cmd $HELM_PROVIDER_ARGS"
     fi
     if [ -n "$SPOKE_REPO" ]; then
         helm_cmd="$helm_cmd --set spoke.image.repository=$SPOKE_REPO"
