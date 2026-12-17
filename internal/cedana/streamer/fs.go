@@ -105,11 +105,20 @@ func NewStreamingFs(
 		shardFds = append(shardFds, fmt.Sprintf("%d", 3+i))
 	}
 
+	// A shard that fails to be read, or to match its signed hashes, ends the streamer: it
+	// must not go on serving what it got of the checkpoint as if that were all of it
+	streamerCtx, abort := context.WithCancel(ctx)
+	defer func() {
+		if err != nil {
+			abort()
+		}
+	}()
+
 	// Start IO on the pipes from the dir
 	wg := &sync.WaitGroup{}
 	io := &sync.WaitGroup{}
 	io.Add(int(streams))
-	ioErr := make(chan error, streams)
+	ioErr := make(chan error, 2*streams) // each shard reports its IO and its close
 	paths, err := imgPaths(ctx, storage, storagePath, mode, streams)
 	if err != nil {
 		return nil, nil, err
@@ -141,10 +150,11 @@ func NewStreamingFs(
 					compression,
 				)
 				_, err := cedana_io.ReadFrom(file, writeFds[i], compression)
-				writeFds[i].Close()
 				if err != nil {
+					abort()
 					ioErr <- err
 				}
+				writeFds[i].Close()
 			}()
 		case WRITE_ONLY:
 			defer writeFds[i].Close()
@@ -197,7 +207,7 @@ func NewStreamingFs(
 		return nil, nil, fmt.Errorf("invalid mode: %d", mode)
 	}
 
-	cmd := exec.CommandContext(ctx, streamerBinary, args...)
+	cmd := exec.CommandContext(streamerCtx, streamerBinary, args...)
 	cmd.ExtraFiles = extraFiles
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Pdeathsig: syscall.SIGTERM,
@@ -297,6 +307,7 @@ func NewStreamingFs(
 		close(ioErr)
 		cmd.Process.Signal(syscall.SIGTERM)
 		wg.Wait()
+		abort()
 		var err error
 		for e := range ioErr {
 			err = errors.Join(err, e)
