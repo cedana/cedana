@@ -80,6 +80,10 @@ var setupCmd = &cobra.Command{
 			return fmt.Errorf("failed to set CEDANA_INSTALL_DEPS: %w", err)
 		}
 
+		if err := useMountedKeys(); err != nil {
+			return fmt.Errorf("failed to install the checkpoint signing keys: %w", err)
+		}
+
 		err = script.Run(
 			log.With().Str("operation", "setup").Logger().Level(zerolog.DebugLevel).WithContext(ctx),
 			script.Chroot("/host", scripts.ResetService),
