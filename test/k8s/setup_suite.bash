@@ -92,7 +92,10 @@ setup_suite() {
 
     # Install Cedana helm chart unless skipped
     if [ "${SKIP_HELM:-0}" != "1" ]; then
+        # What a cancelled run left: its release, and its cluster's enrollment, which would refuse
+        # this run's new enrollment token
         helm_uninstall_cedana "$CEDANA_NAMESPACE"
+        cloud_unenroll "$CLUSTER_NAME"
         helm_install_cedana "$CLUSTER_NAME" "$CEDANA_NAMESPACE"
     else
         debug_log "Skipping helm install (SKIP_HELM=1)"
