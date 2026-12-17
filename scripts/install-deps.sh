@@ -30,6 +30,28 @@ APT_PACKAGES=(
     libbsd0 libprotobuf-c1 libnl-3-200 libnet1 iptables # CRIU
 )
 
+# CSX's shared libraries, needed only when checkpoints are stored in CSX. They are installed
+# first: CSX waits for them to start.
+CEDANA_CHECKPOINT_DIR=${CEDANA_CHECKPOINT_DIR:-}
+
+# Try to load the checkpoint dir from /etc/cedana/config.json if it's not set in environment
+if [[ -z "$CEDANA_CHECKPOINT_DIR" && -f "/etc/cedana/config.json" ]]; then
+    if command -v jq &>/dev/null; then
+        # Use jq if available
+        CEDANA_CHECKPOINT_DIR=$(jq -r '.checkpoint.dir // empty' /etc/cedana/config.json 2>/dev/null || true)
+    else
+        # Fallback to grep if jq is not available. Newlines are stripped so both
+        # pretty-printed and minified JSON work, and the [^{}]* bound keeps the
+        # match inside the "checkpoint" object.
+        CEDANA_CHECKPOINT_DIR=$(tr -d '\n' </etc/cedana/config.json | grep -oP '"checkpoint"\s*:\s*\{[^{}]*"dir"\s*:\s*"\K[^"]*' | head -1 || true)
+    fi
+fi
+
+if [ "$CEDANA_CHECKPOINT_DIR" = "csx://" ]; then
+    YUM_PACKAGES=(ucx "${YUM_PACKAGES[@]}")     # UCX
+    APT_PACKAGES=(libucx0 "${APT_PACKAGES[@]}") # UCX
+fi
+
 detect_package_manager() {
     local id="" id_like=""
     if [ -f /etc/os-release ]; then
