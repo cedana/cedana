@@ -12,6 +12,9 @@
 SLURM_SPOKE_API_PORT=8090
 SLURM_SPOKE_GRPC_PORT=8091
 SLURM_SPOKE_CA=/etc/cedana/spoke-ca.crt
+# The UI the spoke serves, on its node's loopback, as install-release.sh sets it up
+SLURM_SPOKE_UI_PORT=3000
+SLURM_SPOKE_UI_DIR=/usr/local/share/cedana-ui
 # Where the spoke has the nodes keep checkpoints. Each node writes to its own disk, so a checkpoint
 # restores on the node that took it; the tests run one compute node.
 SLURM_SPOKE_STORAGE="${SLURM_SPOKE_STORAGE:-/var/lib/cedana/checkpoints}"
@@ -28,6 +31,7 @@ slurm_spoke_address() {
 
 # Starts the spoke on its node as a service, unenrolled: it serves this cluster alone. The binary
 # comes from CEDANA_SPOKE_BIN, or else is taken out of the propagator image CEDANA_SPOKE_IMAGE.
+# With CEDANA_UI_IMAGE, it also serves the UI's files, taken out of that cedana-ui image.
 start_slurm_spoke() {
     local spoke container
     container="$(slurm_spoke_container)"
@@ -47,13 +51,29 @@ start_slurm_spoke() {
         return 1
     fi
 
+    local ui_flag=""
+    if [ -n "${CEDANA_UI_IMAGE:-}" ]; then
+        local id ui
+        ui="$(mktemp -d)"
+        id="$(docker create "$CEDANA_UI_IMAGE")" &&
+            docker cp "$id:/srv/." "$ui" &&
+            docker rm "$id" >/dev/null &&
+            rm -f "$ui/config.js" &&
+            docker exec "$container" mkdir -p "$SLURM_SPOKE_UI_DIR" &&
+            docker cp "$ui/." "$container:$SLURM_SPOKE_UI_DIR" || {
+            error_log "Could not take the UI out of $CEDANA_UI_IMAGE"
+            return 1
+        }
+        ui_flag="--ui-dir=$SLURM_SPOKE_UI_DIR --ui-listen=127.0.0.1:$SLURM_SPOKE_UI_PORT"
+    fi
+
     info_log "Starting the spoke on $container..."
     docker cp "$spoke" "$container:/usr/local/sbin/cedana-spoke" &&
         docker exec "$container" chmod 0755 /usr/local/sbin/cedana-spoke || {
         error_log "Could not install the spoke on $container"
         return 1
     }
-    docker exec -e STORAGE="$SLURM_SPOKE_STORAGE" -e HOST="$container" -e PORT="$SLURM_SPOKE_GRPC_PORT" \
+    docker exec -e STORAGE="$SLURM_SPOKE_STORAGE" -e HOST="$container" -e PORT="$SLURM_SPOKE_GRPC_PORT" -e UI="$ui_flag" \
         "$container" bash -c '
         set -euo pipefail
         mkdir -p /etc/cedana
@@ -63,7 +83,7 @@ Description=Cedana spoke
 After=network-online.target munge.service
 
 [Service]
-ExecStart=/usr/local/sbin/cedana-spoke --platform=slurm --grpc-listen=:${PORT} --host-names=${HOST} --storage=${STORAGE}
+ExecStart=/usr/local/sbin/cedana-spoke --platform=slurm --grpc-listen=:${PORT} --host-names=${HOST} --storage=${STORAGE} ${UI}
 User=root
 Restart=always
 RestartSec=5

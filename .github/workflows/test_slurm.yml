@@ -195,6 +195,22 @@ jobs:
           name: propagator-image-name
           path: /tmp/propagator-image-name
 
+      # The UI the spoke serves (download.yml's ui_version)
+      - name: Download UI digest
+        id: ui
+        continue-on-error: true # without download.yml's UI image, the latest one of main
+        uses: actions/download-artifact@v7
+        with:
+          name: ui-digests-amd64
+          path: /tmp/ui-digests
+
+      - name: Download UI image name
+        if: steps.ui.outcome == 'success'
+        uses: actions/download-artifact@v7
+        with:
+          name: ui-image-name
+          path: /tmp/ui-image-name
+
       - name: Extract cedana-slurm
         run: mv slurm-bin/cedana-slurm cedana-slurm
 
@@ -270,6 +286,12 @@ jobs:
             export CEDANA_SPOKE_IMAGE=cedana/cedana-propagator-test:main
           fi
           docker pull -q "$CEDANA_SPOKE_IMAGE"
+          if [ -f /tmp/ui-image-name/name.txt ]; then
+            export CEDANA_UI_IMAGE="$(head -n 1 /tmp/ui-image-name/name.txt)@sha256:$(ls /tmp/ui-digests | head -n 1)"
+          else
+            export CEDANA_UI_IMAGE=cedana/cedana-ui-test:main
+          fi
+          docker pull -q "$CEDANA_UI_IMAGE"
 
           setup_slurm_cluster
           install_cedana_in_slurm
@@ -463,6 +485,22 @@ jobs:
           name: propagator-image-name
           path: /tmp/propagator-image-name
 
+      # The UI the spoke serves (download.yml's ui_version)
+      - name: Download UI digest
+        id: ui
+        continue-on-error: true # without download.yml's UI image, the latest one of main
+        uses: actions/download-artifact@v7
+        with:
+          name: ui-digests-amd64
+          path: /tmp/ui-digests
+
+      - name: Download UI image name
+        if: steps.ui.outcome == 'success'
+        uses: actions/download-artifact@v7
+        with:
+          name: ui-image-name
+          path: /tmp/ui-image-name
+
       - name: Extract cedana-slurm
         run: mv slurm-bin/cedana-slurm cedana-slurm
 
@@ -618,6 +656,12 @@ jobs:
             export CEDANA_SPOKE_IMAGE=cedana/cedana-propagator-test:main
           fi
           docker pull -q "$CEDANA_SPOKE_IMAGE"
+          if [ -f /tmp/ui-image-name/name.txt ]; then
+            export CEDANA_UI_IMAGE="$(head -n 1 /tmp/ui-image-name/name.txt)@sha256:$(ls /tmp/ui-digests | head -n 1)"
+          else
+            export CEDANA_UI_IMAGE=cedana/cedana-ui-test:main
+          fi
+          docker pull -q "$CEDANA_UI_IMAGE"
 
           setup_slurm_cluster
           setup_slurm_accounting
