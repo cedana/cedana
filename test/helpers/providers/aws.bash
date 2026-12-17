@@ -61,26 +61,24 @@ setup_cluster() {
 }
 
 # The spoke keeps its state on a volume, and EKS (1.30 on) makes no default StorageClass. As an
-# EKS customer would, the cluster gets a gp3 one from the EBS CSI driver it runs.
+# EKS customer would, the cluster gets a gp3 one from the EBS CSI driver it runs. EKS Auto Mode's
+# driver makes volumes only for Auto Mode nodes, so then the spoke runs on one.
 _ensure_default_storage_class() {
     kubectl get storageclass,csidriver -o wide 2>&1 | while IFS= read -r line; do debug_log "$line"; done
 
-    if kubectl get storageclass -o json | jq -e '[.items[] | select(.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true")] | length > 0' >/dev/null; then
-        return 0
-    fi
-
     local provisioner
-    for provisioner in ebs.csi.aws.com ebs.csi.eks.amazonaws.com; do
-        kubectl get csidriver "$provisioner" &>/dev/null && break
-        provisioner=""
-    done
+    provisioner=$(kubectl get storageclass -o json | jq -r '[.items[] | select(.metadata.annotations["storageclass.kubernetes.io/is-default-class"] == "true")][0].provisioner // empty')
     if [ -z "$provisioner" ]; then
-        error_log "EKS cluster $EKS_CLUSTER_NAME has no default StorageClass and no EBS CSI driver to make one with"
-        return 1
-    fi
-
-    debug_log "Making gp3 the default StorageClass, provisioned by $provisioner"
-    kubectl apply -f - <<EOF
+        for provisioner in ebs.csi.aws.com ebs.csi.eks.amazonaws.com; do
+            kubectl get csidriver "$provisioner" &>/dev/null && break
+            provisioner=""
+        done
+        if [ -z "$provisioner" ]; then
+            error_log "EKS cluster $EKS_CLUSTER_NAME has no default StorageClass and no EBS CSI driver to make one with"
+            return 1
+        fi
+        debug_log "Making gp3 the default StorageClass, provisioned by $provisioner"
+        kubectl apply -f - <<EOF
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
@@ -93,6 +91,11 @@ parameters:
 volumeBindingMode: WaitForFirstConsumer
 allowVolumeExpansion: true
 EOF
+    fi
+
+    if [ "$provisioner" = ebs.csi.eks.amazonaws.com ]; then
+        export SPOKE_NODE_SELECTOR=eks.amazonaws.com/compute-type=auto
+    fi
 }
 
 teardown_cluster() {
