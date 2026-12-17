@@ -84,6 +84,12 @@ helm_install_cedana() {
     elif [ -n "$SPOKE_TAG" ]; then
         helm_cmd="$helm_cmd --set spoke.image.tag=$SPOKE_TAG"
     fi
+    if [ -n "$UI_REPO" ]; then
+        helm_cmd="$helm_cmd --set ui.image.repository=$UI_REPO"
+    fi
+    if [ -n "$UI_DIGEST" ]; then
+        helm_cmd="$helm_cmd --set ui.image.digest=$UI_DIGEST"
+    fi
     if [ -n "$HELPER_REPO" ]; then
         helm_cmd="$helm_cmd --set daemonHelper.image.repository=$HELPER_REPO"
     fi

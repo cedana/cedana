@@ -210,6 +210,22 @@ jobs:
           name: propagator-image-name
           path: /tmp/propagator-image-name
 
+      # The UI the chart runs beside the spoke (download.yml's ui_version)
+      - name: Download UI digest
+        id: ui
+        continue-on-error: true # without download.yml's UI image, the chart's own
+        uses: actions/download-artifact@v7
+        with:
+          name: ui-digests-${{ matrix.arch }}
+          path: /tmp/ui-digests
+
+      - name: Download UI image name
+        if: steps.ui.outcome == 'success'
+        uses: actions/download-artifact@v7
+        with:
+          name: ui-image-name
+          path: /tmp/ui-image-name
+
       - name: Download samples
         id: samples
         continue-on-error: true # without download.yml's samples (a caller that doesn't ask for them), the image's own
@@ -315,6 +331,10 @@ jobs:
             SPOKE_DIGEST=sha256:$(ls /tmp/propagator-digests | head -n 1)
             SPOKE_REPO=$(cat /tmp/propagator-image-name/name.txt | head -n 1)
           fi
+          if [ -f /tmp/ui-image-name/name.txt ]; then
+            UI_DIGEST=sha256:$(ls /tmp/ui-digests | head -n 1)
+            UI_REPO=$(cat /tmp/ui-image-name/name.txt | head -n 1)
+          fi
           HELPER_DIGEST=sha256:$(ls /tmp/digests | head -n 1)
           HELPER_REPO=$(cat /tmp/image-name/name.txt | head -n 1)
           HELM_CHART=/tmp/helm-chart
@@ -369,6 +389,8 @@ jobs:
               HELPER_DIGEST=$HELPER_DIGEST \
               SPOKE_REPO=$SPOKE_REPO \
               SPOKE_DIGEST=$SPOKE_DIGEST \
+              UI_REPO=$UI_REPO \
+              UI_DIGEST=$UI_DIGEST \
               HELM_CHART=$HELM_CHART
           }
 

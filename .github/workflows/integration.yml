@@ -74,6 +74,7 @@ jobs:
       csx_version: ${{ steps.parse.outputs.csx_version }}
       oci_runtime_version: ${{ steps.parse.outputs.oci_runtime_version }}
       propagator_version: ${{ steps.parse.outputs.propagator_version }}
+      ui_version: ${{ steps.parse.outputs.ui_version }}
       helm_chart_version: ${{ steps.parse.outputs.helm_chart_version }}
       slurm_version: ${{ steps.parse.outputs.slurm_version }}
       samples_version: ${{ steps.parse.outputs.samples_version }}
@@ -120,6 +121,7 @@ jobs:
       csx_version: ${{ needs.manifest.outputs.csx_version }}
       oci_runtime_version: ${{ needs.manifest.outputs.oci_runtime_version }}
       propagator_version: ${{ needs.manifest.outputs.propagator_version }}
+      ui_version: ${{ needs.manifest.outputs.ui_version }}
       helm_chart_version: ${{ needs.manifest.outputs.helm_chart_version }}
       slurm_version: ${{ needs.manifest.outputs.slurm_version }}
       slurm_ref: ${{ fromJSON(inputs.plan).slurm_ref }}

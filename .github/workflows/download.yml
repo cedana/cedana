@@ -73,6 +73,11 @@ on:
         description: Version for propagator image (branch name, tag or "release" for latest release)
         required: false
         default: "none"
+      ui_version:
+        type: string
+        description: Version for the UI image the chart runs beside the spoke (branch name, tag or "release" for latest release)
+        required: false
+        default: "none"
       samples_version:
         type: string
         description: >-
@@ -431,11 +436,11 @@ jobs:
           name: streamer-${{ matrix.arch }}
           path: ./streamer/*
 
-  # Artifact names match cedana-propagator's build workflow, so its CI can
-  # reuse test workflows with a freshly built image without this job.
-  propagator:
-    name: Propagator
-    if: ${{ inputs.propagator_version != 'none' }}
+  # The chart's images: the spoke (cedana-propagator) and the UI. Artifact names match each repo's
+  # build workflow, so its CI can reuse test workflows with a freshly built image without this job.
+  images:
+    name: ${{ matrix.image.title }} (${{ matrix.arch }})
+    if: ${{ inputs.propagator_version != 'none' || inputs.ui_version != 'none' }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: true
@@ -443,34 +448,40 @@ jobs:
         arch:
           - amd64
           - arm64
+        image:
+          - {title: Propagator, repo: cedana-propagator, artifact: propagator, version: "${{ inputs.propagator_version }}"}
+          - {title: UI, repo: cedana-ui, artifact: ui, version: "${{ inputs.ui_version }}"}
     steps:
       - name: Login to Docker Hub
+        if: matrix.image.version != 'none'
         uses: docker/login-action@v4
         with:
           username: ${{ vars.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_TOKEN }}
 
       - name: Get digest
+        if: matrix.image.version != 'none'
         env:
           GH_TOKEN: ${{ secrets.GIT_CI_PAT }}
-          VERSION: ${{ inputs.propagator_version }}
+          VERSION: ${{ matrix.image.version }}
+          REPO: ${{ matrix.image.repo }}
         run: |
           set -euo pipefail
           # Releases are only tagged by version, so resolve "release" to the latest one
           if [ "$VERSION" = "release" ]; then
-            IMAGE_NAMES=cedana/cedana-propagator
-            TAG=$(gh release view --repo cedana/cedana-propagator --json tagName --jq .tagName)
+            IMAGE_NAMES=cedana/$REPO
+            TAG=$(gh release view --repo cedana/$REPO --json tagName --jq .tagName)
           elif [ "${VERSION#v}" != "$VERSION" ]; then
-            IMAGE_NAMES=cedana/cedana-propagator
+            IMAGE_NAMES=cedana/$REPO
             TAG=$VERSION
           else
-            IMAGE_NAMES=cedana/cedana-propagator-test
+            IMAGE_NAMES=cedana/$REPO-test
             TAG=$VERSION
           fi
           if [ "$VERSION" != "release" ]; then
             case "$CHANNEL" in
-              alpha) IMAGE_NAMES="cedana/cedana-propagator-test cedana/cedana-propagator" ;;
-              release) IMAGE_NAMES=cedana/cedana-propagator ;;
+              alpha) IMAGE_NAMES="cedana/$REPO-test cedana/$REPO" ;;
+              release) IMAGE_NAMES=cedana/$REPO ;;
             esac
           fi
           mkdir -p /tmp/digests
@@ -490,17 +501,18 @@ jobs:
           echo "$IMAGE_NAME" > /tmp/image-name/name.txt
 
       - name: Upload digest
+        if: matrix.image.version != 'none'
         uses: actions/upload-artifact@v6
         with:
-          name: propagator-digests-${{ matrix.arch }}
+          name: ${{ matrix.image.artifact }}-digests-${{ matrix.arch }}
           path: /tmp/digests/*
           if-no-files-found: error
 
       - name: Upload image name
-        if: ${{ matrix.arch == 'amd64' }}
+        if: matrix.image.version != 'none' && matrix.arch == 'amd64'
         uses: actions/upload-artifact@v6
         with:
-          name: propagator-image-name
+          name: ${{ matrix.image.artifact }}-image-name
           path: /tmp/image-name/*
           if-no-files-found: error
 
