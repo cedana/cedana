@@ -220,6 +220,12 @@ type (
 		Region string `json:"region" key:"region" yaml:"region" mapstructure:"region" env_aliases:"AWS_REGION"`
 		// Endpoint is a custom AWS endpoint to use (e.g. for S3-compatible storage)
 		Endpoint string `json:"endpoint" key:"endpoint" yaml:"endpoint" mapstructure:"endpoint" env_aliases:"AWS_ENDPOINT"`
+		// SSE is the server-side encryption asked of S3 for every object written: "AES256" (default,
+		// keys held by S3), "aws:kms" (a KMS key, see KMSKeyID), or "none" for S3-compatible storage
+		// that refuses the request
+		SSE string `json:"sse" key:"sse" yaml:"sse" mapstructure:"sse" env_aliases:"AWS_SSE"`
+		// KMSKeyID is the KMS key for SSE "aws:kms" (the account's default S3 key if not set)
+		KMSKeyID string `json:"kms_key_id" key:"kms_key_id" yaml:"kms_key_id" mapstructure:"kms_key_id" env_aliases:"AWS_KMS_KEY_ID"`
 	}
 
 	CSX struct {

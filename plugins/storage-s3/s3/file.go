@@ -9,6 +9,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/utils"
 )
 
@@ -65,13 +66,17 @@ func (c *File) Write(p []byte) (int, error) {
 				u.PartSize = MULTIPART_SIZE
 			})
 
-			_, err := uploader.Upload(
-				c.ctx, &s3.PutObjectInput{
-					Bucket: &c.bucket,
-					Key:    &c.key,
-					Body:   pr,
-				},
-			)
+			input := &s3.PutObjectInput{
+				Bucket: &c.bucket,
+				Key:    &c.key,
+				Body:   pr,
+			}
+			if err := encrypt(input, config.Global.AWS.SSE, config.Global.AWS.KMSKeyID); err != nil {
+				c.done <- err
+				return
+			}
+
+			_, err := uploader.Upload(c.ctx, input)
 			if err != nil {
 				c.done <- fmt.Errorf("failed to upload object %s/%s: %w", c.bucket, c.key, err)
 				return
@@ -97,4 +102,22 @@ func (c *File) Close() error {
 	c.client = nil
 
 	return err
+}
+
+// encrypt asks S3 to encrypt the object at rest: with its own keys unless sse says otherwise
+// ("aws:kms" with an optional key, or "none").
+func encrypt(input *s3.PutObjectInput, sse, kmsKeyID string) error {
+	switch sse {
+	case "", string(types.ServerSideEncryptionAes256):
+		input.ServerSideEncryption = types.ServerSideEncryptionAes256
+	case string(types.ServerSideEncryptionAwsKms):
+		input.ServerSideEncryption = types.ServerSideEncryptionAwsKms
+		if kmsKeyID != "" {
+			input.SSEKMSKeyId = &kmsKeyID
+		}
+	case "none":
+	default:
+		return fmt.Errorf("invalid aws.sse %q (AES256, aws:kms, none)", sse)
+	}
+	return nil
 }
