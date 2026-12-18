@@ -6,9 +6,6 @@
 // Therefore the RW layer is restored into the upperdir while the overlay is
 // not mounted: the runc plugin unmounts the container's rootfs before the
 // restore, populates its upperdir and mounts it again with the same options.
-// A component that mounts the overlay itself may populate the upperdir before
-// mounting it and drop a marker, which makes the runc plugin's restore a
-// no-op (the old containerd shim, cedana-containerd-runtime, did).
 package overlay
 
 import (
@@ -44,27 +41,6 @@ const (
 	DumpRWLayerManifestKey    = "rw-layer.manifest"
 	DumpRWLayerBatchFormatter = "rw-layer-%d.img"
 )
-
-// RestoredMarker is dropped in the snapshot directory (the parent of the
-// upperdir, which is outside the overlay's merged view and therefore invisible
-// to the container) once the RW layer has been restored. Its presence tells a
-// later, redundant restore attempt to skip and avoid a double-populate.
-const RestoredMarker = ".cedana-rw-restored"
-
-func MarkerPath(upperDir string) string {
-	return filepath.Join(filepath.Dir(upperDir), RestoredMarker)
-}
-
-func AlreadyRestored(upperDir string) bool {
-	_, err := os.Lstat(MarkerPath(upperDir))
-	return err == nil
-}
-
-// WriteMarker records that the RW layer for the given upperdir has been
-// restored.
-func WriteMarker(upperDir string) error {
-	return os.WriteFile(MarkerPath(upperDir), nil, 0o600)
-}
 
 // UpperDirFromMountOptions extracts the upperdir from a set of overlay mount
 // options
