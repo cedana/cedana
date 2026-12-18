@@ -88,6 +88,7 @@ jobs:
           repository: cedana/cedana # required for workflows reusing this workflow
           ref: ${{ inputs.ref }}
           submodules: recursive
+          fetch-depth: 0 # the Makefile reads the release tags for the oldest release still restorable
           token: ${{ secrets.GIT_CI_PAT }}
 
       - name: Mark git dir as safe
@@ -114,8 +115,10 @@ jobs:
           limit-access-to-actor: true
 
       - name: Build
+        env:
+          REF_NAME: ${{ github.head_ref || github.ref_name }}
         run: |
-          VERSION=${{ github.head_ref || github.ref_name }}
+          VERSION=$REF_NAME
           make cedana VERSION=$VERSION -j $(nproc)
           echo $VERSION > ./cedana-version.txt
 
@@ -138,8 +141,10 @@ jobs:
 
       - id: "inject-version"
         name: Inject VERSION into install-release.sh
+        env:
+          REF_NAME: ${{ github.head_ref || github.ref_name }}
         run: |
-          VERSION="${{ github.head_ref || github.ref_name }}"
+          VERSION="$REF_NAME"
           sed -i "s|^VERSION=\${VERSION:-\".*\"}|VERSION=\${VERSION:-\"$VERSION\"}|" scripts/install-release.sh
 
       - name: Upload artifacts
@@ -240,9 +245,10 @@ jobs:
 
       - name: Build
         env:
+          REF_NAME: ${{ github.head_ref || github.ref_name }}
           PLUGIN: ${{ env.PLUGIN }}
         run: |
-          VERSION=${{ github.head_ref || github.ref_name }}
+          VERSION=$REF_NAME
           make ${PWD}/libcedana-${PLUGIN}.so VERSION=$VERSION -j $(nproc)
           echo $VERSION > ./plugin-version.txt
 

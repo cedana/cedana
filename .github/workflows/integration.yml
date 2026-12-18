@@ -39,7 +39,7 @@ on:
         required: true
       plan:
         type: string
-        description: "Test plan (JSON): full, kubernetes (JSON list of platforms), cloud_kubernetes, propagator, gpu, streamer, slurm, cedana_ref, slurm_ref"
+        description: "Test plan (JSON): full, kubernetes (JSON list of platforms), cloud_kubernetes, gpu, streamer, slurm, cedana_ref, slurm_ref"
         required: true
       versions:
         type: string
@@ -68,14 +68,13 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       cedana_version: ${{ steps.parse.outputs.cedana_version }}
-      controller_version: ${{ steps.parse.outputs.controller_version }}
       gpu_version: ${{ steps.parse.outputs.gpu_version }}
       criu_version: ${{ steps.parse.outputs.criu_version }}
-      containerd_runtime_version: ${{ steps.parse.outputs.containerd_runtime_version }}
       streamer_version: ${{ steps.parse.outputs.streamer_version }}
       csx_version: ${{ steps.parse.outputs.csx_version }}
       oci_runtime_version: ${{ steps.parse.outputs.oci_runtime_version }}
       propagator_version: ${{ steps.parse.outputs.propagator_version }}
+      ui_version: ${{ steps.parse.outputs.ui_version }}
       helm_chart_version: ${{ steps.parse.outputs.helm_chart_version }}
       slurm_version: ${{ steps.parse.outputs.slurm_version }}
       samples_version: ${{ steps.parse.outputs.samples_version }}
@@ -116,14 +115,13 @@ jobs:
     with:
       channel: alpha
       cedana_version: ${{ needs.manifest.outputs.cedana_version }}
-      controller_version: ${{ needs.manifest.outputs.controller_version }}
       gpu_version: ${{ needs.manifest.outputs.gpu_version }}
       criu_version: ${{ needs.manifest.outputs.criu_version }}
-      containerd_runtime_version: ${{ needs.manifest.outputs.containerd_runtime_version }}
       streamer_version: ${{ needs.manifest.outputs.streamer_version }}
       csx_version: ${{ needs.manifest.outputs.csx_version }}
       oci_runtime_version: ${{ needs.manifest.outputs.oci_runtime_version }}
       propagator_version: ${{ needs.manifest.outputs.propagator_version }}
+      ui_version: ${{ needs.manifest.outputs.ui_version || needs.manifest.outputs.cedana_version }} # the ticket's UI branch unless marshal passes one (marshal before CED-2382 doesn't)
       helm_chart_version: ${{ needs.manifest.outputs.helm_chart_version }}
       slurm_version: ${{ needs.manifest.outputs.slurm_version }}
       slurm_ref: ${{ fromJSON(inputs.plan).slurm_ref }}
@@ -149,7 +147,6 @@ jobs:
       ref: ${{ fromJSON(inputs.plan).cedana_ref }}
       test_image: ${{ needs.test_image.outputs.image }}
       test_image_cuda: ${{ needs.test_image.outputs.image_cuda }}
-      propagator: ${{ fromJSON(inputs.plan).propagator }}
       kubernetes: ${{ fromJSON(inputs.plan).kubernetes != '' }}
       cloud_kubernetes: ${{ fromJSON(inputs.plan).cloud_kubernetes }}
       slurm: ${{ fromJSON(inputs.plan).slurm }}
@@ -168,7 +165,6 @@ jobs:
       test_image: ${{ needs.test_image.outputs.image }}
       test_image_cuda: ${{ needs.test_image.outputs.image_cuda }}
       platforms: ${{ fromJSON(inputs.plan).kubernetes }}
-      propagator: ${{ fromJSON(inputs.plan).propagator }}
       post_summary: true # the summary (matrix image, failed tests) marshal posts on the PRs
 
   gpu:
@@ -179,7 +175,6 @@ jobs:
     secrets: inherit
     with:
       ref: ${{ fromJSON(inputs.plan).cedana_ref }}
-      test_image: ${{ needs.test_image.outputs.image }}
       test_image_cuda: ${{ needs.test_image.outputs.image_cuda }}
       post_summary: true # the summary (matrix image, failed tests) marshal posts on the PRs
 

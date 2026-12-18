@@ -6,7 +6,7 @@ Managed processes/containers are those that are spawned using `cedana run` ([CLI
 
 <figure><img src="../.gitbook/assets/image.png" alt=""><figcaption></figcaption></figure>
 
-By default, jobs are stored in a local DB (in `/tmp`). You may set the `db.path` in [configuration](../get-started/configuration.md) to change the path to persist it across restarts. If you're authenticated, you may set the `db.remote` to `true` in [configuration](../get-started/configuration.md) to use a remote DB at your specified Cedana endpoint instead.
+By default, jobs are stored in a local DB (in `/tmp`). You may set the `db.path` in [configuration](../get-started/configuration.md) to change the path to persist it across restarts.
 
 ## Create a new job
 

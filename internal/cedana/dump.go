@@ -21,6 +21,7 @@ import (
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
 
@@ -169,6 +170,7 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 		dir := req.GetDir()
 
 		var storage io.Storage = &filesystem.Storage{}
+		tier := filesystem.Tier(dir)
 
 		if strings.Contains(dir, "://") {
 			pluginName := fmt.Sprintf("storage/%s", strings.Split(dir, "://")[0])
@@ -182,9 +184,19 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 			if err != nil {
 				return nil, status.Error(codes.Unavailable, err.Error())
 			}
+			// A plugin that does not declare its tier is taken to be on this machine alone.
+			tier = ""
+			if err := features.StorageTier.IfAvailable(func(_ string, declared string) error {
+				tier = declared
+				return nil
+			}, pluginName); err != nil {
+				log.Debug().Err(err).Str("plugin", pluginName).Msg("storage plugin declares no tier")
+			}
 		}
+		resp.StorageTier = tier
 
-		opts.Storage = storage
+		measured := io.Measure(storage)
+		opts.Storage = measured
 
 		streams := req.Streams
 		if streams == 0 {
@@ -200,7 +212,44 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 			filesystem = streamer.DumpFilesystem(streams)
 		}
 
-		return next.With(filesystem)(ctx, opts, resp, req)
+		stored := &types.Stored{}
+		opts.Stored = stored
+		paths := len(resp.Paths)
+
+		code, err = next.With(filesystem)(ctx, opts, resp, req)
+		if err != nil || req.Action != daemon.DumpAction_DUMP || len(resp.Paths) == paths {
+			return code, err
+		}
+
+		// The manifest goes in last, so that a dump with one is known to be complete.
+		writeManifest := func(ctx context.Context) error {
+			installed, err := opts.Plugins.List(false)
+			if err != nil {
+				return err
+			}
+			return manifest.Write(ctx, storage, manifest.New(req, resp, resp.Paths[paths], stored.Size, installed))
+		}
+
+		if stored.Done != nil {
+			manifestCtx := context.WithoutCancel(ctx)
+			opts.WG.Go(func() {
+				if <-stored.Done != nil {
+					return // already logged; the dump stays without a manifest
+				}
+				if err := writeManifest(manifestCtx); err != nil {
+					log.Error().Err(err).Str("path", resp.Paths[paths]).Msg("failed to write dump manifest")
+				}
+			})
+			return code, nil
+		}
+
+		resp.StorageMetrics = measured.Report(ctx, stored.Size)
+
+		if err := writeManifest(ctx); err != nil {
+			return nil, status.Errorf(codes.Internal, "failed to write dump manifest: %v", err)
+		}
+
+		return code, nil
 	}
 }
 

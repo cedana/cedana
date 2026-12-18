@@ -5,9 +5,10 @@ name: Download
 
 permissions:
   contents: write
+  id-token: write # a GitHub Actions token is how the jobs read Cedana Cloud's registry
 
 env:
-  CEDANA_URL: ${{ vars.CEDANA_URL }}
+  CEDANA_CLOUD_URL: ${{ vars.CEDANA_CLOUD_URL }}
   CHANNEL: ${{ inputs.channel }}
 
 on:
@@ -42,16 +43,6 @@ on:
         description: Version for streamer binaries (branch name, tag or "release" for latest release)
         required: false
         default: "none"
-      controller_version:
-        type: string
-        description: Version for controller binaries (branch name, tag or "release" for latest release)
-        required: false
-        default: "none"
-      containerd_runtime_version:
-        type: string
-        description: Version for containerd runtime binaries (branch name, tag or "release" for latest release)
-        required: false
-        default: "none"
       oci_runtime_version:
         type: string
         description: Version for OCI runtime binaries (branch name, tag or "release" for latest release)
@@ -80,6 +71,11 @@ on:
       propagator_version:
         type: string
         description: Version for propagator image (branch name, tag or "release" for latest release)
+        required: false
+        default: "none"
+      ui_version:
+        type: string
+        description: Version for the UI image the chart runs beside the spoke (branch name, tag or "release" for latest release)
         required: false
         default: "none"
       samples_version:
@@ -111,13 +107,13 @@ jobs:
     steps:
       - name: Download cedana
         env:
-          CEDANA_AUTH_TOKEN: ${{ secrets.CEDANA_AUTH_TOKEN }}
           VERSION: ${{ inputs.cedana_version == 'release' && 'latest' || inputs.cedana_version }}
         run: |
+          CLOUD_TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=cedana-cloud" | jq -er .value)
           set -euo pipefail
           case "$CHANNEL" in
             alpha)
-              # The propagator falls back to the release channel if missing in alpha. "release" is still the latest release.
+              # The registry falls back to the release channel if missing in alpha. "release" is still the latest release.
               BUILD="alpha"
               if [ "$VERSION" = "latest" ]; then
                 BUILD=""
@@ -139,11 +135,11 @@ jobs:
           ARCH="${{ matrix.arch }}"
           FILE="cedana"
 
-          # Retry: the propagator occasionally refuses a request (e.g. a 401), for no reason
+          # Retry: a download may fail for a moment
 
           curl -fL --retry 5 --retry-all-errors --retry-delay 2 \
-            "${CEDANA_URL}/plugins/download/${FILE}?version=${VERSION}&arch=${ARCH}&build=${BUILD}" \
-            -H "Authorization: Bearer $CEDANA_AUTH_TOKEN" \
+            "${CEDANA_CLOUD_URL}/v1/registry/binaries/${FILE}/file?version=${VERSION}&arch=${ARCH}&build=${BUILD}" \
+            -H "Authorization: Bearer $CLOUD_TOKEN" \
             --output "$FILE"
 
           test -f "$FILE"
@@ -226,14 +222,14 @@ jobs:
 
       - name: Download plugin
         env:
-          CEDANA_AUTH_TOKEN: ${{ secrets.CEDANA_AUTH_TOKEN }}
           VERSION: ${{ inputs.cedana_version == 'release' && 'latest' || inputs.cedana_version }}
         run: |
+          CLOUD_TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=cedana-cloud" | jq -er .value)
           set -euo pipefail
 
           case "$CHANNEL" in
             alpha)
-              # The propagator falls back to the release channel if missing in alpha. "release" is still the latest release.
+              # The registry falls back to the release channel if missing in alpha. "release" is still the latest release.
               BUILD="alpha"
               if [ "$VERSION" = "latest" ]; then
                 BUILD=""
@@ -251,11 +247,11 @@ jobs:
           ARCH="${{ matrix.arch }}"
           FILE="libcedana-${PLUGIN}.so"
 
-          # Retry: the propagator occasionally refuses a request (e.g. a 401), for no reason
+          # Retry: a download may fail for a moment
 
           curl -fL --retry 5 --retry-all-errors --retry-delay 2 \
-            "${CEDANA_URL}/plugins/download/${FILE}?version=${VERSION}&arch=${ARCH}&build=${BUILD}" \
-            -H "Authorization: Bearer $CEDANA_AUTH_TOKEN" \
+            "${CEDANA_CLOUD_URL}/v1/registry/binaries/${FILE}/file?version=${VERSION}&arch=${ARCH}&build=${BUILD}" \
+            -H "Authorization: Bearer $CLOUD_TOKEN" \
             --output "$FILE"
 
           test -f "$FILE"
@@ -283,13 +279,13 @@ jobs:
     steps:
       - name: Download CRIU
         env:
-          CEDANA_AUTH_TOKEN: ${{ secrets.CEDANA_AUTH_TOKEN }}
           VERSION: ${{ inputs.criu_version == 'release' && 'latest' || inputs.criu_version }}
         run: |
+          CLOUD_TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=cedana-cloud" | jq -er .value)
           set -euo pipefail
           case "$CHANNEL" in
             alpha)
-              # The propagator falls back to the release channel if missing in alpha. "release" is still the latest release.
+              # The registry falls back to the release channel if missing in alpha. "release" is still the latest release.
               BUILD="alpha"
               if [ "$VERSION" = "latest" ]; then
                 BUILD=""
@@ -308,11 +304,11 @@ jobs:
           ARCH="${{ matrix.arch }}"
           FILE="criu"
 
-          # Retry: the propagator occasionally refuses a request (e.g. a 401), for no reason
+          # Retry: a download may fail for a moment
 
           curl -fL --retry 5 --retry-all-errors --retry-delay 2 \
-            "${CEDANA_URL}/plugins/download/${FILE}?version=${VERSION}&arch=${ARCH}&build=${BUILD}" \
-            -H "Authorization: Bearer $CEDANA_AUTH_TOKEN" \
+            "${CEDANA_CLOUD_URL}/v1/registry/binaries/${FILE}/file?version=${VERSION}&arch=${ARCH}&build=${BUILD}" \
+            -H "Authorization: Bearer $CLOUD_TOKEN" \
             --output "criu/${FILE}"
 
           test -f "criu/${FILE}"
@@ -338,13 +334,13 @@ jobs:
     steps:
       - name: Download GPU binaries
         env:
-          CEDANA_AUTH_TOKEN: ${{ secrets.CEDANA_AUTH_TOKEN }}
           VERSION: ${{ inputs.gpu_version == 'release' && 'latest' || inputs.gpu_version }}
         run: |
+          CLOUD_TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=cedana-cloud" | jq -er .value)
           set -euo pipefail
           case "$CHANNEL" in
             alpha)
-              # The propagator falls back to the release channel if missing in alpha. "release" is still the latest release.
+              # The registry falls back to the release channel if missing in alpha. "release" is still the latest release.
               BUILD="alpha"
               if [ "$VERSION" = "latest" ]; then
                 BUILD=""
@@ -368,10 +364,10 @@ jobs:
             "libcedana-gpu-tracer.so"
           )
           for FILE in "${BINARIES[@]}"; do
-            # Retry: the propagator occasionally refuses a request (e.g. a 401), for no reason
+            # Retry: a download may fail for a moment
             curl -fL --retry 5 --retry-all-errors --retry-delay 2 \
-              "${CEDANA_URL}/plugins/download/${FILE}?version=${VERSION}&arch=${ARCH}&build=${BUILD}" \
-              -H "Authorization: Bearer $CEDANA_AUTH_TOKEN" \
+              "${CEDANA_CLOUD_URL}/v1/registry/binaries/${FILE}/file?version=${VERSION}&arch=${ARCH}&build=${BUILD}" \
+              -H "Authorization: Bearer $CLOUD_TOKEN" \
               --output "gpu/${FILE}"
             test -f "gpu/${FILE}"
             test -s "gpu/${FILE}"
@@ -397,13 +393,13 @@ jobs:
     steps:
       - name: Download streamer
         env:
-          CEDANA_AUTH_TOKEN: ${{ secrets.CEDANA_AUTH_TOKEN }}
           VERSION: ${{ inputs.streamer_version == 'release' && 'latest' || inputs.streamer_version }}
         run: |
+          CLOUD_TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=cedana-cloud" | jq -er .value)
           set -euo pipefail
           case "$CHANNEL" in
             alpha)
-              # The propagator falls back to the release channel if missing in alpha. "release" is still the latest release.
+              # The registry falls back to the release channel if missing in alpha. "release" is still the latest release.
               BUILD="alpha"
               if [ "$VERSION" = "latest" ]; then
                 BUILD=""
@@ -423,11 +419,11 @@ jobs:
           ARCH="${{ matrix.arch }}"
           FILE="cedana-image-streamer"
 
-          # Retry: the propagator occasionally refuses a request (e.g. a 401), for no reason
+          # Retry: a download may fail for a moment
 
           curl -fL --retry 5 --retry-all-errors --retry-delay 2 \
-            "${CEDANA_URL}/plugins/download/${FILE}?version=${VERSION}&arch=${ARCH}&build=${BUILD}" \
-            -H "Authorization: Bearer $CEDANA_AUTH_TOKEN" \
+            "${CEDANA_CLOUD_URL}/v1/registry/binaries/${FILE}/file?version=${VERSION}&arch=${ARCH}&build=${BUILD}" \
+            -H "Authorization: Bearer $CLOUD_TOKEN" \
             --output "streamer/${FILE}"
 
           test -f "streamer/${FILE}"
@@ -440,9 +436,11 @@ jobs:
           name: streamer-${{ matrix.arch }}
           path: ./streamer/*
 
-  controller:
-    name: Controller
-    if: ${{ inputs.controller_version != 'none' }}
+  # The chart's images: the spoke (cedana-propagator) and the UI. Artifact names match each repo's
+  # build workflow, so its CI can reuse test workflows with a freshly built image without this job.
+  images:
+    name: ${{ matrix.image.title }} (${{ matrix.arch }})
+    if: ${{ inputs.propagator_version != 'none' || inputs.ui_version != 'none' }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: true
@@ -450,89 +448,40 @@ jobs:
         arch:
           - amd64
           - arm64
+        image:
+          - {title: Propagator, repo: cedana-propagator, artifact: propagator, version: "${{ inputs.propagator_version }}"}
+          - {title: UI, repo: cedana-ui, artifact: ui, version: "${{ inputs.ui_version }}"}
     steps:
       - name: Login to Docker Hub
+        if: matrix.image.version != 'none'
         uses: docker/login-action@v4
         with:
           username: ${{ vars.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_TOKEN }}
 
       - name: Get digest
-        env:
-          IMAGE_NAMES: ${{ (inputs.channel == 'alpha' && inputs.controller_version != 'release' && 'cedana/cedana-controller-test cedana/cedana-controller') || ((inputs.channel == 'release' || inputs.controller_version == 'release' || startsWith(inputs.controller_version, 'v')) && 'cedana/cedana-controller') || 'cedana/cedana-controller-test' }}
-          TAG: ${{ inputs.controller_version == 'release' && 'latest' || inputs.controller_version }}
-        run: |
-          mkdir -p /tmp/digests
-          mkdir -p /tmp/image-name
-          TAG=$(echo $TAG | sed 's/\//-/g')
-          # The first image that has the tag, so alpha falls back to the release image
-          IMAGE_NAME=""
-          for NAME in $IMAGE_NAMES; do
-            if docker pull --platform=linux/${{ matrix.arch }} $NAME:$TAG; then
-              IMAGE_NAME=$NAME
-              break
-            fi
-          done
-          test -n "$IMAGE_NAME" || { echo "No image found for tag $TAG in: $IMAGE_NAMES"; exit 1; }
-          digest=$(docker inspect --format='{{index .RepoDigests 0}}' $IMAGE_NAME:$TAG | cut -d'@' -f2)
-          touch "/tmp/digests/${digest#sha256:}"
-          echo "$IMAGE_NAME" > /tmp/image-name/name.txt
-
-      - name: Upload digest
-        uses: actions/upload-artifact@v6
-        with:
-          name: controller-digests-${{ matrix.arch }}
-          path: /tmp/digests/*
-          if-no-files-found: error
-
-      - name: Upload image name
-        if: ${{ matrix.arch == 'amd64' }}
-        uses: actions/upload-artifact@v6
-        with:
-          name: controller-image-name
-          path: /tmp/image-name/*
-          if-no-files-found: error
-
-  # Artifact names match cedana-propagator's build workflow, so its CI can
-  # reuse test workflows with a freshly built image without this job.
-  propagator:
-    name: Propagator
-    if: ${{ inputs.propagator_version != 'none' }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: true
-      matrix:
-        arch:
-          - amd64
-          - arm64
-    steps:
-      - name: Login to Docker Hub
-        uses: docker/login-action@v4
-        with:
-          username: ${{ vars.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_TOKEN }}
-
-      - name: Get digest
+        if: matrix.image.version != 'none'
         env:
           GH_TOKEN: ${{ secrets.GIT_CI_PAT }}
-          VERSION: ${{ inputs.propagator_version }}
+          VERSION: ${{ matrix.image.version }}
+          REPO: ${{ matrix.image.repo }}
         run: |
           set -euo pipefail
           # Releases are only tagged by version, so resolve "release" to the latest one
           if [ "$VERSION" = "release" ]; then
-            IMAGE_NAMES=cedana/cedana-propagator
-            TAG=$(gh release view --repo cedana/cedana-propagator --json tagName --jq .tagName)
+            IMAGE_NAMES=cedana/$REPO
+            TAG=$(gh release view --repo cedana/$REPO --json tagName --jq .tagName)
           elif [ "${VERSION#v}" != "$VERSION" ]; then
-            IMAGE_NAMES=cedana/cedana-propagator
+            IMAGE_NAMES=cedana/$REPO
             TAG=$VERSION
           else
-            IMAGE_NAMES=cedana/cedana-propagator-test
+            IMAGE_NAMES=cedana/$REPO-test
             TAG=$VERSION
           fi
           if [ "$VERSION" != "release" ]; then
             case "$CHANNEL" in
-              alpha) IMAGE_NAMES="cedana/cedana-propagator-test cedana/cedana-propagator" ;;
-              release) IMAGE_NAMES=cedana/cedana-propagator ;;
+              alpha) IMAGE_NAMES="cedana/$REPO-test cedana/$REPO" ;;
+              release) IMAGE_NAMES=cedana/$REPO ;;
             esac
           fi
           mkdir -p /tmp/digests
@@ -552,75 +501,20 @@ jobs:
           echo "$IMAGE_NAME" > /tmp/image-name/name.txt
 
       - name: Upload digest
+        if: matrix.image.version != 'none'
         uses: actions/upload-artifact@v6
         with:
-          name: propagator-digests-${{ matrix.arch }}
+          name: ${{ matrix.image.artifact }}-digests-${{ matrix.arch }}
           path: /tmp/digests/*
           if-no-files-found: error
 
       - name: Upload image name
-        if: ${{ matrix.arch == 'amd64' }}
+        if: matrix.image.version != 'none' && matrix.arch == 'amd64'
         uses: actions/upload-artifact@v6
         with:
-          name: propagator-image-name
+          name: ${{ matrix.image.artifact }}-image-name
           path: /tmp/image-name/*
           if-no-files-found: error
-
-  containerd-runtime-runc:
-    name: Containerd Runtime
-    if: ${{ inputs.containerd_runtime_version != 'none' }}
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: true
-      matrix:
-        arch:
-          - amd64
-          - arm64
-    steps:
-      - name: Download runtime
-        env:
-          CEDANA_AUTH_TOKEN: ${{ secrets.CEDANA_AUTH_TOKEN }}
-          VERSION: ${{ inputs.containerd_runtime_version == 'release' && 'latest' || inputs.containerd_runtime_version }}
-        run: |
-          set -euo pipefail
-          case "$CHANNEL" in
-            alpha)
-              # The propagator falls back to the release channel if missing in alpha. "release" is still the latest release.
-              BUILD="alpha"
-              if [ "$VERSION" = "latest" ]; then
-                BUILD=""
-              fi
-              ;;
-            release) BUILD="" ;;
-            auto)
-              BUILD="alpha"
-              if [ "${VERSION#v}" != "$VERSION" ] || [ "$VERSION" = "latest" ]; then
-                BUILD=""
-              fi
-              ;;
-            *) echo "Invalid channel: ${CHANNEL} (expected auto, alpha or release)"; exit 1 ;;
-          esac
-          mkdir -p containerd-runtime-runc
-
-          ARCH="${{ matrix.arch }}"
-          FILE="cedana-shim-runc-v2"
-
-          # Retry: the propagator occasionally refuses a request (e.g. a 401), for no reason
-
-          curl -fL --retry 5 --retry-all-errors --retry-delay 2 \
-            "${CEDANA_URL}/plugins/download/${FILE}?version=${VERSION}&arch=${ARCH}&build=${BUILD}" \
-            -H "Authorization: Bearer $CEDANA_AUTH_TOKEN" \
-            --output "containerd-runtime-runc/${FILE}"
-
-          test -f "containerd-runtime-runc/${FILE}"
-          test -s "containerd-runtime-runc/${FILE}"
-          echo "${VERSION}" > containerd-runtime-runc/containerd-runtime-version.txt
-
-      - name: Upload runtime runc artifacts
-        uses: actions/upload-artifact@v6
-        with:
-          name: containerd-runtime-${{ matrix.arch }}-runc
-          path: ./containerd-runtime-runc/*
 
   oci-runtime:
     name: OCI Runtime
@@ -635,13 +529,13 @@ jobs:
     steps:
       - name: Download runtime
         env:
-          CEDANA_AUTH_TOKEN: ${{ secrets.CEDANA_AUTH_TOKEN }}
           VERSION: ${{ inputs.oci_runtime_version == 'release' && 'latest' || inputs.oci_runtime_version }}
         run: |
+          CLOUD_TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=cedana-cloud" | jq -er .value)
           set -euo pipefail
           case "$CHANNEL" in
             alpha)
-              # The propagator falls back to the release channel if missing in alpha. "release" is still the latest release.
+              # The registry falls back to the release channel if missing in alpha. "release" is still the latest release.
               BUILD="alpha"
               if [ "$VERSION" = "latest" ]; then
                 BUILD=""
@@ -661,11 +555,11 @@ jobs:
           ARCH="${{ matrix.arch }}"
           FILE="cedana-oci-runtime"
 
-          # Retry: the propagator occasionally refuses a request (e.g. a 401), for no reason
+          # Retry: a download may fail for a moment
 
           curl -fL --retry 5 --retry-all-errors --retry-delay 2 \
-            "${CEDANA_URL}/plugins/download/${FILE}?version=${VERSION}&arch=${ARCH}&build=${BUILD}" \
-            -H "Authorization: Bearer $CEDANA_AUTH_TOKEN" \
+            "${CEDANA_CLOUD_URL}/v1/registry/binaries/${FILE}/file?version=${VERSION}&arch=${ARCH}&build=${BUILD}" \
+            -H "Authorization: Bearer $CLOUD_TOKEN" \
             --output "oci-runtime/${FILE}"
 
           test -f "oci-runtime/${FILE}"
@@ -779,17 +673,17 @@ jobs:
 
       - name: Resolve slurm binaries
         env:
-          CEDANA_AUTH_TOKEN: ${{ secrets.CEDANA_AUTH_TOKEN }}
           VERSION: ${{ inputs.slurm_version == 'release' && 'latest' || inputs.slurm_version }}
           SLURM_VERSION: ${{ matrix.slurm }}
           ARCH: ${{ matrix.arch }}
         run: |
+          CLOUD_TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=cedana-cloud" | jq -er .value)
           set -euo pipefail
 
           VERSION=$(echo $VERSION | sed 's/\//-/g')
           case "$CHANNEL" in
             alpha)
-              # The propagator falls back to the release channel if missing in alpha. "release" is still the latest release.
+              # The registry falls back to the release channel if missing in alpha. "release" is still the latest release.
               BUILD="alpha"
               if [ "$VERSION" = "latest" ]; then
                 BUILD=""
@@ -825,10 +719,10 @@ jobs:
             "cedana-slurm-task"
           )
           for binary in "${BINARIES[@]}"; do
-            # Retry: the propagator occasionally refuses a request (e.g. a 401), for no reason
+            # Retry: a download may fail for a moment
             curl -fL --retry 5 --retry-all-errors --retry-delay 2 \
-              "${CEDANA_URL}/plugins/download/${binary}?version=${PKG_VERSION}&arch=${ARCH}&build=${BUILD}" \
-              -H "Authorization: Bearer $CEDANA_AUTH_TOKEN" \
+              "${CEDANA_CLOUD_URL}/v1/registry/binaries/${binary}/file?version=${PKG_VERSION}&arch=${ARCH}&build=${BUILD}" \
+              -H "Authorization: Bearer $CLOUD_TOKEN" \
               --output "slurm/build/${binary}"
             test -f "slurm/build/${binary}"
             test -s "slurm/build/${binary}"
@@ -857,13 +751,13 @@ jobs:
     steps:
       - name: Download CSX
         env:
-          CEDANA_AUTH_TOKEN: ${{ secrets.CEDANA_AUTH_TOKEN }}
           VERSION: ${{ inputs.csx_version == 'release' && 'latest' || inputs.csx_version }}
         run: |
+          CLOUD_TOKEN=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=cedana-cloud" | jq -er .value)
           set -euo pipefail
           case "$CHANNEL" in
             alpha)
-              # The propagator falls back to the release channel if missing in alpha. "release" is still the latest release.
+              # The registry falls back to the release channel if missing in alpha. "release" is still the latest release.
               BUILD="alpha"
               if [ "$VERSION" = "latest" ]; then
                 BUILD=""
@@ -883,11 +777,11 @@ jobs:
           ARCH="${{ matrix.arch }}"
           FILE="csx"
 
-          # Retry: the propagator occasionally refuses a request (e.g. a 401), for no reason
+          # Retry: a download may fail for a moment
 
           curl -fL --retry 5 --retry-all-errors --retry-delay 2 \
-            "${CEDANA_URL}/plugins/download/${FILE}?version=${VERSION}&arch=${ARCH}&build=${BUILD}" \
-            -H "Authorization: Bearer $CEDANA_AUTH_TOKEN" \
+            "${CEDANA_CLOUD_URL}/v1/registry/binaries/${FILE}/file?version=${VERSION}&arch=${ARCH}&build=${BUILD}" \
+            -H "Authorization: Bearer $CLOUD_TOKEN" \
             --output "csx/${FILE}"
 
           test -f "csx/${FILE}"

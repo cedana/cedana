@@ -51,35 +51,47 @@ type (
 		// Requires CAP_SYS_PTRACE,CAP_DAC_READ_SEARCH,CAP_CHECKPOINT_RESTORE on the cedana-slurm binary.
 		// Can also be set with CEDANA_SLURM_UNPRIVILEGED=1.
 		Unprivileged bool `json:"unprivileged" key:"unprivileged" yaml:"unprivileged" mapstructure:"unprivileged"`
-		// DBHost is the hostname of the slurmdbd database server
-		DBHost string `json:"db_host" key:"db_host" yaml:"db_host" mapstructure:"db_host"`
-		// DBSocket is the socket path of the slurmdbd database server (if using UNIX socket connection)
-		DBSocket string `json:"db_socket" key:"db_socket" yaml:"db_socket" mapstructure:"db_socket"`
-		// DBPort is the port of the slurmdbd database server
-		DBPort int `json:"db_port" key:"db_port" yaml:"db_port" mapstructure:"db_port"`
-		// DBName is the name of the slurmdbd database to connect to
-		DBName string `json:"db_name" key:"db_name" yaml:"db_name" mapstructure:"db_name"`
+		// Spoke is the gRPC address (host:port) of the cluster's spoke, which runs on one compute node.
+		// The node agent connects to it for checkpoint requests
+		Spoke string `json:"spoke" key:"spoke" yaml:"spoke" mapstructure:"spoke"`
+		// SpokeCA is the path of the CA certificate that signed the spoke's. The node agent fetches it
+		// from the spoke, and trusts it once MUNGE says the spoke's root vouched for it
+		SpokeCA string `json:"spoke_ca" key:"spoke_ca" yaml:"spoke_ca" mapstructure:"spoke_ca"`
+		// SpokeAPIPort is the port of the spoke's API (HTTPS, same host as Spoke), which serves its CA
+		SpokeAPIPort string `json:"spoke_api_port" key:"spoke_api_port" yaml:"spoke_api_port" mapstructure:"spoke_api_port"`
+		// SpokeDoorPort is the port the spoke serves the registry, storage, telemetry and declarative
+		// restore on (HTTPS, same host as Spoke)
+		SpokeDoorPort string `json:"spoke_door_port" key:"spoke_door_port" yaml:"spoke_door_port" mapstructure:"spoke_door_port"`
+		// Door is the address on the node (host:port) where the node agent serves the spoke's door to
+		// the daemon, which uses it as its connection URL
+		Door string `json:"door" key:"door" yaml:"door" mapstructure:"door"`
 	}
 
 	K8s struct {
-		// FallbackColdStart sets whether the containerd runtime shim should fall back to a normal (cold) start
-		// of the container if the cedana restore fails for some reason.
+		// FallbackColdStart sets whether cedana-oci-runtime starts the container fresh (cold) when
+		// its restore fails.
 		FallbackColdStart bool `json:"fallback_cold_start" key:"fallback_cold_start" yaml:"fallback_cold_start" mapstructure:"fallback_cold_start"`
 		// InstallDeps sets whether the helper's setup installs missing host packages. When false, it makes no package
 		// changes and only reports them, with the commands that install them (e.g. to run in the node image).
 		InstallDeps bool `json:"install_deps" key:"install_deps" yaml:"install_deps" mapstructure:"install_deps"`
-		// Transport is how the helper receives checkpoint requests: "rmq" (default) from the
-		// propagator's broker, or "poll" over HTTP from an in-cluster spoke
-		Transport string `json:"transport" key:"transport" yaml:"transport" mapstructure:"transport"`
+		// Spoke is the gRPC address (host:port) of the cluster's spoke, which the helper connects to for
+		// checkpoint requests
+		Spoke string `json:"spoke" key:"spoke" yaml:"spoke" mapstructure:"spoke"`
+		// SpokeCA is the path of the CA certificate that signed the spoke's, which the spoke publishes
+		// in the cluster. The helper connects only to a spoke it can verify with it
+		SpokeCA string `json:"spoke_ca" key:"spoke_ca" yaml:"spoke_ca" mapstructure:"spoke_ca"`
+		// SpokeDoorPort is the port the spoke serves the registry, storage and telemetry on (HTTPS, same host as Spoke)
+		SpokeDoorPort string `json:"spoke_door_port" key:"spoke_door_port" yaml:"spoke_door_port" mapstructure:"spoke_door_port"`
+		// Door is the address on the node (host:port) where the helper serves the spoke's door to the daemon,
+		// which uses it as its connection URL
+		Door string `json:"door" key:"door" yaml:"door" mapstructure:"door"`
 	}
 
 	Connection struct {
-		// URL is your unique Cedana endpoint URL
-		URL string `json:"url" key:"url" yaml:"url" mapstructure:"url" env_aliases:"CEDANA_URL"`
-		// AuthToken is your authentication token for the Cedana endpoint
-		AuthToken string `json:"auth_token" key:"auth_token" yaml:"auth_token" mapstructure:"auth_token" env_aliases:"CEDANA_AUTH_TOKEN"`
-		// ClusterID is the cluster ID (for SLURM/K8s)
-		ClusterID string `json:"cluster_id" key:"cluster_id" yaml:"cluster_id" mapstructure:"cluster_id" env_aliases:"CEDANA_CLUSTER_ID"`
+		// URL is the spoke's door the daemon reaches Cedana Cloud through (set by the helper on Kubernetes); empty for none
+		URL string `json:"url" key:"url" yaml:"url" mapstructure:"url"`
+		// AuthToken is the token for URL (on Kubernetes the helper's door token, set by the helper)
+		AuthToken string `json:"auth_token" key:"auth_token" yaml:"auth_token" mapstructure:"auth_token"`
 	}
 
 	Checkpoint struct {
@@ -101,8 +113,6 @@ type (
 	}
 
 	DB struct {
-		// Remote sets whether to also store jobs and checkpoints in the Cedana remote database
-		Remote bool `json:"remote" key:"remote"  yaml:"remote" mapstructure:"remote" env_aliases:"CEDANA_REMOTE"`
 		// Path is the local path to the database file. E.g. /tmp/cedana.db
 		Path string `json:"path" key:"path" yaml:"path" mapstructure:"path"`
 	}

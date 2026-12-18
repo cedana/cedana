@@ -83,10 +83,6 @@ func Add(writer io.Writer) {
 		Logger().Hook(LineInfoHook{})
 }
 
-func Get() *zerolog.Logger {
-	return &log.Logger
-}
-
 func SetLevel(level string) {
 	var err error
 	Level, err = zerolog.ParseLevel(level)

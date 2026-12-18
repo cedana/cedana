@@ -26,6 +26,7 @@ type (
 		Lifetime     context.Context
 		Storage      cedana_io.Storage // Direct R/W access to underlying storage of the dump (use DumpFs instead)
 		DumpFs       afero.Fs          // Full filesystem to use for any dump/restore operations
+		Stored       *Stored           // What the dump filesystem stored, for the manifest
 		FdStore      *sync.Map
 		Serverless   bool // Whether the operation is being performed in serverless mode
 
@@ -36,6 +37,13 @@ type (
 		}
 		ExtraFiles   []*os.File
 		InheritFdMap map[string]int32
+	}
+
+	// Stored is filled in by the dump filesystem adapter.
+	Stored struct {
+		Size int64 // bytes, before compression; 0 when not known
+		// Set before the dump when storing outlives the request. Receives the result once.
+		Done chan error
 	}
 
 	Dump      = Handler[daemon.DumpReq, daemon.DumpResp]

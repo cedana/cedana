@@ -136,6 +136,7 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 			// does not close the streaming file descriptors on its side when the PostDumpFunc is triggered.
 			// This is why the logic here is not the same as that in `filesystem/dump_adapters.go`
 			if async {
+				opts.Stored.Done = make(chan error, 1)
 				ext, _ := cedana_io.ExtForCompression(compression)
 
 				upload := func(ctx context.Context) error {
@@ -201,9 +202,11 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 
 					opts.WG.Go(func() {
 						log.Info().Msg("async dump upload started")
-						if uploadErr := upload(uploadCtx); uploadErr != nil {
+						uploadErr := upload(uploadCtx)
+						if uploadErr != nil {
 							log.Error().Err(uploadErr).Msg("async upload failed")
 						}
+						opts.Stored.Done <- uploadErr
 					})
 				}()
 			} else {

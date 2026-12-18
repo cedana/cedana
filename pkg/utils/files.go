@@ -17,34 +17,6 @@ const (
 	GIBIBYTE
 )
 
-func ListFilesInDir(dir string) ([]string, error) {
-	var files []string
-
-	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return fmt.Errorf("filepath.Walk() failed: %s", err)
-		}
-		if !info.IsDir() {
-			files = append(files, path)
-		}
-		return nil
-	})
-
-	return files, err
-}
-
-func Kibibytes(bytes int64) int64 {
-	return bytes / 1024
-}
-
-func Mebibytes(bytes int64) int64 {
-	return bytes / 1024 / 1024
-}
-
-func Gibibytes(bytes int64) int64 {
-	return bytes / 1024 / 1024 / 1024
-}
-
 // SizeFromPath returns the size of the file or directory at the provided path.
 func SizeFromPath(path string) int64 {
 	var size int64

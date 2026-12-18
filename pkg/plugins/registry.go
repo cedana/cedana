@@ -112,12 +112,6 @@ var Registry = []Plugin{
 		Binaries:  []Binary{},
 	},
 	{
-		Name:      "containerd/runtime-runc",
-		Type:      EXTERNAL,
-		Libraries: []Binary{},
-		Binaries:  []Binary{{Name: "cedana-shim-runc-v2"}},
-	},
-	{
 		Name:     "oci-runtime",
 		Type:     EXTERNAL,
 		Binaries: []Binary{{Name: "cedana-oci-runtime"}},

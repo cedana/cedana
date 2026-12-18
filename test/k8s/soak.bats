@@ -11,7 +11,7 @@ load ../helpers/utils
 load ../helpers/daemon
 load ../helpers/k8s
 load ../helpers/helm
-load ../helpers/propagator
+load ../helpers/spoke
 
 # A pod cycle takes ~45s on CPU and ~95s on a GPU
 SOAK_ITERATIONS=${SOAK_ITERATIONS:-50}

@@ -2,7 +2,7 @@ package gpu
 
 // Tails the log files written by the GPU controller, its workers and the interceptor/tracer
 // in the workload, or reads the controller's stderr, and logs every line through the daemon's
-// logger, so they reach the same writers (e.g. SigNoz) with the same context as the daemon's
+// logger, so they reach the same writers (the spoke's telemetry) with the same context as the daemon's
 // own logs.
 
 import (

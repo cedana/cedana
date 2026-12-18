@@ -7,13 +7,23 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/cedana/cedana/pkg/utils"
 )
 
-var featureVersion = Feature[string]{"Version", "version"}
+var (
+	featureVersion = Feature[string]{"Version", "version"}
+	// What the plugin's part of a dump looks like; see FormatFlag.
+	featureCheckpointFormat = Feature[uint32]{"CheckpointFormat", "checkpoint format"}
+)
+
+// FormatFlag asks an external plugin's first binary for its checkpoint format: it prints one
+// number, raised in that component's own repository only when it starts writing something its
+// older releases cannot read.
+const FormatFlag = "--checkpoint-format"
 
 type (
 	Type   int
@@ -41,6 +51,7 @@ type Plugin struct {
 	Type             Type      `json:"type"`
 	Status           Status    `json:"status"`
 	Version          string    `json:"version"`
+	Format           uint32    `json:"checkpoint_format,omitempty"` // 0 when it does not say
 	AvailableVersion string    `json:"latest_version"`
 	Libraries        []Binary  `json:"libraries"`
 	Binaries         []Binary  `json:"binaries"`
@@ -204,6 +215,38 @@ func (p *Plugin) SyncInstalled() {
 	p.Status = INSTALLED
 	p.Size = size
 	p.SyncVersion()
+	p.SyncFormat()
+}
+
+// SyncFormat fetches the checkpoint format of the locally installed plugin: a plugin library's
+// CheckpointFormat symbol, or what its first binary prints for FormatFlag. 0 when it does not say.
+func (p *Plugin) SyncFormat() {
+	p.Format = 0
+	switch p.Type {
+	case SUPPORTED:
+		featureCheckpointFormat.IfAvailable(func(_ string, format uint32) error {
+			p.Format = format
+			return nil
+		}, p.Name)
+	case EXTERNAL:
+		if len(p.Binaries) > 0 && !strings.HasSuffix(p.Binaries[0].Name, ".sh") {
+			p.Format = BinaryFormat(p.BinaryPaths()[0])
+		}
+	}
+}
+
+// BinaryFormat runs binary (a path, or a name looked up in the PATH) with FormatFlag; 0 if it
+// fails or prints anything but one number.
+func BinaryFormat(binary string) uint32 {
+	out, err := exec.Command(binary, FormatFlag).Output()
+	if err != nil {
+		return 0
+	}
+	format, err := strconv.ParseUint(strings.TrimSpace(string(out)), 10, 32)
+	if err != nil {
+		return 0
+	}
+	return uint32(format)
 }
 
 // BinaryPaths returns the full paths of the plugin binaries

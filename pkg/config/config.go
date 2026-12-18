@@ -35,14 +35,13 @@ const (
 	DEFAULT_CHECKPOINT_ASYNC                  = false
 	DEFAULT_CHECKPOINT_STREAM_MEMORY_LIMIT_MB = 4000
 
-	DEFAULT_DB_REMOTE = false
-	DEFAULT_DB_PATH   = "/tmp/cedana.db"
+	DEFAULT_DB_PATH = "/tmp/cedana.db"
 
 	DEFAULT_PROFILING_ENABLED   = true
 	DEFAULT_PROFILING_DETAILED  = true
 	DEFAULT_PROFILING_PRECISION = "auto"
 
-	DEFAULT_CONNECTION_URL        = "https://sandbox.cedana.ai/v1"
+	DEFAULT_CONNECTION_URL        = ""
 	DEFAULT_CONNECTION_AUTH_TOKEN = ""
 
 	DEFAULT_METRICS = false
@@ -78,11 +77,15 @@ const (
 	DEFAULT_PLUGINS_BIN_DIR = "/usr/local/bin"
 	DEFAULT_PLUGINS_BUILDS  = "release"
 
-	DEFAULT_SLURM_DB_PORT = 3306
-	DEFAULT_SLURM_DB_NAME = "slurm_acct_db"
+	DEFAULT_SLURM_SPOKE_CA        = "/etc/cedana/spoke-ca.crt"
+	DEFAULT_SLURM_SPOKE_API_PORT  = "8090"
+	DEFAULT_SLURM_SPOKE_DOOR_PORT = "8443"
+	DEFAULT_SLURM_DOOR            = "127.0.0.1:7373"
 
 	DEFAULT_K8S_FALLBACK_COLD_START = true
 	DEFAULT_K8S_INSTALL_DEPS        = true
+	DEFAULT_K8S_SPOKE_DOOR_PORT     = "8443"
+	DEFAULT_K8S_DOOR                = "127.0.0.1:7373"
 
 	DEFAULT_AWS_CREDENTIALS_MODE = "static"
 
@@ -106,8 +109,7 @@ var Global Config = Config{
 		StreamMemoryLimit: DEFAULT_CHECKPOINT_STREAM_MEMORY_LIMIT_MB,
 	},
 	DB: DB{
-		Remote: DEFAULT_DB_REMOTE,
-		Path:   DEFAULT_DB_PATH,
+		Path: DEFAULT_DB_PATH,
 	},
 	Profiling: Profiling{
 		Enabled:   DEFAULT_PROFILING_ENABLED,
@@ -154,13 +156,17 @@ var Global Config = Config{
 		Builds: DEFAULT_PLUGINS_BUILDS,
 	},
 	Slurm: Slurm{
-		Unprivileged: false,
-		DBPort:       DEFAULT_SLURM_DB_PORT,
-		DBName:       DEFAULT_SLURM_DB_NAME,
+		Unprivileged:  false,
+		SpokeCA:       DEFAULT_SLURM_SPOKE_CA,
+		SpokeAPIPort:  DEFAULT_SLURM_SPOKE_API_PORT,
+		SpokeDoorPort: DEFAULT_SLURM_SPOKE_DOOR_PORT,
+		Door:          DEFAULT_SLURM_DOOR,
 	},
 	K8s: K8s{
 		FallbackColdStart: DEFAULT_K8S_FALLBACK_COLD_START,
 		InstallDeps:       DEFAULT_K8S_INSTALL_DEPS,
+		SpokeDoorPort:     DEFAULT_K8S_SPOKE_DOOR_PORT,
+		Door:              DEFAULT_K8S_DOOR,
 	},
 	AWS: AWS{
 		CredentialsMode: DEFAULT_AWS_CREDENTIALS_MODE,

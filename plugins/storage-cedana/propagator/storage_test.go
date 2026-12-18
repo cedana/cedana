@@ -1,0 +1,105 @@
+package propagator
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"testing"
+
+	"github.com/cedana/cedana/pkg/config"
+)
+
+// Files are written to and read from the URLs the storage routes hand out, with the
+// connection's token; a path is a directory when something is listed under it
+func TestStorage(t *testing.T) {
+	files := map[string][]byte{}
+	path := func(r *http.Request) string {
+		var body struct{ Path string }
+		json.NewDecoder(r.Body).Decode(&body)
+		return body.Path
+	}
+	mux := http.NewServeMux()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/blob" && r.Header.Get("Authorization") != "Bearer token" {
+			http.Error(w, `{"code": 401, "message": "no token"}`, http.StatusUnauthorized)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	url := func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]string{"url": server.URL + "/blob?path=" + path(r)})
+	}
+	mux.HandleFunc("POST /v1/storage/files:upload", url)
+	mux.HandleFunc("POST /v1/storage/files:download", url)
+	mux.HandleFunc("POST /v1/storage/files:delete", func(w http.ResponseWriter, r *http.Request) {
+		delete(files, path(r))
+		w.Write([]byte("{}"))
+	})
+	mux.HandleFunc("GET /v1/storage/files", func(w http.ResponseWriter, r *http.Request) {
+		names := []string{}
+		if r.URL.Query().Get("path") == "dir" {
+			for name := range files {
+				names = append(names, name[len("dir/"):])
+			}
+		}
+		json.NewEncoder(w).Encode(map[string][]string{"names": names})
+	})
+	mux.HandleFunc("/blob", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			files[r.URL.Query().Get("path")], _ = io.ReadAll(r.Body)
+			return
+		}
+		w.Write(files[r.URL.Query().Get("path")])
+	})
+
+	ctx := context.Background()
+	s := &Storage{config.Connection{URL: server.URL, AuthToken: "token"}}
+
+	w, err := s.Create(ctx, "cedana://dir/file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Write([]byte("checkpoint"))
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := s.Open(ctx, "cedana://dir/file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := io.ReadAll(r); string(got) != "checkpoint" {
+		t.Errorf("read %q, want the bytes written", got)
+	}
+	r.Close()
+
+	if names, err := s.ReadDir(ctx, "cedana://dir"); err != nil || !slices.Equal(names, []string{"file"}) {
+		t.Errorf("ReadDir = %v, %v, want [file]", names, err)
+	}
+	if dir, _ := s.IsDir(ctx, "cedana://dir"); !dir {
+		t.Error("a path with a file under it is not a directory")
+	}
+	if dir, _ := s.IsDir(ctx, "cedana://dir/file"); dir {
+		t.Error("a file is a directory")
+	}
+
+	if err := s.Delete(ctx, "cedana://dir/file"); err != nil {
+		t.Fatal(err)
+	}
+	if dir, _ := s.IsDir(ctx, "cedana://dir"); dir {
+		t.Error("the file is still listed after Delete")
+	}
+
+	s.AuthToken = "wrong"
+	r, err = s.Open(ctx, "cedana://dir/file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(r); err == nil {
+		t.Error("read with a refused token")
+	}
+}

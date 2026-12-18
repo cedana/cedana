@@ -1,0 +1,79 @@
+// Package restorereport is how the cedana runtime on a node tells the node's helper how each
+// restore it ran went: one JSON file per restored container in Dir, which the helper sends to the
+// spoke and then removes. The runtime (cedana-oci-runtime) writes the same format.
+package restorereport
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Dir is where reports wait on the node, until its helper has sent them.
+const Dir = "/run/cedana/restores"
+
+// What became of a restore.
+const (
+	Restored     = "restored"
+	Failed       = "failed"        // the container did not start
+	StartedFresh = "started-fresh" // the restore failed and the runtime started the container fresh (cold-start fallback)
+)
+
+type Report struct {
+	Operation  string    `json:"operation"` // the restore's id, from the container's CEDANA_OPERATION
+	Task       string    `json:"task"`      // "<pod uid>/<container name>"
+	Outcome    string    `json:"outcome"`
+	Error      string    `json:"error,omitempty"`
+	StartedAt  time.Time `json:"startedAt"`
+	DurationMs int64     `json:"durationMs"`
+	Bytes      int64     `json:"bytes,omitempty"` // read from the dump
+}
+
+// Write puts r in dir, whole or not at all.
+func Write(dir string, r Report) error {
+	if r.Operation == "" {
+		return fmt.Errorf("a report needs its operation")
+	}
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".report-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	name := r.Operation + "." + strings.NewReplacer("/", "_").Replace(r.Task) + ".json"
+	return os.Rename(tmp.Name(), filepath.Join(dir, filepath.Base(name)))
+}
+
+// Pending lists the reports waiting in dir.
+func Pending(dir string) ([]string, error) {
+	return filepath.Glob(filepath.Join(dir, "*.json"))
+}
+
+// Read reads the report in file.
+func Read(file string) (Report, error) {
+	var r Report
+	b, err := os.ReadFile(file)
+	if err == nil {
+		err = json.Unmarshal(b, &r)
+	}
+	if err == nil && r.Operation == "" {
+		err = fmt.Errorf("%s names no operation", file)
+	}
+	return r, err
+}

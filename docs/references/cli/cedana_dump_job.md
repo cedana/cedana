@@ -11,11 +11,8 @@ cedana dump job <JID> [flags]
 ```
       --address string     (containerd) containerd socket address
   -h, --help               help for job
-      --image string       (containerd) image ref (rootfs). leave empty to skip rootfs
       --namespace string   (containerd) containerd namespace
-      --root string        (runc) root
-      --rootfs             (containerd) dump with rootfs
-      --rootfs-only        (containerd) dump only the rootfs
+      --root string        (crun) root
 ```
 
 ### Options inherited from parent commands
@@ -29,6 +26,7 @@ cedana dump job <JID> [flags]
       --external strings        resources from external namespaces (can be multiple)
       --file-locks              dump file locks
       --init-config             initialize config file with defaults and env var overrides
+      --label stringArray       label kept in the dump's manifest, as key=value; the value may hold commas (can be multiple)
       --leave-running           leave the process running after dump
       --link-remap              remap links to files in the dump
       --merge-config            same as --init-config but does not overwrite existing config file, only merges new values into it

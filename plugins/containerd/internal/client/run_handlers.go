@@ -62,6 +62,9 @@ func Run[REQ, RESP any](ctx context.Context, opts types.Opts, resp *RESP, req *R
 		if err != nil {
 			log.Trace().Err(err).Uint32("PID", pid).Msg("container Wait()")
 		}
+		if io := task.IO(); io != nil {
+			io.Wait() // all of its output is copied before it's reported as exited
+		}
 		exitCode <- int(status.ExitCode())
 		close(exitCode)
 	})

@@ -11,9 +11,7 @@ const (
 	CRIO_IMAGE_NAME        = "io.kubernetes.cri-o.ImageName"
 	CRIO_SANDBOX_NAMESPACE = "io.kubernetes.pod.namespace"
 	CRIO_SANDBOX_NAME      = "io.kubernetes.pod.name"
-	CRIO_CONTAINER_NAME    = "io.kubernetes.container.name"
 	CRIO_SANDBOX_ID        = "io.kubernetes.cri-o.SandboxID"
-	CRIO_LOG_DIRECTORY     = "io.kubernetes.cri-o.LogPath"
 
 	// CRI
 	CONTAINER_TYPE    = "io.kubernetes.cri.container-type"
@@ -21,17 +19,11 @@ const (
 	SANDBOX_NAME      = "io.kubernetes.cri.sandbox-name"
 	SANDBOX_NAMESPACE = "io.kubernetes.cri.sandbox-namespace"
 	SANDBOX_UID       = "io.kubernetes.cri.sandbox-uid"
-	LOG_DIRECTORY     = "io.kubernetes.cri.sandbox-log-directory"
 
 	// Kube container only annotation keys
 	CONTAINER_NAME     = "io.kubernetes.cri.container-name"
 	IMAGE_NAME         = "io.kubernetes.cri.image-name"
 	SANDBOX_IMAGE_NAME = "io.kubernetes.cri.podsandbox.image-name"
-)
-
-const (
-	CONTAINER_TYPE_CONTAINER = "container"
-	CONTAINER_TYPE_SANDBOX   = "sandbox"
 )
 
 type PodInfo struct {

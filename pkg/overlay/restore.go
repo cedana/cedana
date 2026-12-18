@@ -1,23 +1,11 @@
 // Package overlay provides shared helpers for restoring a container's
 // overlayfs RW (upper) layer from a dump.
 //
-// It lives in the parent module so that runc plugin, the containerd
-// plugin, and the containerd runtime shim (cedana-containerd-runtime) can all
-// use it.
-//
 // The Linux overlayfs contract states that modifying the underlying
 // upper/lower directories of a *mounted* overlay is undefined behavior.
-// Therefore the RW layer must be restored into the upperdir *before* the
-// overlay is mounted, and only the component that performs the mount can do
-// that: the containerd shim (cedana-containerd-runtime), which populates the
-// upperdir just before mount.All on every restore path (Kubernetes and CLI
-// alike). It drops a marker so the runc plugin's post-mount restore is a
-// no-op.
-//
-// The runc plugin's post-mount restore remains as a fallback for the cases
-// the shim cannot handle (no readable checkpoint directory, e.g. streamed
-// dumps whose RW layer lives inside stream shards, or plain runc restores
-// where the overlay was mounted by a third party).
+// Therefore the RW layer is restored into the upperdir while the overlay is
+// not mounted: the runc plugin unmounts the container's rootfs before the
+// restore, populates its upperdir and mounts it again with the same options.
 package overlay
 
 import (
@@ -53,27 +41,6 @@ const (
 	DumpRWLayerManifestKey    = "rw-layer.manifest"
 	DumpRWLayerBatchFormatter = "rw-layer-%d.img"
 )
-
-// RestoredMarker is dropped in the snapshot directory (the parent of the
-// upperdir, which is outside the overlay's merged view and therefore invisible
-// to the container) once the RW layer has been restored. Its presence tells a
-// later, redundant restore attempt to skip and avoid a double-populate.
-const RestoredMarker = ".cedana-rw-restored"
-
-func MarkerPath(upperDir string) string {
-	return filepath.Join(filepath.Dir(upperDir), RestoredMarker)
-}
-
-func AlreadyRestored(upperDir string) bool {
-	_, err := os.Lstat(MarkerPath(upperDir))
-	return err == nil
-}
-
-// WriteMarker records that the RW layer for the given upperdir has been
-// restored.
-func WriteMarker(upperDir string) error {
-	return os.WriteFile(MarkerPath(upperDir), nil, 0o600)
-}
 
 // UpperDirFromMountOptions extracts the upperdir from a set of overlay mount
 // options

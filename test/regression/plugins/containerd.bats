@@ -198,14 +198,13 @@ teardown_file() {
 @test "dump container (new job)" {
     jid=$(unix_nano)
     image="docker.io/library/nginx:latest"
-    new_image="docker.io/library/nginx:$jid"
     port=$(random_free_port)
 
     cedana run containerd --snapshotter "$CONTAINERD_SNAPSHOTTER" --jid "$jid" --env NGINX_PORT="$port" -- "$image" "${NGINX_CMD[@]}"
 
     sleep 2
 
-    run cedana dump job "$jid" --image "$new_image"
+    run cedana dump job "$jid"
     assert_success
     dump_file=$(echo "$output" | tail -n 1 | awk '{print $NF}')
     assert_exists "$dump_file"
@@ -217,7 +216,6 @@ teardown_file() {
 @test "dump container (new job, attached)" {
     jid=$(unix_nano)
     image="docker.io/library/nginx:latest"
-    new_image="docker.io/library/nginx:$jid"
     pid_file="/tmp/$(unix_nano).pid"
     port=$(random_free_port)
 
@@ -225,7 +223,7 @@ teardown_file() {
 
     wait_for_file "$pid_file" && sleep 2
 
-    run cedana dump job "$jid" --image "$new_image"
+    run cedana dump job "$jid"
     assert_success
     dump_file=$(echo "$output" | tail -n 1 | awk '{print $NF}')
     assert_exists "$dump_file"
@@ -238,7 +236,6 @@ teardown_file() {
     id=$(unix_nano)
     jid="$id"
     image="docker.io/library/nginx:latest"
-    new_image="docker.io/library/nginx:$jid"
     pid_file="/tmp/$(unix_nano).pid"
     port=$(random_free_port)
 
@@ -250,7 +247,7 @@ teardown_file() {
 
     sleep 2
 
-    run cedana dump job "$jid" --image "$new_image"
+    run cedana dump job "$jid"
     assert_success
     dump_file=$(echo "$output" | tail -n 1 | awk '{print $NF}')
     assert_exists "$dump_file"
@@ -263,7 +260,6 @@ teardown_file() {
     id=$(unix_nano)
     jid="$id"
     image="docker.io/library/nginx:latest"
-    new_image="docker.io/library/nginx:$jid"
     pid_file="/tmp/$(unix_nano).pid"
     port=$(random_free_port)
 
@@ -273,7 +269,7 @@ teardown_file() {
 
     wait_for_file "$pid_file" && sleep 2
 
-    run cedana dump job "$jid" --image "$new_image"
+    run cedana dump job "$jid"
     assert_success
     dump_file=$(echo "$output" | tail -n 1 | awk '{print $NF}')
     assert_exists "$dump_file"

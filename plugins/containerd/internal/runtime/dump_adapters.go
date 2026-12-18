@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"path/filepath"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/runc"
@@ -44,7 +45,11 @@ func DumpMiddleware(next types.Dump) types.Dump {
 				return nil, status.Errorf(codes.Internal, "failed to write dump runtime file: %v", err)
 			}
 
-			// Save runtime binary in dump, so restore can use the same one
+			// Save runtime binary in dump, so restore can use the same one. The cedana runtime
+			// wraps the real one (a container restored through it): save that, by its plugin's name.
+			if filepath.Base(binary) == utils.OCI_RUNTIME_BINARY {
+				binary = plugin
+			}
 			if binary != "" {
 				file, err := opts.DumpFs.Create(containerd_keys.DUMP_RUNTIME_BINARY_KEY)
 				if err != nil {

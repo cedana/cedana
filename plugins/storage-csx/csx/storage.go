@@ -85,8 +85,10 @@ func (s *Storage) Delete(ctx context.Context, path string) error {
 	return nil
 }
 
+// IsDir says csx:// itself is a directory, so that listing it fails in ReadDir: CSX cannot list
+// its objects, and an empty list would read as none being there.
 func (s *Storage) IsDir(ctx context.Context, path string) (bool, error) {
-	return false, nil
+	return strings.Trim(strings.TrimPrefix(path, PATH_PREFIX), "/") == "", nil
 }
 
 func (s *Storage) ReadDir(ctx context.Context, path string) ([]string, error) {
@@ -162,6 +164,28 @@ func (s *Storage) ReadPath(ctx context.Context, path string) (string, func() err
 		return errors.Join(closePathErr, conn.Close())
 	}
 	return resp.GetPath(), cleanup, nil
+}
+
+// Metrics are CSX's own, of all it stores, as it reports them once a dump is stored.
+func (s *Storage) Metrics(ctx context.Context) map[string]float64 {
+	conn, csxClient, err := s.newCSXClient()
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+	m, err := csxClient.GetMetrics(ctx, &csx.GetMetricsReq{})
+	if err != nil {
+		log.Debug().Err(err).Msg("could not get metrics from CSX")
+		return nil
+	}
+	return map[string]float64{
+		"csx.mem_cache_hit_ratio":       m.GetMemCacheHitRatio(),
+		"csx.disk_cache_hit_ratio":      m.GetDiskCacheHitRatio(),
+		"csx.failed_reads":              float64(m.GetFailedReads()),
+		"csx.failed_writes":             float64(m.GetFailedWrites()),
+		"csx.median_cache_time":         m.GetMedianCacheTime(),
+		"csx.median_write_persist_time": m.GetMedianWritePersistTime(),
+	}
 }
 
 func NewStorage(ctx context.Context) (cedana_io.Storage, error) {

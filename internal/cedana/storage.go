@@ -13,6 +13,7 @@ import (
 	"github.com/cedana/cedana/internal/cedana/filesystem"
 	"github.com/cedana/cedana/pkg/features"
 	cedana_io "github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/manifest"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -34,6 +35,15 @@ func (s *Server) DeletePath(ctx context.Context, req *daemon.DeletePathReq) (*da
 	storage, err := storageForPath(ctx, checkpointPath)
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, err.Error())
+	}
+
+	// The manifest goes first: without it what is left is known to be incomplete.
+	manifestPath := manifest.Path(checkpointPath)
+	if err := storage.Delete(ctx, manifestPath); err != nil {
+		if file, openErr := storage.Open(ctx, manifestPath); openErr == nil {
+			file.Close()
+			return nil, status.Errorf(codes.Internal, "failed to delete %s: %v", manifestPath, err)
+		}
 	}
 
 	err = storage.Delete(ctx, checkpointPath)
@@ -225,4 +235,35 @@ func storageForPath(ctx context.Context, path string) (cedana_io.Storage, error)
 		return nil, fmt.Errorf("plugin '%s' is not available", pluginName)
 	}
 	return storage, nil
+}
+
+// Compatibility says whether this machine can restore the dump at the path, by the same check a
+// restore makes.
+func (s *Server) Compatibility(ctx context.Context, req *daemon.CompatibilityReq) (*daemon.CompatibilityResp, error) {
+	storage, err := storageForPath(ctx, req.GetPath())
+	if err != nil {
+		return nil, status.Error(codes.Unavailable, err.Error())
+	}
+	m, err := manifest.Read(ctx, storage, req.GetPath())
+	if err != nil {
+		return nil, status.Errorf(codes.NotFound, "no manifest for %s: %v", req.GetPath(), err)
+	}
+	installed, err := s.plugins.List(false)
+	if err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	blocks, warnings := manifest.Check(m, manifest.Machine(installed))
+	return &daemon.CompatibilityResp{Blocks: blocks, Warnings: warnings}, nil
+}
+
+// Deprecate marks the dump at the path as deprecated.
+func (s *Server) Deprecate(ctx context.Context, req *daemon.DeprecateReq) (*daemon.DeprecateResp, error) {
+	storage, err := storageForPath(ctx, req.GetPath())
+	if err != nil {
+		return nil, status.Error(codes.Unavailable, err.Error())
+	}
+	if err := manifest.Deprecate(ctx, storage, req.GetPath(), req.GetBy()); err != nil {
+		return nil, status.Errorf(codes.Internal, "deprecate %s: %v", req.GetPath(), err)
+	}
+	return &daemon.DeprecateResp{}, nil
 }

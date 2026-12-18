@@ -30,24 +30,6 @@ Using public installer:
 curl -fsSL https://github.com/cedana/cedana/releases/latest/download/install-release.sh | sudo -E bash
 ```
 
-Using authenticated installer (see [Authentication](authentication.md)):
-
-```sh
-export CEDANA_URL=https://myorg.cedana.ai/v1
-export CEDANA_AUTH_TOKEN=your_auth_token
-
-curl -fsSL "${CEDANA_URL}/install?version=latest" -H "Authorization: Bearer ${CEDANA_AUTH_TOKEN}" | sudo -E bash
-```
-
-Or, to install an alpha version:
-
-```sh
-export CEDANA_URL=https://myorg.cedana.ai/v1
-export CEDANA_AUTH_TOKEN=your_auth_token
-
-curl -fsSL "${CEDANA_URL}/install?build=alpha&version=main" -H "Authorization: Bearer ${CEDANA_AUTH_TOKEN}" | sudo -E bash
-```
-
 {% hint style="info" %}
 You can also find the latest binaries at [releases](https://github.com/cedana/cedana/releases). Ensure `/usr/local/bin` is in your `PATH`.
 {% endhint %}
@@ -75,7 +57,7 @@ Try `make help` to see all available targets.
 ## Install CRIU
 
 {% hint style="success" %}
-To install a plugin from the online registry, you need to be [authenticated](authentication.md). See [plugins](plugins.md) for more information.
+Installing a plugin from the online registry needs a connection to Cedana (see [authentication](authentication.md)); on Kubernetes the chart installs plugins itself. See [plugins](plugins.md) for more information.
 {% endhint %}
 
 A modified version of CRIU is shipped as a plugin for Cedana, so you don't need to install it separately. You can simply do:

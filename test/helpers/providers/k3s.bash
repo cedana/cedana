@@ -79,18 +79,18 @@ setup_cluster() {
     install_containerd_plugins
     configure_containerd_runtime
     # The shim inherits containerd's environment, and env beats the host config file the
-    # helper writes (/etc/cedana). Keep the suite's CEDANA_URL/CEDANA_AUTH_TOKEN out of it so
-    # the shim follows the helper's config, which is what points at an in-cluster propagator.
+    # helper writes (/etc/cedana). Keep any CEDANA_CONNECTION_URL/CEDANA_CONNECTION_AUTH_TOKEN of the shell out of it
+    # so the shim follows the helper's config.
     # An embedded containerd is started by k3s, so k3s must not see them either.
     if [ "$K3S_CONTAINERD" = "embedded" ]; then
         (
-            unset CEDANA_URL CEDANA_AUTH_TOKEN OTEL_EXPORTER_OTLP_ENDPOINT OTEL_EXPORTER_OTLP_HEADERS
+            unset CEDANA_CONNECTION_URL CEDANA_CONNECTION_AUTH_TOKEN
             start_cluster
         )
         preload_all_images
     else
         (
-            unset CEDANA_URL CEDANA_AUTH_TOKEN OTEL_EXPORTER_OTLP_ENDPOINT OTEL_EXPORTER_OTLP_HEADERS
+            unset CEDANA_CONNECTION_URL CEDANA_CONNECTION_AUTH_TOKEN
             start_containerd
         )
         preload_all_images
@@ -108,20 +108,15 @@ setup_cluster() {
 }
 
 preload_all_images() {
-    if [ -n "$CONTROLLER_DIGEST" ]; then
-        preload_images "$CONTROLLER_REPO@$CONTROLLER_DIGEST"
-    elif [ -n "$CONTROLLER_TAG" ]; then
-        preload_images "$CONTROLLER_REPO:$CONTROLLER_TAG"
-    fi
     if [ -n "$HELPER_DIGEST" ]; then
         preload_images "$HELPER_REPO@$HELPER_DIGEST"
     elif [ -n "$HELPER_TAG" ]; then
         preload_images "$HELPER_REPO:$HELPER_TAG"
     fi
-    if [ -n "$PROPAGATOR_DIGEST" ]; then
-        preload_images "$PROPAGATOR_REPO@$PROPAGATOR_DIGEST"
-    elif [ -n "$PROPAGATOR_TAG" ]; then
-        preload_images "$PROPAGATOR_REPO:$PROPAGATOR_TAG"
+    if [ -n "$SPOKE_DIGEST" ]; then
+        preload_images "$SPOKE_REPO@$SPOKE_DIGEST"
+    elif [ -n "$SPOKE_TAG" ]; then
+        preload_images "$SPOKE_REPO:$SPOKE_TAG"
     fi
     preload_images "$SAMPLES_IMAGE"
 }
@@ -193,7 +188,8 @@ configure_containerd_runtime() {
 
 [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes."cedana"]
   runtime_type = "io.containerd.runc.v2"
-  runtime_path = "/usr/local/bin/cedana-shim-runc-v2"
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes."cedana".options]
+  BinaryName = "/usr/local/bin/cedana-oci-runtime"
 END_CAT
         debug_log "Configured containerd runtime for k3s"
         return 0
@@ -227,7 +223,8 @@ END_CAT
     cat >>"$path" <<'END_CAT'
 [plugins."io.containerd.grpc.v1.cri".containerd.runtimes."cedana"]
     runtime_type = "io.containerd.runc.v2"
-    runtime_path = "/usr/local/bin/cedana-shim-runc-v2"
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes."cedana".options]
+    BinaryName = "/usr/local/bin/cedana-oci-runtime"
 [plugins."io.containerd.cri.v1.images"]
   use_local_image_pull = true
 END_CAT
@@ -270,19 +267,6 @@ start_cluster() {
     fi
 
     debug_log "k3s cluster has started successfully"
-}
-
-stop_cluster() {
-    debug_log "Stopping k3s cluster..."
-
-    if command -v k3s-killall.sh &>/dev/null; then
-        debug_log "Running k3s killall script..."
-        timeout 120 k3s-killall.sh || error_log "k3s killall script timed out or failed"
-    fi
-
-    pkill k3s || true
-
-    debug_log "k3s cluster stopped"
 }
 
 # Pre-load an image into k3s from docker if available locally

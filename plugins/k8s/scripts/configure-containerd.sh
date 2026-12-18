@@ -12,13 +12,15 @@ fi
 
 echo "Starting containerd runtime configuration..."
 
-# The CRI plugin config key differs between containerd config version 2 and 3
+# The cedana runtime is containerd's own runc shim with cedana's OCI runtime as its binary. The CRI
+# plugin config key differs between containerd config version 2 and 3.
 cedana_runtime_config() {
     if [ "$1" = "3" ]; then
         cat <<END_CAT
 [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes."cedana"]
   runtime_type = "io.containerd.runc.v2"
-  runtime_path = "${CEDANA_PLUGINS_BIN_DIR}/cedana-shim-runc-v2"
+  [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes."cedana".options]
+    BinaryName = "${CEDANA_PLUGINS_BIN_DIR}/cedana-oci-runtime"
 END_CAT
     else
         # containerd 1.7 drops its built-in runc runtime once a config defines any runtime, so
@@ -34,13 +36,39 @@ END_CAT
         cat <<END_CAT
 [plugins."io.containerd.grpc.v1.cri".containerd.runtimes."cedana"]
   runtime_type = "io.containerd.runc.v2"
-  runtime_path = "${CEDANA_PLUGINS_BIN_DIR}/cedana-shim-runc-v2"
+  [plugins."io.containerd.grpc.v1.cri".containerd.runtimes."cedana".options]
+    BinaryName = "${CEDANA_PLUGINS_BIN_DIR}/cedana-oci-runtime"
 END_CAT
     fi
 }
 
+# Whether the file has the cedana runtime as it is now. One that still runs the old cedana shim
+# (cedana-shim-runc-v2) does not: it is replaced.
 has_cedana_runtime() {
-    grep -Eqs "runtimes\.(cedana|\"cedana\"|'cedana')\]" "$1"
+    grep -Eqs "runtimes\.(cedana|\"cedana\"|'cedana')\]" "$1" && ! grep -qs "cedana-shim-runc-v2" "$1"
+}
+
+# The file without the old cedana shim's runtime: its table and its child tables (options), with
+# every line in them, up to the next other table.
+without_old_cedana_runtime() {
+    if ! grep -qs "cedana-shim-runc-v2" "$1"; then
+        cat "$1"
+        return
+    fi
+    awk '
+        /^[[:space:]]*\[/ { old = /runtimes\.(cedana|"cedana"|\047cedana\047)[].]/ }
+        !old { print }
+    ' "$1"
+}
+
+# Drops the old cedana shim's runtime from the file in place, if it has it.
+drop_old_cedana_runtime() {
+    if grep -qs "cedana-shim-runc-v2" "$1"; then
+        echo "Replacing the old cedana shim runtime in $1"
+        without_old_cedana_runtime "$1" >"$1.cedana-new"
+        cat "$1.cedana-new" >"$1"
+        rm -f "$1.cedana-new"
+    fi
 }
 
 CONFIG_CHANGED=false
@@ -133,6 +161,7 @@ if [ -n "$RANCHER_SERVICES" ]; then
     if ! has_cedana_runtime "$TEMPLATE"; then
         echo "Adding cedana runtime config to $TEMPLATE"
         backup "$TEMPLATE"
+        drop_old_cedana_runtime "$TEMPLATE"
         if [ ! -f "$TEMPLATE" ]; then
             echo '{{ template "base" . }}' >"$TEMPLATE"
         fi
@@ -202,7 +231,7 @@ else
             # After a reboot, the NVIDIA toolkit rewrites its conf.d file from the merged config,
             # which has the cedana runtime by then: adding it again defines it twice
             NEW_CONFIG=$(
-                cat "$LAST_CONFD_FILE"
+                without_old_cedana_runtime "$LAST_CONFD_FILE"
                 if ! has_cedana_runtime "$LAST_CONFD_FILE"; then
                     echo ""
                     cedana_runtime_config 2 "$RUNC_ARG"
@@ -228,6 +257,7 @@ else
             if ! has_cedana_runtime "$TARGET_CONFIG"; then
                 echo "No conf.d files found, adding cedana runtime config to $TARGET_CONFIG"
                 backup "$TARGET_CONFIG"
+                drop_old_cedana_runtime "$TARGET_CONFIG"
                 {
                     echo ""
                     cedana_runtime_config 2 "$RUNC_ARG"

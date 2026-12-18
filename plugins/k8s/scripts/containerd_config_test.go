@@ -24,7 +24,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
-const shimPath = "/usr/local/bin/cedana-shim-runc-v2"
+const ociRuntimePath = "/usr/local/bin/cedana-oci-runtime"
 
 type containerdFixture struct {
 	name string
@@ -63,6 +63,33 @@ var containerdFixtures = []containerdFixture{
 [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.cedana]
   runtime_type = "io.containerd.runc.v2"
   runtime_path = "/usr/local/bin/cedana-shim-runc-v2"
+`,
+		},
+		keepRuntimes: []string{"runc"},
+	},
+	{
+		// The old cedana table, with a blank line, a comment, another setting and a child table
+		// in it: all of it goes, and none of it is left under the runc table before it
+		name:       "v2 main with the old cedana shim's table spread out",
+		maxVersion: 2,
+		files: map[string]string{
+			"etc/containerd/config.toml": `version = 2
+
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes."runc"]
+  runtime_type = "io.containerd.runc.v2"
+
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes."cedana"]
+
+  # the old shim
+  privileged_without_host_devices = false
+  runtime_path = "/usr/local/bin/cedana-shim-runc-v2"
+  runtime_type = "io.containerd.runc.v2"
+
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes."cedana".options]
+  SystemdCgroup = true
+
+[plugins."io.containerd.grpc.v1.cri".containerd]
+  default_runtime_name = "runc"
 `,
 		},
 		keepRuntimes: []string{"runc"},
@@ -222,6 +249,14 @@ func TestContainerdConfig(t *testing.T) {
 
 			runContainerdConfig(t, root, env)
 			after := snapshot(t, root)
+			// What the script wrote names the old shim nowhere (a file it left alone may: a later
+			// conf.d file overrides it)
+			for path, content := range after {
+				untouched := strings.ReplaceAll(f.files[path], "{{ROOT}}", root) == content
+				if !untouched && strings.Contains(content, "cedana-shim-runc-v2") {
+					t.Errorf("%s still names the old cedana shim:\n%s", path, content)
+				}
+			}
 
 			// Idempotent: running again (e.g. a helper restart) changes nothing
 			runContainerdConfig(t, root, env)
@@ -234,8 +269,8 @@ func TestContainerdConfig(t *testing.T) {
 				for _, bin := range bins[minor] {
 					checked++
 					runtimes := mergedRuntimes(t, bin, config)
-					if got := runtimes["cedana"]; got != shimPath {
-						t.Errorf("%s: cedana runtime_path is %q, want %q (runtimes: %v)", filepath.Base(bin), got, shimPath, runtimes)
+					if got := runtimes["cedana"]; got != ociRuntimePath {
+						t.Errorf("%s: cedana runtime's binary is %q, want %q (runtimes: %v)", filepath.Base(bin), got, ociRuntimePath, runtimes)
 					}
 					for _, name := range f.keepRuntimes {
 						if _, ok := runtimes[name]; !ok {
@@ -315,7 +350,7 @@ func runContainerdConfig(t *testing.T, root string, env []string) {
 	cmd.Env = append([]string{
 		"PATH=" + stubs + ":" + os.Getenv("PATH"),
 		"ENV=production",
-		"CEDANA_PLUGINS_BIN_DIR=" + filepath.Dir(shimPath),
+		"CEDANA_PLUGINS_BIN_DIR=" + filepath.Dir(ociRuntimePath),
 	}, env...)
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -363,7 +398,8 @@ func diffSnapshots(a, b map[string]string) string {
 }
 
 // The CRI runtimes of the config as containerd merges it (all imports, migrated to its own
-// config version), by name, with their runtime_path
+// config version), by name, with the binary each runs: its runc shim's BinaryName, else its
+// runtime_path
 func mergedRuntimes(t *testing.T, bin, config string) map[string]string {
 	t.Helper()
 	// Only stdout is the config, containerd logs (e.g. deprecation warnings) to stderr
@@ -388,6 +424,11 @@ func mergedRuntimes(t *testing.T, bin, config string) map[string]string {
 		for name, entry := range entries {
 			fields, _ := entry.(map[string]any)
 			path, _ := fields["runtime_path"].(string)
+			if options, _ := fields["options"].(map[string]any); options != nil {
+				if binary, _ := options["BinaryName"].(string); binary != "" {
+					path = binary
+				}
+			}
 			runtimes[name] = path
 		}
 	}

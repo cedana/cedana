@@ -27,9 +27,6 @@ type Cedana struct {
 
 func New(ctx context.Context, description ...any) (*Cedana, error) {
 	logging.SetLevel(config.Global.LogLevelNoServer)
-	if config.Global.Metrics {
-		metrics.Prewarm() // Connect while the plugin versions for Init's attributes are gathered
-	}
 	wg := &sync.WaitGroup{}
 	var cancel func()
 
@@ -48,6 +45,7 @@ func New(ctx context.Context, description ...any) (*Cedana, error) {
 
 	gpuManager, err := gpu.NewSimpleManager(ctx, wg, pluginManager)
 	if err != nil {
+		cancel()
 		return nil, fmt.Errorf("failed to create GPU manager: %w", err)
 	}
 

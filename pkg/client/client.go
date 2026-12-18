@@ -4,6 +4,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/config"
 	cedana_io "github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/metrics"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/utils"
 	"google.golang.org/grpc"
@@ -51,6 +53,18 @@ func New(address, protocol string) (*Client, error) {
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(MAX_MSG_SIZE)),
 	)
 
+	// A process run for an operation (the runtime's `cedana restore`) names it on every call.
+	if op := os.Getenv(metrics.OPERATION_ENV); op != "" {
+		opts = append(opts,
+			grpc.WithChainUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+				return invoker(metrics.WithOperation(ctx, op), method, req, reply, cc, opts...)
+			}),
+			grpc.WithChainStreamInterceptor(func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+				return streamer(metrics.WithOperation(ctx, op), desc, cc, method, opts...)
+			}),
+		)
+	}
+
 	protocol = strings.ToLower(protocol)
 
 	switch protocol {
@@ -72,9 +86,9 @@ func New(address, protocol string) (*Client, error) {
 			return nil, fmt.Errorf("address must be in the format 'contextId:port'")
 		}
 		parts := strings.Split(address, ":")
-		contextId, err := strconv.ParseUint(parts[0], 10, 32)
-		port, err := strconv.ParseUint(parts[1], 10, 32)
-		if err != nil {
+		contextId, cidErr := strconv.ParseUint(parts[0], 10, 32)
+		port, portErr := strconv.ParseUint(parts[1], 10, 32)
+		if err := errors.Join(cidErr, portErr); err != nil {
 			return nil, fmt.Errorf("failed to parse vsock address: %w", err)
 		}
 		opts = append(opts, grpc.WithContextDialer(utils.VSOCKDialer(uint32(contextId), uint32(port))))
@@ -315,23 +329,6 @@ func (c *Client) Attach(ctx context.Context, args *daemon.AttachReq, opts ...grp
 	return nil
 }
 
-// Just like attach but returns the streams instead of attaching to stdin/stdout/stderr
-func (c *Client) AttachIO(ctx context.Context, args *daemon.AttachReq, opts ...grpc.CallOption) (io.Writer, io.Reader, io.Reader, chan int, chan error, error) {
-	opts = addDefaultOptions(opts)
-	stream, err := c.daemonClient.Attach(ctx, opts...)
-	if err != nil {
-		return nil, nil, nil, nil, nil, utils.GRPCErrorColored(err)
-	}
-	// Send the first request
-	if err := stream.Send(args); err != nil {
-		return nil, nil, nil, nil, nil, utils.GRPCErrorColored(err)
-	}
-
-	stdIn, stdOut, stdErr, exitCode, errors := cedana_io.NewStreamIOMaster(stream)
-
-	return stdIn, stdOut, stdErr, exitCode, errors, nil
-}
-
 func (c *Client) GetCheckpoint(ctx context.Context, args *daemon.GetCheckpointReq, opts ...grpc.CallOption) (*daemon.GetCheckpointResp, error) {
 	ctx, cancel := context.WithTimeout(ctx, DEFAULT_DB_TIMEOUT)
 	defer cancel()
@@ -360,6 +357,18 @@ func (c *Client) DeleteCheckpoint(ctx context.Context, args *daemon.DeleteCheckp
 func (c *Client) DeletePath(ctx context.Context, args *daemon.DeletePathReq, opts ...grpc.CallOption) (*daemon.DeletePathResp, error) {
 	opts = addDefaultOptions(opts)
 	return c.daemonClient.DeletePath(ctx, args, opts...)
+}
+
+// Compatibility asks whether the daemon's machine can restore a dump. Errors are gRPC statuses as for ListPath.
+func (c *Client) Compatibility(ctx context.Context, args *daemon.CompatibilityReq, opts ...grpc.CallOption) (*daemon.CompatibilityResp, error) {
+	opts = addDefaultOptions(opts)
+	return c.daemonClient.Compatibility(ctx, args, opts...)
+}
+
+// Deprecate marks a dump as deprecated. Errors are gRPC statuses as for ListPath.
+func (c *Client) Deprecate(ctx context.Context, args *daemon.DeprecateReq, opts ...grpc.CallOption) (*daemon.DeprecateResp, error) {
+	opts = addDefaultOptions(opts)
+	return c.daemonClient.Deprecate(ctx, args, opts...)
 }
 
 // ListPath lists the entries of a path. The error is the daemon's gRPC status, not

@@ -4,14 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net"
-	"net/url"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
-	propagatorsdk "github.com/cedana/cedana-propagator-sdk/go"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/logging"
 	"github.com/cedana/cedana/pkg/utils"
@@ -24,22 +20,24 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.4.0"
 )
 
-// Creds holds OpenTelemetry exporter credentials
-type Creds struct {
-	Endpoint string `json:"OTEL_EXPORTER_OTLP_ENDPOINT"`
-	Headers  string `json:"OTEL_EXPORTER_OTLP_HEADERS"`
+// endpoint returns the OTLP/HTTP URL a signal (traces, metrics, logs) is exported to:
+// the Cedana connection's, which takes the connection's auth token.
+func endpoint(signal string) string {
+	return config.Global.Connection.URL + "/otlp/v1/" + signal
 }
 
-var Credentials *Creds
+func headers() map[string]string {
+	return map[string]string{"Authorization": "Bearer " + config.Global.Connection.AuthToken}
+}
 
-// local logs telemetry's own failures (an export SigNoz refuses, a timeout) where the
-// process's logs went before SigNoz was added: never to SigNoz, which is what failed, and
+// local logs telemetry's own failures (a refused export, a timeout) where the
+// process's logs went before the exporter was added: never to the exporter, which is what failed, and
 // never to stdout or stderr directly. A shim's stdout and stderr are its reply to
 // containerd (an error printed there broke the address it hands back, and every
 // container start with it), and a restored container's are pipes nobody may be reading.
 var local = zerolog.Nop()
 
-// initLocal sets local up on the process's own log writer, before SigNoz is added to it,
+// initLocal sets local up on the process's own log writer, before the exporter is added to it,
 // and routes the OpenTelemetry SDK's errors (printed to stderr by default) through it.
 func initLocal(service string) {
 	w := logging.GlobalWriter
@@ -52,35 +50,28 @@ func initLocal(service string) {
 	}))
 }
 
-const (
-	CREDENTIALS_TIMEOUT = 2 * time.Second
-	EXPORT_TIMEOUT      = 2 * time.Second
-)
+const EXPORT_TIMEOUT = 2 * time.Second
 
-// Init initializes OpenTelemetry tracing and metrics with SigNoz as the backend.
+// Init initializes OpenTelemetry logs, tracing and metrics, exported through the Cedana connection.
 // Extra resource attributes (e.g. installed plugin versions, see
 // ResourceAttributes) are attached to every log, trace and metric emitted.
 func Init(ctx context.Context, wg *sync.WaitGroup, service, version string, extra ...attribute.KeyValue) {
 	log := log.With().Str("service", service).Str("version", version).Logger()
 
 	handleErr := func(err error) {
-		log.Warn().Err(err).Msg("metrics will not be sent to SigNoz")
+		log.Warn().Err(err).Msg("metrics will not be exported")
 	}
 
 	initLocal(service)
 	initPropagator()
 
-	if Credentials == nil { // Unless Prewarm found them cached
-		if err := getCreds(ctx); err != nil {
-			handleErr(err)
-			return
-		}
+	if config.Global.Connection.URL == "" || config.Global.Connection.AuthToken == "" {
+		handleErr(fmt.Errorf("connection URL or AuthToken unset in config/env"))
+		return
 	}
 
-	log = log.With().Str("endpoint", Credentials.Endpoint).Logger()
-
 	// The OTLP exporters read OTEL_EXPORTER_OTLP_* from the environment before
-	// applying our options. We configure them from the credentials fetched above,
+	// applying our options. We configure them from the connection,
 	// so drop any inherited values to avoid conflicting or malformed settings.
 	for _, k := range []string{
 		"OTEL_EXPORTER_OTLP_ENDPOINT",
@@ -105,10 +96,7 @@ func Init(ctx context.Context, wg *sync.WaitGroup, service, version string, extr
 		semconv.HostArchKey.String(host.KernelArch),
 		semconv.ServiceNameKey.String(service),
 		semconv.ServiceVersionKey.String(version),
-		semconv.K8SClusterNameKey.String(config.Global.Connection.ClusterID),
 		semconv.K8SNodeNameKey.String(host.Hostname),
-		attribute.KeyValue{Key: "cedana.service.url", Value: attribute.StringValue(config.Global.Connection.URL)},
-		attribute.KeyValue{Key: "cluster.id", Value: attribute.StringValue(config.Global.Connection.ClusterID)},
 	}
 	attrs = append(attrs, extra...)
 
@@ -124,21 +112,13 @@ func Init(ctx context.Context, wg *sync.WaitGroup, service, version string, extr
 		return
 	}
 
-	// Shared by traces and metrics, and open for the life of the process: the exporters flush
-	// through it at shutdown, right before the process exits
-	conn, err := dialOTLP()
+	err = initTracer(ctx, wg, resource)
 	if err != nil {
 		handleErr(err)
 		return
 	}
 
-	err = initTracer(ctx, wg, resource, conn)
-	if err != nil {
-		handleErr(err)
-		return
-	}
-
-	err = initMeter(ctx, wg, resource, conn)
+	err = initMeter(ctx, wg, resource)
 	if err != nil {
 		handleErr(err)
 		return
@@ -153,51 +133,6 @@ func ResourceAttributes(m map[string]string) []attribute.KeyValue {
 		attrs = append(attrs, attribute.String(k, v))
 	}
 	return attrs
-}
-
-// getCreds fetches OpenTelemetry credentials from the Cedana endpoint
-func getCreds(ctx context.Context) error {
-	url := config.Global.Connection.URL
-	authToken := config.Global.Connection.AuthToken
-	if url == "" || authToken == "" {
-		return fmt.Errorf("connection URL or AuthToken unset in config/env")
-	}
-
-	if cached := loadCachedCreds(url, authToken); cached != nil {
-		Credentials = cached
-		return nil
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, CREDENTIALS_TIMEOUT)
-	defer cancel()
-
-	creds, err := propagatorsdk.NewClient(url, authToken).V1().Otel().Credentials().Get(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("failed to fetch otel credentials: %w", err)
-	}
-
-	endpoint := creds.GetOTELEXPORTEROTLPENDPOINT()
-	headers := creds.GetOTELEXPORTEROTLPHEADERS()
-	if endpoint == nil || headers == nil || *endpoint == "" || *headers == "" {
-		return fmt.Errorf("received incomplete credentials from server")
-	}
-
-	Credentials = &Creds{Endpoint: hostPort(*endpoint), Headers: *headers}
-	storeCachedCreds(url, authToken, Credentials)
-
-	return nil
-}
-
-// hostPort reduces an OTLP endpoint, with or without a scheme and port, to host:port
-func hostPort(endpoint string) string {
-	if u, err := url.Parse(endpoint); err == nil && u.Host != "" {
-		endpoint = u.Host
-	}
-	endpoint = strings.TrimSuffix(endpoint, "/")
-	if _, _, err := net.SplitHostPort(endpoint); err != nil {
-		endpoint = net.JoinHostPort(endpoint, "443")
-	}
-	return endpoint
 }
 
 // initPropagator initializes the OpenTelemetry propagator for context propagation

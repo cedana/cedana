@@ -2,6 +2,7 @@ package cedana
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/cedana/cedana/internal/cedana/criu"
 	"github.com/cedana/cedana/internal/cedana/streamer"
 	"github.com/cedana/cedana/pkg/features"
+	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/rs/zerolog/log"
@@ -36,7 +38,8 @@ func (s *Server) HealthCheck(ctx context.Context, req *daemon.HealthCheckReq) (*
 
 	logResults(results)
 
-	return &daemon.HealthCheckResp{Results: results}, nil
+	parts := parts(s.plugins)
+	return &daemon.HealthCheckResp{Results: append(results, shown(parts)), Parts: parts}, nil
 }
 
 func (s *Cedana) HealthCheck(ctx context.Context, req *daemon.HealthCheckReq) (*daemon.HealthCheckResp, error) {
@@ -59,7 +62,8 @@ func (s *Cedana) HealthCheck(ctx context.Context, req *daemon.HealthCheckReq) (*
 
 	logResults(results)
 
-	return &daemon.HealthCheckResp{Results: results}, nil
+	parts := parts(s.plugins)
+	return &daemon.HealthCheckResp{Results: append(results, shown(parts)), Parts: parts}, nil
 }
 
 func (s *Cedana) pluginChecklist() types.Checklist {
@@ -144,4 +148,27 @@ func logResults(results []*daemon.HealthCheckResult) {
 			}
 		}
 	}
+}
+
+// parts are the components on this machine, as a restore compares a dump's parts with them.
+func parts(manager plugins.Manager) map[string]*daemon.Part {
+	installed, err := manager.List(false)
+	if err != nil {
+		log.Warn().Err(err).Msg("components are listed without the plugins: they could not be listed")
+	}
+	return manifest.Machine(installed)
+}
+
+// shown lists the components as a result of the health check, so they are printed with it.
+func shown(parts map[string]*daemon.Part) *daemon.HealthCheckResult {
+	result := &daemon.HealthCheckResult{Name: "compatibility"}
+	for name, part := range parts {
+		data := fmt.Sprintf("%s, format %d", part.GetVersion(), part.GetFormat())
+		for fact, value := range part.GetFacts() {
+			data += fmt.Sprintf(", %s %s", fact, strings.Join(value.GetValues(), " "))
+		}
+		result.Components = append(result.Components, &daemon.HealthCheckComponent{Name: name, Data: data})
+	}
+	slices.SortFunc(result.Components, func(a, b *daemon.HealthCheckComponent) int { return strings.Compare(a.Name, b.Name) })
+	return result
 }

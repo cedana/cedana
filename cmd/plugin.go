@@ -39,7 +39,7 @@ var pluginCmd = &cobra.Command{
 	Use:   "plugin",
 	Short: "Manage plugins",
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) (err error) {
-		manager := plugins.NewPropagatorManager(config.Global.Connection, rootCmd.Version)
+		manager := plugins.NewRegistryManager(config.Global.Connection, rootCmd.Version)
 
 		ctx := context.WithValue(cmd.Context(), keys.PLUGIN_MANAGER_CONTEXT_KEY, manager)
 		cmd.SetContext(ctx)
@@ -392,7 +392,7 @@ func featureRow[T any](manager plugins.Manager, feature plugins.Feature[T], plug
 	row := table.Row{feature.Description}
 
 	for _, name := range pluginNames {
-		if manager.IsInstalled(name) == false {
+		if !manager.IsInstalled(name) {
 			row = append(row, style.DisabledColors.Sprint(style.DashMark))
 			continue
 		}

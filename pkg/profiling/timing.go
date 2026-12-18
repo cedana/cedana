@@ -12,6 +12,7 @@ import (
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/rs/zerolog/log"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // StartTiming starts a timer and returns a function that should be called to end the timer.
@@ -28,7 +29,8 @@ func StartTiming(ctx context.Context, f ...any) (childCtx context.Context, end f
 	data.Name = getName(f...)
 
 	start := time.Now()
-	childCtx, span := otel.Tracer(metrics.TRACER_NAME).Start(ctx, data.Name)
+	// The root span names the cluster operation it is for, which is how the spoke finds its trace.
+	childCtx, span := otel.Tracer(metrics.TRACER_NAME).Start(ctx, data.Name, trace.WithAttributes(metrics.OperationOf(ctx)...))
 
 	childCtx, cancel := context.WithCancel(context.WithValue(childCtx, keys.PROFILING_CONTEXT_KEY, data))
 
@@ -56,31 +58,6 @@ func StartTimingComponent(ctx context.Context, f ...any) (childCtx context.Conte
 	}
 
 	component := &Data{Name: getName(f...)}
-	data.Components = append(data.Components, component)
-
-	start := time.Now()
-	childCtx, span := otel.Tracer(metrics.TRACER_NAME).Start(ctx, component.Name)
-	childCtx = context.WithValue(childCtx, keys.PROFILING_CONTEXT_KEY, component)
-
-	end = func() {
-		duration := time.Since(start)
-		span.End()
-		component.Duration = duration.Nanoseconds()
-
-		log.Trace().Str("in", component.Name).Msgf("spent %s", duration)
-	}
-
-	return childCtx, end
-}
-
-func StartTimingParallelComponent(ctx context.Context, f ...any) (childCtx context.Context, end func()) {
-	var data *Data
-	data, ok := ctx.Value(keys.PROFILING_CONTEXT_KEY).(*Data)
-	if !ok {
-		return ctx, func() {}
-	}
-
-	component := &Data{Name: getName(f...), Parallel: true}
 	data.Components = append(data.Components, component)
 
 	start := time.Now()
@@ -145,65 +122,6 @@ func StartTimingCategory(ctx context.Context, category string, f ...any) (childC
 	return childCtx, end
 }
 
-func StartTimingParallelCategory(ctx context.Context, category string, f ...any) (childCtx context.Context, end func()) {
-	var data *Data
-	data, ok := ctx.Value(keys.PROFILING_CONTEXT_KEY).(*Data)
-	if !ok {
-		return ctx, func() {}
-	}
-
-	var categoryComponent *Data
-	// Add to existing category component if it exists
-	for _, component := range data.Components {
-		if component.Name == category {
-			categoryComponent = component
-			break
-		}
-	}
-	if categoryComponent == nil {
-		categoryComponent = &Data{
-			Name: category,
-		}
-		data.Components = append(data.Components, categoryComponent)
-	}
-
-	childComponent := &Data{Name: getName(f...), Parallel: true}
-	categoryComponent.Components = append(categoryComponent.Components, childComponent)
-
-	start := time.Now()
-	childCtx, span := otel.Tracer(metrics.TRACER_NAME).Start(ctx, childComponent.Name)
-
-	end = func() {
-		duration := time.Since(start)
-		span.End()
-		// Don't count parallel durations towards the category total
-		childComponent.Duration = duration.Nanoseconds()
-
-		log.Trace().Str("in", data.Name).Msgf("spent %s", duration)
-	}
-
-	childCtx = context.WithValue(childCtx, keys.PROFILING_CONTEXT_KEY, childComponent)
-
-	return childCtx, end
-}
-
-// AddTimingComponent is just like StartTimingComponent, but for adding a duration directly.
-func AddTimingComponent(ctx context.Context, duration time.Duration, f ...any) (childCtx context.Context) {
-	var data *Data
-	data, ok := ctx.Value(keys.PROFILING_CONTEXT_KEY).(*Data)
-	if !ok {
-		return ctx
-	}
-
-	component := &Data{Name: getName(f...), Duration: duration.Nanoseconds()}
-	data.Components = append(data.Components, component)
-
-	childCtx = context.WithValue(ctx, keys.PROFILING_CONTEXT_KEY, component)
-	log.Trace().Str("in", component.Name).Msgf("spent %s", duration)
-
-	return childCtx
-}
-
 func AddTimingParallelComponent(ctx context.Context, duration time.Duration, f ...any) (childCtx context.Context) {
 	var data *Data
 	data, ok := ctx.Value(keys.PROFILING_CONTEXT_KEY).(*Data)
@@ -218,23 +136,6 @@ func AddTimingParallelComponent(ctx context.Context, duration time.Duration, f .
 	log.Trace().Str("in", component.Name).Msgf("spent %s", duration)
 
 	return childCtx
-}
-
-// LogDuration logs the elapsed time since start.
-// Use with defer to log the time spent in a function
-// If no f is provided, uses the caller.
-func LogDuration(start time.Time, f ...any) {
-	duration := time.Since(start)
-
-	var pc uintptr
-	if len(f) == 0 {
-		pc, _, _, _ = runtime.Caller(1)
-	} else {
-		pc = reflect.ValueOf(f[0]).Pointer()
-	}
-
-	name := utils.FunctionName(pc)
-	log.Trace().Str("in", name).Msgf("spent %s", duration)
 }
 
 // DurationStr converts the duration to the specified precision.

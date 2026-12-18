@@ -45,7 +45,7 @@ Support for serverless mode          •           ✔     ✔        •       
               Health checks          •           ✔     ✔        ✔         ✔      •     ✔          ✔             ✔           •            •        •     •    
 
 ✔ = implemented, • = unimplemented, — = not installed, ✖ = incompatible
-Not showing external plugins: criu, criu/cuda, criu/nvidia-dev, criu/infiniband, gpu, gpu/tracer, streamer, containerd/runtime-runc, oci-runtime, slurm/wlm, slurm/tests, csx
+Not showing external plugins: criu, criu/cuda, criu/nvidia-dev, criu/infiniband, gpu, gpu/tracer, streamer, oci-runtime, slurm/wlm, slurm/tests, csx
 ```
 
 When developing a new plugin, or adding a feature to a plugin, it's helpful to see more information on any compatibility issues. Use `cedana features --errors` to see any incompatibility errors.

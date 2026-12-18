@@ -11,11 +11,8 @@ import (
 )
 
 func init() {
-	DumpCmd.Flags().StringP(containerd_flags.ImageFlag.Full, containerd_flags.ImageFlag.Short, "", "image ref (rootfs). leave empty to skip rootfs")
 	DumpCmd.Flags().StringP(containerd_flags.AddressFlag.Full, containerd_flags.AddressFlag.Short, "", "containerd socket address")
 	DumpCmd.Flags().StringP(containerd_flags.NamespaceFlag.Full, containerd_flags.NamespaceFlag.Short, "", "containerd namespace")
-	DumpCmd.Flags().BoolP(containerd_flags.RootfsFlag.Full, containerd_flags.RootfsFlag.Short, false, "dump with rootfs")
-	DumpCmd.Flags().BoolP(containerd_flags.RootfsOnlyFlag.Full, containerd_flags.RootfsOnlyFlag.Short, false, "dump only the rootfs")
 }
 
 var DumpCmd = &cobra.Command{
@@ -33,24 +30,15 @@ var DumpCmd = &cobra.Command{
 			id = args[0]
 		}
 
-		image, _ := cmd.Flags().GetString(containerd_flags.ImageFlag.Full)
 		address, _ := cmd.Flags().GetString(containerd_flags.AddressFlag.Full)
 		namespace, _ := cmd.Flags().GetString(containerd_flags.NamespaceFlag.Full)
-		rootfs, _ := cmd.Flags().GetBool(containerd_flags.RootfsFlag.Full)
-		rootfsOnly, _ := cmd.Flags().GetBool(containerd_flags.RootfsOnlyFlag.Full)
 
 		req.Type = "containerd"
 		req.Details = &daemon.Details{Containerd: &containerd.Containerd{
-			ID:         id,
-			Address:    address,
-			Namespace:  namespace,
-			Rootfs:     rootfs,
-			RootfsOnly: rootfsOnly,
+			ID:        id,
+			Address:   address,
+			Namespace: namespace,
 		}}
-
-		if image != "" {
-			req.Details.Containerd.Image = &containerd.Image{Name: image}
-		}
 
 		return nil
 	},

@@ -5,7 +5,7 @@ Plugins extend the support of Cedana's checkpoint/restore to various container r
 ## Online registry
 
 {% hint style="success" %}
-To access released plugins, you need to be authenticated. See [authentication](authentication.md).
+Released plugins come from Cedana's registry, which needs a connection to Cedana. See [authentication](authentication.md).
 {% endhint %}
 
 You can list all available plugins with:

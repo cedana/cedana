@@ -28,8 +28,6 @@ jobs:
       gpu_version: ${{ vars.NIGHTLY_GPU_VERSION }}
       streamer_version: ${{ vars.NIGHTLY_STREAMER_VERSION }}
       helm_chart_version: ${{ vars.NIGHTLY_HELM_CHART_VERSION }}
-      controller_version: ${{ vars.NIGHTLY_CONTROLLER_VERSION }}
-      containerd_runtime_version: ${{ vars.NIGHTLY_CONTAINERD_RUNTIME_VERSION }}
       oci_runtime_version: ${{ vars.NIGHTLY_OCI_RUNTIME_VERSION || 'main' }}
       slurm_version: ${{ vars.NIGHTLY_SLURM_VERSION }}
       csx_version: ${{ vars.NIGHTLY_CSX_VERSION }}
@@ -46,9 +44,7 @@ jobs:
       slurm_versions: ${{ needs.download.outputs.slurm_versions }}
       debug: ${{ startsWith(github.event_name, 'workflow') && inputs.debug }}
       large: true # include large tests
-      propagator: true
       cloud_kubernetes: true # doesn't block anyone at night, and the only place Nebius runs (large)
-      upgrade: true
       soak: true # each checkpoint/restore many times, for 1-in-N failures
       runner: 8cpu # use larger runner
       runner_gpu: 16cpu-1gpu # use larger runner

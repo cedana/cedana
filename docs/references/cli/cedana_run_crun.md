@@ -17,6 +17,7 @@ cedana run crun [optional-id] [flags]
       --log-format string       log format to use if --no-server (json, text) (default "text")
       --no-new-keyring          do not create a new session keyring.
       --no-pivot                do not use pivot root to jail process inside rootfs.
+      --no-start                only create the container, to be started by the runtime's start (needs --no-server)
       --no-subreaper            disable the use of the subreaper used to reap reparented processes
       --preserve-fds int32      pass N additional file descriptors to the container (stdio + $LISTEN_FDS + N in total)
       --root string             root

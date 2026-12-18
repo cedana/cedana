@@ -65,13 +65,7 @@ cedana restore job --attach <job_id>
 
 ### Multi-process/node
 
-For multi-process/node workloads, you just need to specify the `--gpu-freeze-type` option during dump. If the workload is multi-process/multi-node and using [NCCL](https://developer.nvidia.com/nccl), use the `nccl` option.
-
-```sh
-cedana dump job <job_id> --gpu-freeze-type nccl
-```
-
-You can then restore as usual. You may also set the default GPU freeze type in the [configuration](../get-started/configuration.md).
+Multi-process and multi-GPU workloads, including ones using [NCCL](https://developer.nvidia.com/nccl), need no extra option: dump and restore them as above. A job that spans several nodes is not supported.
 
 ## Usage (CRIU CUDA plugin)
 

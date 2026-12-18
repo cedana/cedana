@@ -24,6 +24,10 @@ import (
 // loaded from ldflag definitions
 var Version string = "dev"
 
+// CheckpointFormat is what this plugin's part of a dump looks like. Raise it only when it starts
+// writing something its older releases cannot read; a node restores formats up to 4 behind its own.
+var CheckpointFormat uint32 = 1
+
 var (
 	DumpCmd     *cobra.Command = cmd.DumpCmd
 	RestoreCmd  *cobra.Command = cmd.RestoreCmd
@@ -78,7 +82,7 @@ var (
 		runtime.DumpMiddleware, // Simply plug in the low-level runtime's dump middleware for the rest
 	}
 
-	RestoreHandler    types.Restore                   = client.Run // Can simply use Run as shim will handle restoring
+	RestoreHandler    types.Restore                   = client.Run // Run restores too: cedana-oci-runtime restores the container it creates
 	RestoreMiddleware types.Middleware[types.Restore] = types.Middleware[types.Restore]{
 		defaults.FillMissingRestoreDefaults,
 		validation.ValidateRestoreRequest,

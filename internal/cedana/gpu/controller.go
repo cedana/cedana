@@ -55,7 +55,6 @@ const (
 	CONTROLLER_HOSTREG_FILE_PATTERN        = "/dev/shm/cedana-gpu.(.*).misc/(cedana-hostreg-\\d+-\\d+-([0-9a-f]+))$"
 	CONTROLLER_BOOKING_LOCK_FILE_FORMATTER = "/dev/shm/cedana-gpu.%s.booking"
 	CONTROLLER_TERMINATE_SIGNAL            = syscall.SIGTERM
-	CONTROLLER_RESTORE_NEW_PID_SIGNAL      = syscall.SIGUSR1     // Signal to the restored process to notify it has a new PID
 	CONTROLLER_CHECK_SHM_COMMIT            = 32 * utils.MEBIBYTE // Health check backs only a little of the segment up front
 
 	LOG_DIR_FORMATTER              = "%s/cedana-gpu.%s"
@@ -335,8 +334,6 @@ func (p *pool) Spawn(ctx context.Context, binary string, env ...string) (c *cont
 
 	cmd.Env = append(
 		os.Environ(),
-		"CEDANA_URL="+config.Global.Connection.URL,
-		"CEDANA_AUTH_TOKEN="+config.Global.Connection.AuthToken,
 		"CEDANA_GPU_SHM_SIZE="+fmt.Sprintf("%v", config.Global.GPU.ShmSize),
 		"CEDANA_GPU_SHM_COMMIT="+fmt.Sprintf("%v", config.Global.GPU.ShmCommit),
 		// Read as 0/1, not true/false

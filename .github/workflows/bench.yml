@@ -62,8 +62,6 @@ on:
 
 env:
   HF_TOKEN: ${{ secrets.HF_TOKEN }}
-  CEDANA_URL: ${{ vars.CEDANA_URL }}
-  CEDANA_AUTH_TOKEN: ${{ secrets.CEDANA_AUTH_TOKEN }}
   SAMPLES: ${{ inputs.samples }}
   RETRIES: 2
   DEBUG: 0
@@ -339,7 +337,11 @@ jobs:
           rm -f summary.md
           utils/results-summary > $GITHUB_STEP_SUMMARY
           utils/results-summary > summary.md
-          echo ::set-output name=slack_summary::$(utils/results-summary-slack)
+          {
+            echo "slack_summary<<SLACK_SUMMARY_EOF"
+            utils/results-summary-slack
+            echo SLACK_SUMMARY_EOF
+          } >> "$GITHUB_OUTPUT"
 
       - name: Post summary to Slack (runtime comparison)
         if: ${{ inputs.post_summary_slack != '' && inputs.comparison_runtime }}
@@ -391,7 +393,11 @@ jobs:
           rm -f summary.md
           utils/results-summary > $GITHUB_STEP_SUMMARY
           utils/results-summary > summary.md
-          echo ::set-output name=slack_summary::$(utils/results-summary-slack)
+          {
+            echo "slack_summary<<SLACK_SUMMARY_EOF"
+            utils/results-summary-slack
+            echo SLACK_SUMMARY_EOF
+          } >> "$GITHUB_OUTPUT"
 
       - name: Post summary to PR (previous comparison)
         if: inputs.post_summary_pr && inputs.comparison_previous
