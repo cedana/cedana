@@ -419,23 +419,31 @@ func TestRestoreReports(t *testing.T) {
 		t.Fatalf("waiting: %v", files)
 	}
 
-	got, closed := make(chan *apiv1.Operation, 4), make(chan struct{})
+	got, acks, closed := make(chan *apiv1.NodeMessage, 4), make(chan uint64, 4), make(chan struct{})
 	defer close(closed)
 	go a.Serve(ctx, func(m *apiv1.NodeMessage) error {
 		if m.GetHello() != nil && !m.GetHello().GetRestoreReports() {
 			t.Error("the hello does not say restores are reported")
 		}
 		if m.HasOperation() {
-			got <- m.GetOperation()
+			got <- m
 		}
 		return nil
-	}, func() (*apiv1.Work, error) { <-closed; return nil, io.EOF })
+	}, func() (*apiv1.Work, error) {
+		select {
+		case seq := <-acks:
+			return apiv1.Work_builder{Ack: seq}.Build(), nil
+		case <-closed:
+			return nil, io.EOF
+		}
+	})
 
-	ops := map[string]*apiv1.Operation{}
+	ops, seqs := map[string]*apiv1.Operation{}, []uint64{}
 	for len(ops) < 2 {
 		select {
-		case op := <-got:
-			ops[op.GetId()] = op
+		case m := <-got:
+			ops[m.GetOperation().GetId()] = m.GetOperation()
+			seqs = append(seqs, m.GetSeq())
 		case <-time.After(5 * time.Second):
 			t.Fatalf("reported only %v", ops)
 		}
@@ -449,13 +457,19 @@ func TestRestoreReports(t *testing.T) {
 		fresh.GetMessage() != "main: the restore failed, so it started fresh: criu: no" {
 		t.Errorf("started fresh: %v", fresh)
 	}
+	if files, _ := restorereport.Pending(dir); len(files) != 2 {
+		t.Fatalf("sent reports were removed before the spoke had them: %v", files)
+	}
+	for _, seq := range seqs {
+		acks <- seq
+	}
 	for range 50 {
 		if files, _ := restorereport.Pending(dir); len(files) == 0 {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	t.Error("sent reports were not removed")
+	t.Error("acknowledged reports were not removed")
 }
 
 func TestDumpOpts(t *testing.T) {
