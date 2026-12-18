@@ -23,14 +23,6 @@ func (n *NotifyCallbackMulti) Include(nfy *NotifyCallback) {
 	n.callbacks = append(n.callbacks, nfy)
 }
 
-func (n *NotifyCallbackMulti) IncludeMulti(nfy *NotifyCallbackMulti) {
-	if nfy == nil {
-		return
-	}
-
-	n.callbacks = append(n.callbacks, nfy.callbacks...)
-}
-
 func (n NotifyCallbackMulti) Initialize(ctx context.Context, criuPid int32) error {
 	for i := len(n.callbacks) - 1; i >= 0; i-- {
 		err := n.callbacks[i].Initialize(ctx, criuPid)

@@ -3,7 +3,6 @@ package cedana
 import (
 	"context"
 	"fmt"
-	"github.com/cedana/cedana/pkg/manifest"
 	"slices"
 	"strings"
 
@@ -11,6 +10,7 @@ import (
 	"github.com/cedana/cedana/internal/cedana/criu"
 	"github.com/cedana/cedana/internal/cedana/streamer"
 	"github.com/cedana/cedana/pkg/features"
+	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/rs/zerolog/log"

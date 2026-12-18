@@ -22,7 +22,6 @@ var (
 	LabelFlag        = Flag{Full: "label"}
 	NoServerFlag     = Flag{Full: "no-server"}
 	StreamsFlag      = Flag{Full: "streams"}
-	WorkingDirFlag   = Flag{Full: "working-dir", Short: "w"}
 	JidFlag          = Flag{Full: "jid", Short: "j"}
 	GpuEnabledFlag   = Flag{Full: "gpu-enabled", Short: "g"}
 	GpuTracingFlag   = Flag{Full: "gpu-tracing"}

@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"bytes"
 	"context"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/k8s"
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/runc"
 	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
+	"buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	cedana_io "github.com/cedana/cedana/pkg/io"
 	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/nodeagent"

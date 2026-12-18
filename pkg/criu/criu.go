@@ -542,22 +542,6 @@ func (c *Criu) PreDump(ctx context.Context, opts *criu.CriuOpts, nfy Notify) err
 	return err
 }
 
-// StartPageServer starts the page server
-func (c *Criu) StartPageServer(ctx context.Context, opts *criu.CriuOpts) error {
-	_, err := c.doSwrk(ctx, criu.CriuReqType_PAGE_SERVER, opts, nil, nil, nil, nil)
-	return err
-}
-
-// StartPageServerChld starts the page server and returns PID and port
-func (c *Criu) StartPageServerChld(ctx context.Context, opts *criu.CriuOpts) (int, int, error) {
-	resp, err := c.doSwrkWithResp(ctx, criu.CriuReqType_PAGE_SERVER_CHLD, opts, nil, nil, nil, nil, nil)
-	if err != nil {
-		return 0, 0, err
-	}
-
-	return int(resp.GetPs().GetPid()), int(resp.GetPs().GetPort()), nil
-}
-
 // GetCriuVersion executes the VERSION RPC call and returns the version
 // as an integer. Major * 10000 + Minor * 100 + SubLevel
 func (c *Criu) GetCriuVersion(ctx context.Context) (int, error) {
@@ -583,21 +567,6 @@ func (c *Criu) GetCriuVersion(ctx context.Context) (int, error) {
 	}
 
 	return int(version), nil
-}
-
-// IsCriuAtLeast checks if the version is at least the same
-// as the parameter version
-func (c *Criu) IsCriuAtLeast(ctx context.Context, version int) (bool, error) {
-	criuVersion, err := c.GetCriuVersion(ctx)
-	if err != nil {
-		return false, err
-	}
-
-	if criuVersion >= version {
-		return true, nil
-	}
-
-	return false, nil
 }
 
 // Runs the criu check

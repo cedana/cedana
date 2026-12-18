@@ -7,8 +7,6 @@ import (
 	"github.com/jedib0t/go-pretty/v6/text"
 )
 
-const MAX_LINE_LENGTH = 80
-
 var (
 	TickMark   = "✔"
 	BulletMark = "•"

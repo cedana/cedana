@@ -35,7 +35,7 @@ func TestConfigDocsInSync(t *testing.T) {
 	})
 
 	const url = `https://github\.com/cedana/cedana/blob/main/pkg/config/types\.go#L(\d+)-L(\d+)`
-	sections := regexp.MustCompile(`## \[(\w+)\]\(` + url + `\)\n\n\{% @github-files/github-code-block url="` + url + `" %\}`).
+	sections := regexp.MustCompile(`## \[(\w+)\]\(`+url+`\)\n\n\{% @github-files/github-code-block url="`+url+`" %\}`).
 		FindAllStringSubmatch(string(doc), -1)
 
 	documented := map[string]bool{}
