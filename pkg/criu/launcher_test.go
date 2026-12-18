@@ -12,11 +12,13 @@ type stubSession struct {
 	cmd SwrkCommand
 }
 
-func (s *stubSession) Command() SwrkCommand                                             { return s.cmd }
-func (s *stubSession) OnStarted(context.Context, *os.Process)                           {}
-func (s *stubSession) PrepareOpts(o *criu_proto.CriuOpts) (*criu_proto.CriuOpts, error) { return o, nil }
-func (s *stubSession) OnResponse(*criu_proto.CriuResp) (*RestoredProcess, error)        { return nil, nil }
-func (s *stubSession) Close()                                                           {}
+func (s *stubSession) Command() SwrkCommand                   { return s.cmd }
+func (s *stubSession) OnStarted(context.Context, *os.Process) {}
+func (s *stubSession) PrepareOpts(o *criu_proto.CriuOpts) (*criu_proto.CriuOpts, error) {
+	return o, nil
+}
+func (s *stubSession) OnResponse(*criu_proto.CriuResp) (*RestoredProcess, error) { return nil, nil }
+func (s *stubSession) Close()                                                    {}
 
 type stubLauncher struct {
 	cmd SwrkCommand
