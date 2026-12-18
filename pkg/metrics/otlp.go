@@ -96,10 +96,7 @@ func Init(ctx context.Context, wg *sync.WaitGroup, service, version string, extr
 		semconv.HostArchKey.String(host.KernelArch),
 		semconv.ServiceNameKey.String(service),
 		semconv.ServiceVersionKey.String(version),
-		semconv.K8SClusterNameKey.String(config.Global.Connection.ClusterID),
 		semconv.K8SNodeNameKey.String(host.Hostname),
-		attribute.KeyValue{Key: "cedana.service.url", Value: attribute.StringValue(config.Global.Connection.URL)},
-		attribute.KeyValue{Key: "cluster.id", Value: attribute.StringValue(config.Global.Connection.ClusterID)},
 	}
 	attrs = append(attrs, extra...)
 

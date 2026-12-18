@@ -24,6 +24,8 @@ cedana restore containerd [container-id] [args...] [flags]
 ```
   -a, --attach                  attach stdin/out/err
       --attachable              make it attachable, but don't attach
+      --checksum string         expected GPU state checksum from the dump; a mismatch fails a strict restore
+      --checksum-file string    write the GPU state checksum read by the restore to this file
       --config string           one-time config JSON string (merge with existing config)
       --config-dir string       custom config directory
       --criu-opts string        CRIU options JSON (overriddes individual CRIU flags)
@@ -41,6 +43,7 @@ cedana restore containerd [container-id] [args...] [flags]
       --profiling               enable profiling/show profiling data
       --profiling-path string   path to write profiling JSON to (if enabled)
       --protocol string         protocol to use (TCP, UNIX, VSOCK)
+      --result-file string      with --no-server, write the restore result (RestoreResp) as JSON to this file once restored, before the restored process exits
       --shell-job               process is not session leader (shell job)
       --tcp-close               allow listening TCP sockets to exist on restore
       --tcp-established         restore tcp established connections
