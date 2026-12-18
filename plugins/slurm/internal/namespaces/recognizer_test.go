@@ -264,7 +264,7 @@ func TestParseMountinfo(t *testing.T) {
 	if len(mounts) != 11 {
 		t.Fatalf("expected 11 mounts, got %d", len(mounts))
 	}
-	expected := mount{ID: 414, Device: "0:4", Root: "net:[4026532800]", Mountpoint: "/run/netns/with space", FSType: "nsfs"}
+	expected := mount{ID: 414, Device: "0:4", Root: "net:[4026532800]", Mountpoint: "/run/netns/with space", FSType: "nsfs", Source: "nsfs"}
 	if mounts[5] != expected {
 		t.Errorf("expected %v, got %v", expected, mounts[5])
 	}

@@ -14,6 +14,7 @@ import (
 
 func init() {
 	RestoreCmd.PersistentFlags().StringP(flags.JidFlag.Full, flags.JidFlag.Short, "", "Slurm job id")
+	RestoreCmd.PersistentFlags().String(slurm_flags.ScratchDirFlag.Full, "", "the job's scratch directory pattern, e.g. /scratch/slurm-%j")
 }
 
 var RestoreCmd = &cobra.Command{
@@ -34,8 +35,11 @@ var RestoreCmd = &cobra.Command{
 		}
 
 		req.Type = "slurm"
+		scratchDir, _ := cmd.Flags().GetString(slurm_flags.ScratchDirFlag.Full)
+
 		req.Details = &daemon.Details{Slurm: &slurmpb.Slurm{
-			JobID: uint32(jid),
+			JobID:      uint32(jid),
+			ScratchDir: scratchDir,
 		}}
 
 		return nil
