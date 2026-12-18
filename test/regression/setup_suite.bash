@@ -58,6 +58,7 @@ check_gpu_shm_leaks() {
         detail+="/dev/shm/$segment ($(du -h --apparent-size "/dev/shm/$segment" 2>/dev/null | cut -f1)), held by: $(fuser "/dev/shm/$segment" 2>/dev/null || echo none)"$'\n'
         # Which daemon (so test) spawned its controller, and the controller's last words
         id=${segment#cedana-gpu.}
+        id=${id%%.*} # the controller's id, also for its .booking and .misc files
         for log in $(grep -l "ID=$id" /tmp/cedana-daemon-*.log 2>/dev/null); do
             detail+="  spawned by the daemon logging to $log:"$'\n'
             detail+=$(grep -E "ID=$id|JID=" "$log" | grep -E "ID=$id|managing job|job exited" | tail -n 8 | sed 's/^/    /')$'\n'
