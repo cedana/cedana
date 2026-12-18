@@ -27,25 +27,25 @@ fi
 if [[ -f "/etc/cedana/config.json" ]]; then
     if command -v jq &>/dev/null; then
         # Use jq if available
-        [[ -z "${CEDANA_URL:-}" ]] && CEDANA_URL=$(jq -r '.connection.url // empty' /etc/cedana/config.json 2>/dev/null || true)
-        [[ -z "${CEDANA_AUTH_TOKEN:-}" ]] && CEDANA_AUTH_TOKEN=$(jq -r '.connection.auth_token // empty' /etc/cedana/config.json 2>/dev/null || true)
+        [[ -z "${CEDANA_CONNECTION_URL:-}" ]] && CEDANA_CONNECTION_URL=$(jq -r '.connection.url // empty' /etc/cedana/config.json 2>/dev/null || true)
+        [[ -z "${CEDANA_CONNECTION_AUTH_TOKEN:-}" ]] && CEDANA_CONNECTION_AUTH_TOKEN=$(jq -r '.connection.auth_token // empty' /etc/cedana/config.json 2>/dev/null || true)
     else
         # Fallback to grep/sed if jq is not available
-        [[ -z "${CEDANA_URL:-}" ]] && CEDANA_URL=$(grep -oP '"url"\s*:\s*"\K[^"]+' /etc/cedana/config.json 2>/dev/null || true)
-        [[ -z "${CEDANA_AUTH_TOKEN:-}" ]] && CEDANA_AUTH_TOKEN=$(grep -oP '"auth_token"\s*:\s*"\K[^"]+' /etc/cedana/config.json 2>/dev/null || true)
+        [[ -z "${CEDANA_CONNECTION_URL:-}" ]] && CEDANA_CONNECTION_URL=$(grep -oP '"url"\s*:\s*"\K[^"]+' /etc/cedana/config.json 2>/dev/null || true)
+        [[ -z "${CEDANA_CONNECTION_AUTH_TOKEN:-}" ]] && CEDANA_CONNECTION_AUTH_TOKEN=$(grep -oP '"auth_token"\s*:\s*"\K[^"]+' /etc/cedana/config.json 2>/dev/null || true)
     fi
 else
     # avoid unbound var errors
-    export CEDANA_URL="${CEDANA_URL:-}"
-    export CEDANA_AUTH_TOKEN="${CEDANA_AUTH_TOKEN:-}"
+    export CEDANA_CONNECTION_URL="${CEDANA_CONNECTION_URL:-}"
+    export CEDANA_CONNECTION_AUTH_TOKEN="${CEDANA_CONNECTION_AUTH_TOKEN:-}"
 fi
 
-if [[ -z "${CEDANA_URL:-}" ]]; then
-    echo "Error: CEDANA_URL environment variable is not set" >&2
+if [[ -z "${CEDANA_CONNECTION_URL:-}" ]]; then
+    echo "Error: CEDANA_CONNECTION_URL environment variable is not set" >&2
     exit 1
 fi
-if [[ -z "${CEDANA_AUTH_TOKEN:-}" ]]; then
-    echo "Error: CEDANA_AUTH_TOKEN environment variable is not set" >&2
+if [[ -z "${CEDANA_CONNECTION_AUTH_TOKEN:-}" ]]; then
+    echo "Error: CEDANA_CONNECTION_AUTH_TOKEN environment variable is not set" >&2
     exit 1
 fi
 
@@ -63,8 +63,8 @@ fuser -k -TERM "$APP_PATH" || true
 sleep 5
 
 curl -fSL \
-    "${CEDANA_URL}/v1/registry/binaries/cedana/file?version=${VERSION}&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" \
-    -H "Authorization: Bearer ${CEDANA_AUTH_TOKEN}" \
+    "${CEDANA_CONNECTION_URL}/v1/registry/binaries/cedana/file?version=${VERSION}&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" \
+    -H "Authorization: Bearer ${CEDANA_CONNECTION_AUTH_TOKEN}" \
     -o "$APP_PATH.tmp"
 mv -f "$APP_PATH.tmp" "$APP_PATH"
 chmod +x "$APP_PATH"

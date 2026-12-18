@@ -79,18 +79,18 @@ setup_cluster() {
     install_containerd_plugins
     configure_containerd_runtime
     # The shim inherits containerd's environment, and env beats the host config file the
-    # helper writes (/etc/cedana). Keep any CEDANA_URL/CEDANA_AUTH_TOKEN of the shell out of it
+    # helper writes (/etc/cedana). Keep any CEDANA_CONNECTION_URL/CEDANA_CONNECTION_AUTH_TOKEN of the shell out of it
     # so the shim follows the helper's config.
     # An embedded containerd is started by k3s, so k3s must not see them either.
     if [ "$K3S_CONTAINERD" = "embedded" ]; then
         (
-            unset CEDANA_URL CEDANA_AUTH_TOKEN
+            unset CEDANA_CONNECTION_URL CEDANA_CONNECTION_AUTH_TOKEN
             start_cluster
         )
         preload_all_images
     else
         (
-            unset CEDANA_URL CEDANA_AUTH_TOKEN
+            unset CEDANA_CONNECTION_URL CEDANA_CONNECTION_AUTH_TOKEN
             start_containerd
         )
         preload_all_images

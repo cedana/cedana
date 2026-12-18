@@ -40,7 +40,7 @@ cloud_enrollment_token() {
 }
 
 # Enrolls a cluster of no spoke, for a daemon that talks to Cedana Cloud itself, and exports
-# CEDANA_URL and CEDANA_AUTH_TOKEN for it.
+# CEDANA_CONNECTION_URL and CEDANA_CONNECTION_AUTH_TOKEN for it.
 # @param $1: The cluster's id
 cloud_enroll() {
     local id="$1" enrollment credential
@@ -52,7 +52,7 @@ cloud_enroll() {
         error_log "Could not enroll cluster $id with Cedana Cloud"
         return 1
     }
-    export CEDANA_URL="$CEDANA_CLOUD_URL" CEDANA_AUTH_TOKEN="$credential"
+    export CEDANA_CONNECTION_URL="$CEDANA_CLOUD_URL" CEDANA_CONNECTION_AUTH_TOKEN="$credential"
 }
 
 # Removes the enrollment of every cluster of this name or id

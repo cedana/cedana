@@ -68,8 +68,8 @@ type (
 	}
 
 	K8s struct {
-		// FallbackColdStart sets whether the containerd runtime shim should fall back to a normal (cold) start
-		// of the container if the cedana restore fails for some reason.
+		// FallbackColdStart sets whether cedana-oci-runtime starts the container fresh (cold) when
+		// its restore fails.
 		FallbackColdStart bool `json:"fallback_cold_start" key:"fallback_cold_start" yaml:"fallback_cold_start" mapstructure:"fallback_cold_start"`
 		// InstallDeps sets whether the helper's setup installs missing host packages. When false, it makes no package
 		// changes and only reports them, with the commands that install them (e.g. to run in the node image).
@@ -89,9 +89,9 @@ type (
 
 	Connection struct {
 		// URL is the spoke's door the daemon reaches Cedana Cloud through (set by the helper on Kubernetes); empty for none
-		URL string `json:"url" key:"url" yaml:"url" mapstructure:"url" env_aliases:"CEDANA_URL"`
+		URL string `json:"url" key:"url" yaml:"url" mapstructure:"url"`
 		// AuthToken is the token for URL (on Kubernetes the helper's door token, set by the helper)
-		AuthToken string `json:"auth_token" key:"auth_token" yaml:"auth_token" mapstructure:"auth_token" env_aliases:"CEDANA_AUTH_TOKEN"`
+		AuthToken string `json:"auth_token" key:"auth_token" yaml:"auth_token" mapstructure:"auth_token"`
 	}
 
 	Checkpoint struct {
