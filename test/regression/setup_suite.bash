@@ -9,7 +9,8 @@ source "${BATS_TEST_DIRNAME}"/../helpers/cloud.bash
 
 # The daemons here talk to Cedana Cloud themselves (plugins, cedana:// checkpoints), as a cluster
 # the suite enrolls and removes when done
-export REGRESSION_CLUSTER="ci-regression-$(unix_nano)"
+REGRESSION_CLUSTER="ci-regression-$(unix_nano)"
+export REGRESSION_CLUSTER
 
 setup_suite() {
     check_env CEDANA_CLOUD_URL

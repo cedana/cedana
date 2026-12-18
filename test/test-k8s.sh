@@ -287,7 +287,8 @@ export BATS_TEST_RETRIES=0
 export CEDANA_LOG_LEVEL="${CEDANA_LOG_LEVEL:-debug}"
 
 # Set samples dir
-export SAMPLES_DIR="$(pwd)/cedana-samples/kubernetes"
+SAMPLES_DIR="$(pwd)/cedana-samples/kubernetes"
+export SAMPLES_DIR
 # Ensure samples directory exists
 if [ ! -d "$SAMPLES_DIR" ]; then
     echo "ERROR: Samples directory not found at $SAMPLES_DIR, cloning..."

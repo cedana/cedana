@@ -44,7 +44,8 @@ setup_file_daemon() {
         export CEDANA_CONFIG_DIR
         export CEDANA_GPU_LOG_DIR="$CEDANA_CONFIG_DIR"
         export CEDANA_GPU_SOCK_DIR="$CEDANA_CONFIG_DIR"
-        export CEDANA_DB_PATH=/tmp/cedana-"$(basename "$SOCK")".db
+        CEDANA_DB_PATH=/tmp/cedana-"$(basename "$SOCK")".db
+        export CEDANA_DB_PATH
         export CEDANA_ADDRESS="$SOCK"
         debug start_daemon_at "$SOCK"
     fi
@@ -64,7 +65,8 @@ setup_daemon() {
         export CEDANA_CONFIG_DIR
         export CEDANA_GPU_LOG_DIR="$CEDANA_CONFIG_DIR"
         export CEDANA_GPU_SOCK_DIR="$CEDANA_CONFIG_DIR"
-        export CEDANA_DB_PATH=/tmp/cedana-"$(basename "$SOCK")".db
+        CEDANA_DB_PATH=/tmp/cedana-"$(basename "$SOCK")".db
+        export CEDANA_DB_PATH
         export CEDANA_ADDRESS="$SOCK"
         debug start_daemon_at "$SOCK"
         follow_daemon_log "$SOCK" +1 # all of it, as it's this test's daemon

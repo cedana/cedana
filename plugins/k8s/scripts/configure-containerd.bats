@@ -109,7 +109,8 @@ EOF
     run_script
     [ "$status" -eq 0 ]
     [ "$(cedana_blocks)" -eq 1 ]
-    ! grep -q cedana-shim-runc-v2 "$CONTAINERD_CONFIG_PATH"
+    run grep -q cedana-shim-runc-v2 "$CONTAINERD_CONFIG_PATH"
+    [ "$status" -eq 1 ]
     grep -q 'BinaryName = "/usr/local/bin/cedana-oci-runtime"' "$CONTAINERD_CONFIG_PATH"
     grep -q 'runtimes.runc\]' "$CONTAINERD_CONFIG_PATH"
     grep -qx containerd "$RESTARTS"
