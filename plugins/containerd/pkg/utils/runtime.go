@@ -19,9 +19,8 @@ import (
 const (
 	RUNTIME_PATTERN = "io.containerd.(.*).v[0-9]+"
 
-	// The runtime may instead be a path to a shim binary, e.g. for containers
-	// created by the old cedana shim, which was the container's runtime
-	SHIM_BINARY_PATTERN = "(?:containerd|cedana)-shim-(.*)-v[0-9]+$"
+	// The runtime may instead be a path to containerd's shim binary
+	SHIM_BINARY_PATTERN = "containerd-shim-(.*)-v[0-9]+$"
 )
 
 // Some runtime binaries are thin wrappers around another runtime, and their
@@ -36,7 +35,7 @@ var WRAPPER_RUNTIME_BINARIES = map[string]string{
 
 const OCI_RUNTIME_BINARY = "cedana-oci-runtime"
 
-// E.g. io.containerd.runc.v2 -> runc, /usr/local/bin/cedana-shim-runc-v2 -> runc
+// E.g. io.containerd.runc.v2 -> runc, /usr/local/bin/containerd-shim-runc-v2 -> runc
 func PluginForRuntime(runtime string) string {
 	re := regexp.MustCompile(RUNTIME_PATTERN)
 	matches := re.FindStringSubmatch(runtime)
