@@ -21,11 +21,6 @@ on:
         description: "The branch, tag, or SHA to run on"
         required: false
         default: ""
-      test_image:
-        type: string
-        description: "Test image to run the tests in (test_image.yml's output)"
-        required: false
-        default: "cedana/cedana-test:latest"
       test_image_cuda:
         type: string
         description: "CUDA test image to run the GPU tests in (test_image.yml's output)"

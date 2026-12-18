@@ -175,7 +175,6 @@ jobs:
     secrets: inherit
     with:
       ref: ${{ fromJSON(inputs.plan).cedana_ref }}
-      test_image: ${{ needs.test_image.outputs.image }}
       test_image_cuda: ${{ needs.test_image.outputs.image_cuda }}
       post_summary: true # the summary (matrix image, failed tests) marshal posts on the PRs
 

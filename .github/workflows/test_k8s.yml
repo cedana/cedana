@@ -339,13 +339,17 @@ jobs:
           HELPER_REPO=$(cat /tmp/image-name/name.txt | head -n 1)
           HELM_CHART=/tmp/helm-chart
 
-          export CEDANA_PLUGINS_CRIU_VERSION=$(cat ./criu-version.txt)
-          export CEDANA_PLUGINS_OCI_RUNTIME_VERSION=$(cat ./oci-runtime-version.txt)
+          CEDANA_PLUGINS_CRIU_VERSION=$(cat ./criu-version.txt)
+          export CEDANA_PLUGINS_CRIU_VERSION
+          CEDANA_PLUGINS_OCI_RUNTIME_VERSION=$(cat ./oci-runtime-version.txt)
+          export CEDANA_PLUGINS_OCI_RUNTIME_VERSION
           if [ "$GPU" = "1" ]; then
-            export CEDANA_PLUGINS_GPU_VERSION=$(cat ./gpu-version.txt)
+            CEDANA_PLUGINS_GPU_VERSION=$(cat ./gpu-version.txt)
+            export CEDANA_PLUGINS_GPU_VERSION
           fi
           if [ "$STREAMER" = "true" ]; then
-            export CEDANA_PLUGINS_STREAMER_VERSION=$(cat ./streamer-version.txt)
+            CEDANA_PLUGINS_STREAMER_VERSION=$(cat ./streamer-version.txt)
+            export CEDANA_PLUGINS_STREAMER_VERSION
           fi
 
           # Map platform names to provider names

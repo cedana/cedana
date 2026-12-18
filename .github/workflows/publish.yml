@@ -88,7 +88,7 @@ jobs:
       - name: Create tarballs
         run: |
           tar -czf cedana-${{ matrix.arch }}.tar.gz cedana
-          find -maxdepth 1 -type f -name "libcedana*.so" -exec sh -c 'f="{}"; base=$(basename "$f" .so); tar -czf "${base}-${{ matrix.arch }}.tar.gz" "$f"' \;
+          find . -maxdepth 1 -type f -name "libcedana*.so" -exec sh -c 'base=$(basename "$1" .so); tar -czf "${base}-${{ matrix.arch }}.tar.gz" "$1"' _ {} \;
 
       - name: Create release
         if: matrix.arch == 'amd64'

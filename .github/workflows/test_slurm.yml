@@ -271,7 +271,8 @@ jobs:
           source test/helpers/slurm_setup.bash
 
           SLURM_TAG="${{ fromJSON(inputs.slurm_versions)[0] }}"
-          export SLURM_VERSION="$(echo "$SLURM_TAG" | sed 's/^slurm-//; s/-[0-9]*$//; s/-/./g')"
+          SLURM_VERSION="$(echo "$SLURM_TAG" | sed 's/^slurm-//; s/-[0-9]*$//; s/-/./g')"
+          export SLURM_VERSION
           NODE_IMAGE="cedana/cedana-slurm-node:${SLURM_TAG}${{ inputs.slurm_node_suffix }}"
           if docker pull -q "$NODE_IMAGE"; then
             export SLURM_BASE_IMAGE="$NODE_IMAGE"
@@ -281,13 +282,15 @@ jobs:
           fi
 
           if [ -f /tmp/propagator-image-name/name.txt ]; then
-            export CEDANA_SPOKE_IMAGE="$(head -n 1 /tmp/propagator-image-name/name.txt)@sha256:$(ls /tmp/propagator-digests | head -n 1)"
+            CEDANA_SPOKE_IMAGE="$(head -n 1 /tmp/propagator-image-name/name.txt)@sha256:$(ls /tmp/propagator-digests | head -n 1)"
+            export CEDANA_SPOKE_IMAGE
           else
             export CEDANA_SPOKE_IMAGE=cedana/cedana-propagator-test:main
           fi
           docker pull -q "$CEDANA_SPOKE_IMAGE"
           if [ -f /tmp/ui-image-name/name.txt ]; then
-            export CEDANA_UI_IMAGE="$(head -n 1 /tmp/ui-image-name/name.txt)@sha256:$(ls /tmp/ui-digests | head -n 1)"
+            CEDANA_UI_IMAGE="$(head -n 1 /tmp/ui-image-name/name.txt)@sha256:$(ls /tmp/ui-digests | head -n 1)"
+            export CEDANA_UI_IMAGE
           else
             export CEDANA_UI_IMAGE=cedana/cedana-ui-test:main
           fi
@@ -640,7 +643,8 @@ jobs:
           source test/helpers/slurm_setup.bash
 
           # slurm-25-11-5-1 -> 25.11.5, the version the ansible role builds from source.
-          export SLURM_VERSION="$(echo '${{ matrix.slurm }}' | sed 's/^slurm-//; s/-[0-9]*$//; s/-/./g')"
+          SLURM_VERSION="$(echo '${{ matrix.slurm }}' | sed 's/^slurm-//; s/-[0-9]*$//; s/-/./g')"
+          export SLURM_VERSION
 
           NODE_IMAGE="cedana/cedana-slurm-node:${{ matrix.slurm }}${{ inputs.slurm_node_suffix }}"
           if docker pull -q "$NODE_IMAGE"; then
@@ -651,13 +655,15 @@ jobs:
           fi
 
           if [ -f /tmp/propagator-image-name/name.txt ]; then
-            export CEDANA_SPOKE_IMAGE="$(head -n 1 /tmp/propagator-image-name/name.txt)@sha256:$(ls /tmp/propagator-digests | head -n 1)"
+            CEDANA_SPOKE_IMAGE="$(head -n 1 /tmp/propagator-image-name/name.txt)@sha256:$(ls /tmp/propagator-digests | head -n 1)"
+            export CEDANA_SPOKE_IMAGE
           else
             export CEDANA_SPOKE_IMAGE=cedana/cedana-propagator-test:main
           fi
           docker pull -q "$CEDANA_SPOKE_IMAGE"
           if [ -f /tmp/ui-image-name/name.txt ]; then
-            export CEDANA_UI_IMAGE="$(head -n 1 /tmp/ui-image-name/name.txt)@sha256:$(ls /tmp/ui-digests | head -n 1)"
+            CEDANA_UI_IMAGE="$(head -n 1 /tmp/ui-image-name/name.txt)@sha256:$(ls /tmp/ui-digests | head -n 1)"
+            export CEDANA_UI_IMAGE
           else
             export CEDANA_UI_IMAGE=cedana/cedana-ui-test:main
           fi

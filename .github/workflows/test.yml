@@ -509,7 +509,6 @@ jobs:
     secrets: inherit
     with:
       ref: ${{ inputs.ref }}
-      test_image: ${{ inputs.test_image }}
       test_image_cuda: ${{ inputs.test_image_cuda }}
       debug: ${{ inputs.debug }}
       large: ${{ inputs.large }}
