@@ -38,15 +38,15 @@ func TestLaunchHolderWithoutCapabilities(t *testing.T) {
 		// of the job in each mode, so only a non-root engine is meaningful here.
 		t.Skip("run as a non-root user with inheritable and ambient capabilities")
 	}
-	origBundle, origRec := criuBundleDir, recordDir
-	defer func() { criuBundleDir, recordDir = origBundle, origRec }()
+	origHelper, origRec := apptainerHelperDir, recordDir
+	defer func() { apptainerHelperDir, recordDir = origHelper, origRec }()
 	tmp := t.TempDir()
 	recordDir = tmp
-	criuBundleDir = filepath.Join(tmp, "bundle")
-	if err := os.MkdirAll(criuBundleDir, 0o755); err != nil {
+	apptainerHelperDir = filepath.Join(tmp, "apptainer-helper")
+	if err := os.MkdirAll(apptainerHelperDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(criuBundleDir, "holder-pause"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(apptainerHelperDir, "holder-pause"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	// The apptainer of the test writes its capability lines, then signals readiness.

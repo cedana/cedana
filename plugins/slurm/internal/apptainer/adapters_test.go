@@ -217,9 +217,9 @@ func TestRewriteHolderOverlayArgsAndStageOverlay(t *testing.T) {
 }
 
 func TestStartHolderForRestoreLifecycle(t *testing.T) {
-	origNs, origBundle, origRec := nsenterPath, criuBundleDir, recordDir
+	origNs, origHelper, origRec := nsenterPath, apptainerHelperDir, recordDir
 	defer func() {
-		nsenterPath, criuBundleDir, recordDir = origNs, origBundle, origRec
+		nsenterPath, apptainerHelperDir, recordDir = origNs, origHelper, origRec
 	}()
 
 	tmp := t.TempDir()
@@ -228,11 +228,11 @@ func TestStartHolderForRestoreLifecycle(t *testing.T) {
 	if err := os.WriteFile(nsenterPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	criuBundleDir = filepath.Join(tmp, "bundle")
-	if err := os.MkdirAll(criuBundleDir, 0o755); err != nil {
+	apptainerHelperDir = filepath.Join(tmp, "apptainer-helper")
+	if err := os.MkdirAll(apptainerHelperDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(criuBundleDir, "holder-pause"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(apptainerHelperDir, "holder-pause"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 

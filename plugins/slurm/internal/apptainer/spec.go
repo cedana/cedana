@@ -18,10 +18,10 @@ import (
 )
 
 const (
-	containerSpecFile    = "apptainer_container.json"
-	defaultNsenterPath   = "/usr/libexec/cedana/cedana-nsenter"
-	defaultCriuBundleDir = "/usr/libexec/cedana/criu-bundle"
-	defaultRecordDir     = "/tmp"
+	containerSpecFile         = "apptainer_container.json"
+	defaultNsenterPath        = "/usr/libexec/cedana/cedana-nsenter"
+	defaultApptainerHelperDir = "/usr/libexec/cedana/apptainer-helper"
+	defaultRecordDir          = "/tmp"
 )
 
 var (

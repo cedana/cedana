@@ -175,7 +175,7 @@ func launchHolderWithGPU(ctx context.Context, spec *containerSpec, stageDir stri
 	if err != nil {
 		return nil, err
 	}
-	holderPause := filepath.Join(criuBundleDir, "holder-pause")
+	holderPause := filepath.Join(apptainerHelperDir, "holder-pause")
 	if _, err := os.Stat(holderPause); err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition,
 			"Apptainer holder helper %s is missing (run cedana-slurm setup on this node): %v", holderPause, err)
@@ -202,7 +202,7 @@ func launchHolderWithGPU(ctx context.Context, spec *containerSpec, stageDir stri
 	containerReadyFile := filepath.Join(containerReadyDir, "pid")
 
 	holderArgs = append(holderArgs,
-		"-B", criuBundleDir+":"+containerBundleDir+":ro",
+		"-B", apptainerHelperDir+":"+containerBundleDir+":ro",
 		"-B", readyDir+":"+containerReadyDir,
 		spec.ImagePath,
 		containerHolderPause,

@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -31,14 +33,17 @@ type nsenterRecord struct {
 	Args        []string
 	Env         map[string]string
 	ImagesDir   string
+	Root        string
 	ConfigFile  string
 	Config      string
 	Seals       int
 	External    []string
 	RstSibling  bool
 	CkptFDPath  string
+	RootFDPath  string
 	ReqType     string
 	ExtraConfig []string
+	PgidEqPid   bool
 }
 
 func fakeNsenter(mode string) int {
@@ -49,9 +54,17 @@ func fakeNsenter(mode string) int {
 	}
 	swrkFD, _ := strconv.Atoi(args[sep+2])
 	rec := nsenterRecord{Args: args, Env: map[string]string{}}
-	for _, k := range []string{"CEDANA_NSENTER_CKPT_FD", "CEDANA_NSENTER_CONF_FD", "CEDANA_NSENTER_REPORT_FD"} {
+	for _, k := range []string{
+		"CEDANA_NSENTER_CKPT_FD",
+		"CEDANA_NSENTER_CONF_FD",
+		"CEDANA_NSENTER_ROOT_FD",
+		"CEDANA_NSENTER_OP",
+		"CEDANA_NSENTER_REPORT_FD",
+	} {
 		rec.Env[k] = os.Getenv(k)
 	}
+	pgid, _ := unix.Getpgid(0)
+	rec.PgidEqPid = (pgid == os.Getpid())
 	conn, err := net.FileConn(os.NewFile(uintptr(swrkFD), "srv"))
 	if err != nil {
 		return 3
@@ -67,7 +80,7 @@ func fakeNsenter(mode string) int {
 	}
 	rec.ReqType = req.GetType().String()
 	o := req.GetOpts()
-	rec.ImagesDir, rec.ConfigFile, rec.External, rec.RstSibling = o.GetImagesDir(), o.GetConfigFile(), o.External, o.GetRstSibling()
+	rec.ImagesDir, rec.Root, rec.ConfigFile, rec.External, rec.RstSibling = o.GetImagesDir(), o.GetRoot(), o.GetConfigFile(), o.External, o.GetRstSibling()
 	if cfg := os.Getenv("CEDANA_NSENTER_CONF_FD"); cfg != "" {
 		fd, _ := strconv.Atoi(cfg)
 		rec.Seals, _ = unix.FcntlInt(uintptr(fd), unix.F_GET_SEALS, 0)
@@ -79,6 +92,9 @@ func fakeNsenter(mode string) int {
 	if ck := os.Getenv("CEDANA_NSENTER_CKPT_FD"); ck != "" {
 		rec.CkptFDPath, _ = os.Readlink("/proc/self/fd/" + ck)
 		rec.ExtraConfig, _ = filepath.Glob(filepath.Join(rec.CkptFDPath, "cedana-criu-external-*.conf"))
+	}
+	if rt := os.Getenv("CEDANA_NSENTER_ROOT_FD"); rt != "" {
+		rec.RootFDPath, _ = os.Readlink("/proc/self/fd/" + rt)
 	}
 	if b, err := json.Marshal(rec); err == nil {
 		_ = os.WriteFile(os.Getenv("CEDANA_TEST_RECORD"), b, 0o600)
@@ -132,7 +148,7 @@ func fakeWrapped(t *testing.T, mode string, namespaces ...string) (*criu_client.
 	if len(namespaces) == 0 {
 		namespaces = []string{"mnt"}
 	}
-	c.SetLauncher(newNsenterLauncher(os.Args[0], 1234, ckpt, "/dev/shm/.cedana-abc", namespaces, nil))
+	c.SetLauncher(newNsenterLauncher(os.Args[0], 1234, ckpt, namespaces, nil))
 	return c, ckpt, record
 }
 
@@ -150,18 +166,18 @@ func readNsenterRecord(t *testing.T, path string) nsenterRecord {
 }
 
 func TestNsenterLauncherCommandAndReqTypes(t *testing.T) {
-	l := newNsenterLauncher("/usr/libexec/cedana/cedana-nsenter", 1234, "/host/ckpt", "/dev/shm/.cedana-abc", []string{"mnt"}, nil)
+	l := newNsenterLauncher("/usr/libexec/cedana/cedana-nsenter", 1234, "/host/ckpt", []string{"mnt"}, nil)
 	bin, args := l.swrkCommand(3)
 	if bin != "/usr/libexec/cedana/cedana-nsenter" {
 		t.Fatalf("bin=%q", bin)
 	}
-	wantPhase1 := []string{"1234", "/host/ckpt", "/dev/shm/.cedana-abc", "--", "swrk", "3"}
+	wantPhase1 := []string{"1234", "/host/ckpt", "--", "swrk", "3"}
 	if !slices.Equal(args, wantPhase1) {
 		t.Fatalf("phase1 args=%v want %v", args, wantPhase1)
 	}
 
 	nsSpec := &namespaceSpec{PID: true, ContainerRootPID: 30, Fakeroot: true}
-	l2 := newNsenterLauncher("/usr/libexec/cedana/cedana-nsenter", 1234, "/host/ckpt", "/dev/shm/.cedana-abc", []string{"user", "net", "ipc", "uts", "pid", "mnt"}, nsSpec)
+	l2 := newNsenterLauncher("/usr/libexec/cedana/cedana-nsenter", 1234, "/host/ckpt", []string{"user", "net", "ipc", "uts", "pid", "mnt"}, nsSpec)
 	if l2.targetPIDOverride != 30 {
 		t.Fatalf("targetPIDOverride=%d want 30", l2.targetPIDOverride)
 	}
@@ -169,15 +185,15 @@ func TestNsenterLauncherCommandAndReqTypes(t *testing.T) {
 		t.Fatal("expected launcher to report entered namespaces")
 	}
 	_, args = l2.swrkCommand(4)
-	wantPhase2 := []string{"1234", "/host/ckpt", "/dev/shm/.cedana-abc", "user,net,ipc,uts,pid,mnt", "--", "swrk", "4"}
+	wantPhase2 := []string{"1234", "/host/ckpt", "user,net,ipc,uts,pid,mnt", "--", "swrk", "4"}
 	if !slices.Equal(args, wantPhase2) {
 		t.Fatalf("phase2 args=%v want %v", args, wantPhase2)
 	}
 	if isWrappedReqType(criu_proto.CriuReqType_VERSION) {
 		t.Fatal("VERSION must not be wrapped by cedana-nsenter")
 	}
-	if !isWrappedReqType(criu_proto.CriuReqType_DUMP) || !isWrappedReqType(criu_proto.CriuReqType_RESTORE) {
-		t.Fatal("DUMP and RESTORE must be wrapped")
+	if !isWrappedReqType(criu_proto.CriuReqType_DUMP) || !isWrappedReqType(criu_proto.CriuReqType_PRE_DUMP) || !isWrappedReqType(criu_proto.CriuReqType_RESTORE) {
+		t.Fatal("DUMP, PRE_DUMP, and RESTORE must be wrapped")
 	}
 }
 
@@ -191,11 +207,21 @@ func TestWrappedDumpUsesDescriptors(t *testing.T) {
 		t.Fatalf("Dump: %v", err)
 	}
 	r := readNsenterRecord(t, record)
-	if r.Env["CEDANA_NSENTER_CKPT_FD"] != "4" || r.Env["CEDANA_NSENTER_CONF_FD"] != "5" || r.Env["CEDANA_NSENTER_REPORT_FD"] != "" {
+	if r.Env["CEDANA_NSENTER_CKPT_FD"] != "4" ||
+		r.Env["CEDANA_NSENTER_CONF_FD"] != "5" ||
+		r.Env["CEDANA_NSENTER_ROOT_FD"] != "6" ||
+		r.Env["CEDANA_NSENTER_OP"] != "dump" ||
+		r.Env["CEDANA_NSENTER_REPORT_FD"] != "" {
 		t.Fatalf("env %v", r.Env)
 	}
-	if r.ImagesDir != "/proc/self/fd/4" || r.ConfigFile != "/proc/self/fd/5" {
-		t.Fatalf("ImagesDir=%q ConfigFile=%q", r.ImagesDir, r.ConfigFile)
+	if r.ImagesDir != "/proc/self/fd/4" || r.ConfigFile != "/proc/self/fd/5" || r.Root != "/proc/self/fd/6" {
+		t.Fatalf("ImagesDir=%q ConfigFile=%q Root=%q", r.ImagesDir, r.ConfigFile, r.Root)
+	}
+	if r.RootFDPath != os.DevNull {
+		t.Fatalf("root placeholder fd 6 is %q, want %q", r.RootFDPath, os.DevNull)
+	}
+	if !r.PgidEqPid {
+		t.Fatalf("expected cedana-nsenter to run with Setpgid=true (pgid == pid)")
 	}
 	if r.CkptFDPath != ckpt {
 		t.Fatalf("descriptor 4 is %q, want %q", r.CkptFDPath, ckpt)
@@ -210,8 +236,8 @@ func TestWrappedDumpUsesDescriptors(t *testing.T) {
 	if len(r.ExtraConfig) != 0 {
 		t.Fatalf("configuration files in the images directory: %v", r.ExtraConfig)
 	}
-	if opts.GetImagesDir() != ckpt {
-		t.Fatalf("the caller's ImagesDir changed to %q", opts.GetImagesDir())
+	if opts.GetImagesDir() != ckpt || opts.GetRoot() != "" {
+		t.Fatalf("the caller's opts mutated: ImagesDir=%q Root=%q", opts.GetImagesDir(), opts.GetRoot())
 	}
 }
 
@@ -228,8 +254,12 @@ func TestWrappedRestoreReturnsThePayload(t *testing.T) {
 		t.Fatalf("Restore: %v", err)
 	}
 	r := readNsenterRecord(t, record)
-	if r.Env["CEDANA_NSENTER_REPORT_FD"] != "6" || !r.RstSibling {
-		t.Fatalf("env %v RstSibling %v", r.Env, r.RstSibling)
+	if r.Env["CEDANA_NSENTER_ROOT_FD"] != "6" ||
+		r.Env["CEDANA_NSENTER_OP"] != "restore" ||
+		r.Env["CEDANA_NSENTER_REPORT_FD"] != "7" ||
+		r.Root != "/proc/self/fd/6" ||
+		!r.RstSibling || !r.PgidEqPid {
+		t.Fatalf("env %v Root=%q RstSibling=%v PgidEqPid=%v", r.Env, r.Root, r.RstSibling, r.PgidEqPid)
 	}
 	pid, proc := c.RestoredProcess(resp)
 	if int(pid) != int(resp.GetPid()) || proc == nil {
@@ -382,4 +412,54 @@ func TestNsenterSessionHostPID(t *testing.T) {
 		t.Fatalf("without pid ns: HostPID=%d err=%v, want 5003 unchanged", got, err)
 	}
 	var _ criu_client.SwrkPIDTranslator = withPID
+}
+
+func TestTerminateWrapperSendsTermThenEscalatesToKillPgid(t *testing.T) {
+	origGrace := nsenterTermGrace
+	nsenterTermGrace = 150 * time.Millisecond
+	defer func() { nsenterTermGrace = origGrace }()
+
+	// Case 1: process handles SIGTERM cleanly before escalation.
+	termMarker := filepath.Join(t.TempDir(), "got-term")
+	cmd1 := exec.Command("/bin/sh", "-c", fmt.Sprintf("trap 'echo term > %q; exit 0' TERM; while true; do sleep 0.05; done", termMarker))
+	cmd1.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd1.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	terminateWrapper(cmd1.Process)
+	b, err := os.ReadFile(termMarker)
+	if err != nil || strings.TrimSpace(string(b)) != "term" {
+		t.Fatalf("expected SIGTERM handler to run before escalation; file=%q err=%v", string(b), err)
+	}
+
+	// Case 2: process ignores SIGTERM and spawns a child in its process group ->
+	// terminateWrapper escalates to SIGKILL -pgid, killing both parent and child.
+	childPIDFile := filepath.Join(t.TempDir(), "child.pid")
+	cmd2 := exec.Command("/bin/sh", "-c", fmt.Sprintf("trap '' TERM; sleep 60 & echo $! > %q; wait", childPIDFile))
+	cmd2.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd2.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var childPID int
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, err := os.ReadFile(childPIDFile); err == nil {
+			if p, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && p > 1 {
+				childPID = p
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if childPID == 0 {
+		_ = syscall.Kill(-cmd2.Process.Pid, syscall.SIGKILL)
+		t.Fatal("background child did not record PID")
+	}
+	terminateWrapper(cmd2.Process)
+	time.Sleep(50 * time.Millisecond)
+	if err := syscall.Kill(childPID, 0); err == nil {
+		_ = syscall.Kill(childPID, syscall.SIGKILL)
+		t.Fatalf("background child %d survived SIGKILL -pgid escalation", childPID)
+	}
 }

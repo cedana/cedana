@@ -17,17 +17,16 @@ import (
 	"github.com/cedana/cedana/pkg/overlay"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/plugins/slurm/internal/credentials"
-	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
 var (
-	nsenterPath     = defaultNsenterPath
-	criuBundleDir   = defaultCriuBundleDir
-	starterWaitMax  = 5 * time.Second
-	signalProcessFn = syscall.Kill
+	nsenterPath        = defaultNsenterPath
+	apptainerHelperDir = defaultApptainerHelperDir
+	starterWaitMax     = 5 * time.Second
+	signalProcessFn    = syscall.Kill
 )
 
 func waitProcExit(pid uint32, timeout time.Duration) {
@@ -126,7 +125,6 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 			return nil, status.Errorf(codes.InvalidArgument, "invalid Apptainer payload PID %d", pid)
 		}
 
-		stageBase := fmt.Sprintf("/dev/shm/.cedana-%s", uuid.NewString()[:12])
 		hostCkptDir := req.GetCriu().GetImagesDir()
 		ownerUID, err := readProcRealUID(pid)
 		if err != nil {
@@ -138,7 +136,7 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 			return nil, err
 		}
 
-		opts.CRIU.SetLauncher(newNsenterLauncher(nsenterPath, targetPID, hostCkptDir, stageBase, nsList, nsSpec))
+		opts.CRIU.SetLauncher(newNsenterLauncher(nsenterPath, targetPID, hostCkptDir, nsList, nsSpec))
 
 		log.Info().
 			Uint32("payload_pid", pid).

@@ -2,14 +2,12 @@ package apptainer
 
 import (
 	"context"
-	"fmt"
 	"os"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/channel"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/types"
-	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -81,8 +79,7 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 
 		// The restore engine has the UID of the job in each mode.
 		nsList := spec.Namespaces.MaskListFor(uint32(os.Getuid()), uint32(os.Getuid()))
-		stageBase := fmt.Sprintf("/dev/shm/.cedana-%s", uuid.NewString()[:12])
-		opts.CRIU.SetLauncher(newNsenterLauncher(nsenterPath, holderPIDInt, req.GetCriu().GetImagesDir(), stageBase, nsList, spec.Namespaces))
+		opts.CRIU.SetLauncher(newNsenterLauncher(nsenterPath, holderPIDInt, req.GetCriu().GetImagesDir(), nsList, spec.Namespaces))
 
 		log.Info().
 			Uint32("holder_pid", holder.PID).

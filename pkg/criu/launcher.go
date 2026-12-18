@@ -19,6 +19,7 @@ type SwrkCommand struct {
 	Env        []string
 	ExtraFiles []*os.File
 	Detached   bool
+	Setpgid    bool
 }
 
 // SwrkLauncher customizes how Criu spawns and communicates with criu swrk
@@ -169,7 +170,9 @@ func (c *Criu) buildSwrkCmd(
 	}
 	cmd.Env = append(criuEnv(), spec.Env...)
 	cmd.ExtraFiles = append(append(extraFiles, srv), spec.ExtraFiles...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Setpgid: spec.Setpgid,
+	}
 	if !spec.Detached {
 		cmd.SysProcAttr.Pdeathsig = syscall.SIGKILL // kill even if server dies suddenly
 	}
