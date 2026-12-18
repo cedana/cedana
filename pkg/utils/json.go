@@ -6,8 +6,6 @@ import (
 	"os"
 
 	"github.com/spf13/afero"
-	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
 )
 
 func SaveJSONToFile(data any, path string, fs ...afero.Fs) error {
@@ -62,26 +60,4 @@ func LoadJSONFromFile(path string, data any, fs ...afero.Fs) error {
 	}
 
 	return nil
-}
-
-func ProtoToJSON(payload any) string {
-	if payload == nil {
-		return "null"
-	}
-
-	protoMsg, ok := payload.(proto.Message)
-	if !ok {
-		return fmt.Sprintf("%+v", payload)
-	}
-
-	marshaler := protojson.MarshalOptions{
-		EmitUnpopulated: true,
-		Indent:          "  ",
-	}
-	jsonData, err := marshaler.Marshal(protoMsg)
-	if err != nil {
-		return fmt.Sprintf("Error marshaling to JSON: %v", err)
-	}
-
-	return string(jsonData)
 }

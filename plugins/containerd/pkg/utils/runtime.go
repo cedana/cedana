@@ -4,7 +4,6 @@ import (
 	"context"
 	"path/filepath"
 	"regexp"
-	"strings"
 
 	containerd_proto "buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/containerd"
 	"github.com/cedana/cedana/plugins/containerd/internal/defaults"
@@ -116,13 +115,6 @@ func RootFromPlugin(plugin, namespace string) string {
 func RootFromRuntime(runtime, namespace string) string {
 	plugin := PluginForRuntime(runtime)
 	return RootFromPlugin(plugin, namespace)
-}
-
-// Extract the namespace from the root path
-// E.g. /run/containerd/runc/default -> default
-func NamespaceFromRoot(root string) string {
-	parts := strings.Split(root, "/")
-	return parts[len(parts)-1]
 }
 
 func Runtime(container *containerd_proto.Containerd) string {

@@ -45,6 +45,7 @@ func New(ctx context.Context, description ...any) (*Cedana, error) {
 
 	gpuManager, err := gpu.NewSimpleManager(ctx, wg, pluginManager)
 	if err != nil {
+		cancel()
 		return nil, fmt.Errorf("failed to create GPU manager: %w", err)
 	}
 

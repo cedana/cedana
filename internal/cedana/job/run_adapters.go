@@ -37,12 +37,18 @@ func Manage(jobs Manager) types.Adapter[types.Run] {
 			job.SetLog(req.Log)
 			job.SetDetails(req.Details)
 
-			// Create child lifetime context, so we have cancellation ability over started process
-			lifetime, cancel := context.WithCancel(opts.Lifetime)
-			opts.Lifetime = lifetime
+			// A process this starts gets a child lifetime, so it can be cancelled on its own. An
+			// existing process was not started here, so it keeps the parent's.
+			cancel := func() {}
+			if req.Action == daemon.RunAction_START_NEW {
+				var lifetime context.Context
+				lifetime, cancel = context.WithCancel(opts.Lifetime)
+				opts.Lifetime = lifetime
+			}
 
 			code, err = next(ctx, opts, resp, req)
 			if err != nil {
+				cancel()
 				jobs.Delete(job.JID)
 				return nil, err
 			}
@@ -51,12 +57,11 @@ func Manage(jobs Manager) types.Adapter[types.Run] {
 
 			err = jobs.Manage(opts.Lifetime, job.JID, resp.PID, code())
 			if err != nil {
-				if req.Action == daemon.RunAction_START_NEW { // we don't want to cancel if manage was called for an existing process
-					cancel()
-				}
+				cancel()
 				jobs.Delete(job.JID)
 				return nil, status.Errorf(codes.Internal, "failed to manage job: %v", err)
 			}
+			go func() { <-jobs.Done(job.JID); cancel() }() // once the job and its cleanup are done
 
 			return code, nil
 		}

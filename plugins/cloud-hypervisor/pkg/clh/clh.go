@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -28,9 +27,7 @@ const (
 	persistJson = "persist.json"
 )
 
-type CloudHypervisorVM struct {
-	fdStore sync.Map
-}
+type CloudHypervisorVM struct{}
 
 type SnapshotRequest struct {
 	DestinationURL string `json:"destination_url"`
@@ -264,9 +261,4 @@ func (u *CloudHypervisorVM) Resume(vmSocketPath string) error {
 func (u *CloudHypervisorVM) GetPID(vmSocketPath string) (uint32, error) {
 	// TODO BS unimplemented
 	return 0, nil
-}
-
-// NewUnixSocketVMSnapshot creates a new UnixSocketVMSnapshot with the given socket path
-func NewUnixSocketVMSnapshot(socketPath string) *CloudHypervisorVM {
-	return &CloudHypervisorVM{}
 }

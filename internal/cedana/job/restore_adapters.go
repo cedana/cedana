@@ -102,6 +102,7 @@ func ManageRestore(jobs Manager) types.Adapter[types.Restore] {
 				cancel()
 				return nil, status.Errorf(codes.Internal, "failed to manage restored job: %v", err)
 			}
+			go func() { <-jobs.Done(jid); cancel() }() // once the job and its cleanup are done
 
 			return code, nil
 		}

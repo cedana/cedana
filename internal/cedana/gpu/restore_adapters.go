@@ -18,7 +18,6 @@ import (
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
-	"github.com/google/uuid"
 	"github.com/moby/sys/mountinfo"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/afero"
@@ -420,49 +419,6 @@ func InterceptionRestore(next types.Restore) types.Restore {
 		}
 
 		log.Info().Str("plugin", "gpu").Str("ID", id).Str("type", t).Msg("restoring GPU interception")
-
-		return next(ctx, opts, resp, req)
-	}
-}
-
-// Adapter that restores GPU tracing to the request based on the job type.
-// Each plugin must implement its own support for restoring GPU tracing.
-func TracingRestore(next types.Restore) types.Restore {
-	return func(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req *daemon.RestoreReq) (code func() <-chan int, err error) {
-		id, ok := ctx.Value(keys.GPU_ID_CONTEXT_KEY).(string) // Try to use existing ID
-		if !ok {
-			id = uuid.New().String()
-			ctx = context.WithValue(ctx, keys.GPU_ID_CONTEXT_KEY, id)
-		}
-
-		plugin := opts.Plugins.Get("gpu/tracer")
-		if !plugin.IsInstalled() {
-			return nil, status.Errorf(codes.FailedPrecondition, "Please install the GPU/tracer plugin for GPU tracing support")
-		}
-
-		logDir, err := EnsureLogDir(id, req.UID, req.GID)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to ensure GPU log dir: %v", err)
-		}
-
-		ctx = context.WithValue(ctx, keys.GPU_LOG_DIR_CONTEXT_KEY, logDir)
-
-		t := req.GetType()
-		switch t {
-		case "process":
-			// Nothing to do
-		default:
-			// Use plugin-specific handler
-			features.GPUTracingRestore.IfAvailable(func(
-				name string,
-				pluginTracing types.Adapter[types.Restore],
-			) error {
-				next = next.With(pluginTracing)
-				return nil
-			}, t)
-		}
-
-		log.Info().Str("plugin", "gpu/tracer").Str("ID", id).Str("type", t).Msg("restoring GPU tracing")
 
 		return next(ctx, opts, resp, req)
 	}
