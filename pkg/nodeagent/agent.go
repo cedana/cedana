@@ -70,10 +70,20 @@ type Agent struct {
 	Credentials credentials.PerRPCCredentials
 
 	send           func(*apiv1.NodeMessage) error // of the stream held now, one message at a time; nil between streams
-	mu             sync.Mutex                     // guards send, cancels and checkpointable; not held while sending
+	mu             sync.Mutex                     // guards all below but telling; not held while sending
 	telling        sync.Mutex                     // the spoke hears what the node can checkpoint in order; taken before mu
 	cancels        map[string]context.CancelFunc
 	checkpointable []string // what the node last said it can checkpoint; nil when its platform does not say
+	seq            uint64   // of the last report
+	unacked        map[uint64]*unacked
+	restoring      map[string]bool // the restore reports sent and not yet acknowledged, by file
+}
+
+// A report the spoke has not acknowledged yet.
+type unacked struct {
+	msg   *apiv1.NodeMessage
+	until time.Time // past it, the spoke has given up on what it reports
+	acked func()    // nil, or what to do once the spoke has it
 }
 
 // Run holds the stream to the spoke at address until it breaks or ctx is done. The spoke must
@@ -138,12 +148,13 @@ func (a *Agent) Supervise(ctx context.Context, address, caPath string) {
 	}
 }
 
-// How long the agent keeps trying to report, across streams: about as long as the spoke waits for
-// a node before it gives the operation up.
+// How long the agent keeps a report the spoke has not acknowledged, across streams: about as long
+// as the spoke waits for a node before it gives the operation up.
 const REPORT_FOR = 10 * time.Minute
 
-// Serve says hello and then does the work that arrives, until recv fails. It does not wait for
-// work in flight: that goes on, under ctx, and reports on the stream held when it ends.
+// Serve says hello, sends again every report the spoke has not acknowledged, and then does the
+// work that arrives, until recv fails. It does not wait for work in flight: that goes on, under
+// ctx, and reports on the stream held when it ends.
 func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, recv func() (*apiv1.Work, error)) error {
 	hello := apiv1.NodeHello_builder{
 		Node: a.Node, Versions: map[string]string{"cedana": version.Version}, Parts: a.parts(ctx), RestoreReports: true,
@@ -175,6 +186,7 @@ func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, 
 	if a.cancels == nil {
 		a.cancels = map[string]context.CancelFunc{}
 	}
+	again := a.keptReports()
 	a.mu.Unlock()
 	a.telling.Unlock()
 	defer func() {
@@ -182,10 +194,19 @@ func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, 
 		a.send = nil
 		a.mu.Unlock()
 	}()
+	for _, msg := range again {
+		if err := send(msg); err != nil {
+			return err
+		}
+	}
 	for {
 		work, err := recv()
 		if err != nil {
 			return err
+		}
+		if seq := work.GetAck(); seq != 0 {
+			a.acked(seq)
+			continue
 		}
 		id := work.GetOperation().GetId()
 		switch {
@@ -237,8 +258,8 @@ func (a *Agent) SetCheckpointable(workloadIDs []string) {
 const RESTORE_REPORTS_KEPT = 24 * time.Hour
 
 // Restores sends the spoke what this node's runtime reported of each restore it ran
-// (restorereport), and removes each report once sent, until ctx is done. Reports wait while there
-// is no stream.
+// (restorereport), and removes each report once the spoke has it, until ctx is done. Reports wait
+// while there is no stream.
 func (a *Agent) Restores(ctx context.Context) {
 	for {
 		files, _ := restorereport.Pending(a.RestoreReports)
@@ -249,15 +270,27 @@ func (a *Agent) Restores(ctx context.Context) {
 				os.Remove(f)
 				continue
 			}
+			a.mu.Lock()
+			sent := a.restoring[f]
+			a.mu.Unlock()
 			if time.Since(r.StartedAt) > RESTORE_REPORTS_KEPT {
-				log.Warn().Str("operation_id", r.Operation).Msg("a restore report was never sent; removed")
-				os.Remove(f)
+				log.Warn().Str("operation_id", r.Operation).Msg("a restore report never reached the spoke; removed")
+				a.restored(f)
 				continue
 			}
-			if a.sendNow(apiv1.NodeMessage_builder{Operation: restoreOperation(r)}.Build()) == nil {
-				log.Info().Str("operation_id", r.Operation).Str("task", r.Task).Str("outcome", r.Outcome).Msg("restore reported")
-				os.Remove(f)
+			if sent {
+				continue
 			}
+			a.mu.Lock()
+			if a.restoring == nil {
+				a.restoring = map[string]bool{}
+			}
+			a.restoring[f] = true
+			a.mu.Unlock()
+			a.deliver(apiv1.NodeMessage_builder{Operation: restoreOperation(r)}.Build(), r.StartedAt.Add(RESTORE_REPORTS_KEPT), func() {
+				log.Info().Str("operation_id", r.Operation).Str("task", r.Task).Str("outcome", r.Outcome).Msg("restore reported")
+				a.restored(f)
+			})
 		}
 		select {
 		case <-ctx.Done():
@@ -359,9 +392,9 @@ func (a *Agent) finish(ctx context.Context, op *apiv1.Operation, work *apiv1.Che
 		log.Info().Int("tasks", len(dumps)).Msg("checkpoint written")
 	}
 	if c := a.written(ctx, op, work, dumps, err != nil); c != nil {
-		a.report(ctx, apiv1.NodeMessage_builder{Checkpoint: c}.Build())
+		a.report(apiv1.NodeMessage_builder{Checkpoint: c}.Build())
 	}
-	a.report(ctx, apiv1.NodeMessage_builder{Operation: report}.Build())
+	a.report(apiv1.NodeMessage_builder{Operation: report}.Build())
 }
 
 // Labels are what a task's dump keeps in its manifest: once the workload is gone, they say where
@@ -444,20 +477,68 @@ func storageMetrics(dumps []Dumped) (metrics []*apiv1.StorageMetric) {
 	return metrics
 }
 
-// report sends msg on the stream to the spoke, waiting for the next one when there is none: an end
-// the spoke never hears leaves the operation open until its deadline.
-func (a *Agent) report(ctx context.Context, msg *apiv1.NodeMessage) {
-	err := errNotConnected
-	for until := time.Now().Add(REPORT_FOR); time.Now().Before(until) && ctx.Err() == nil; {
-		if err = a.sendNow(msg); err == nil {
-			return
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(2 * time.Second):
+// restored forgets the restore report in file f: the spoke has it, or has given the restore up.
+func (a *Agent) restored(f string) {
+	os.Remove(f)
+	a.mu.Lock()
+	delete(a.restoring, f)
+	a.mu.Unlock()
+}
+
+// report delivers an operation or checkpoint report: an end the spoke never hears leaves the
+// operation open until its deadline.
+func (a *Agent) report(msg *apiv1.NodeMessage) {
+	a.deliver(msg, time.Now().Add(REPORT_FOR), nil)
+}
+
+// deliver sends msg on the stream held now, if there is one, and keeps it until the spoke
+// acknowledges it (then calls acked, if not nil) or until, past which the spoke has given up on
+// it. Serve sends it again on each new stream: a message sent on a stream that broke may never
+// have reached the spoke.
+func (a *Agent) deliver(msg *apiv1.NodeMessage, until time.Time, acked func()) {
+	a.mu.Lock()
+	a.seq++
+	msg.SetSeq(a.seq)
+	if a.unacked == nil {
+		a.unacked = map[uint64]*unacked{}
+	}
+	a.unacked[a.seq] = &unacked{msg: msg, until: until, acked: acked}
+	send := a.send
+	a.mu.Unlock()
+	if send != nil {
+		if err := send(msg); err != nil {
+			log.Debug().Err(err).Uint64("seq", msg.GetSeq()).Msg("report not sent; it is sent again on the next stream")
 		}
 	}
-	log.Error().Err(err).Str("operation_id", msg.GetOperation().GetId()).Msg("could not report to the spoke")
+}
+
+// keptReports are the reports the spoke has not acknowledged, oldest first, to send on a new
+// stream. Those it has given up on are dropped. Called with mu held.
+func (a *Agent) keptReports() []*apiv1.NodeMessage {
+	now := time.Now()
+	seqs := slices.Sorted(maps.Keys(a.unacked))
+	msgs := make([]*apiv1.NodeMessage, 0, len(seqs))
+	for _, seq := range seqs {
+		u := a.unacked[seq]
+		if now.After(u.until) {
+			log.Error().Str("operation_id", u.msg.GetOperation().GetId()).Str("checkpoint_id", u.msg.GetCheckpoint().GetId()).Msg("a report never reached the spoke; dropped")
+			delete(a.unacked, seq)
+			continue
+		}
+		msgs = append(msgs, u.msg)
+	}
+	return msgs
+}
+
+// acked forgets the report with seq: the spoke has it.
+func (a *Agent) acked(seq uint64) {
+	a.mu.Lock()
+	u := a.unacked[seq]
+	delete(a.unacked, seq)
+	a.mu.Unlock()
+	if u != nil && u.acked != nil {
+		u.acked()
+	}
 }
 
 // sendNow sends msg on the stream held now, if there is one.

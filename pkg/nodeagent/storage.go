@@ -24,7 +24,11 @@ import (
 // How many manifests are read from storage at a time.
 const SCAN_PARALLELISM = 16
 
-// storage does the work in checkpoint storage and answers once.
+// How many checkpoints one answer to a scan carries: a directory's whole list in one message
+// could outgrow what the spoke takes.
+const SCAN_PAGE = 200
+
+// storage does the work in checkpoint storage and answers: once, or for a scan, a page at a time.
 func (a *Agent) storage(ctx context.Context, work *apiv1.StorageWork) {
 	result := apiv1.StorageResult_builder{Id: work.GetId()}.Build()
 	var err error
@@ -37,7 +41,15 @@ func (a *Agent) storage(ctx context.Context, work *apiv1.StorageWork) {
 		result.SetDirectory(dir)
 		var manifests []*daemon.Manifest
 		manifests, err = a.manifests(ctx, dir)
-		result.SetCheckpoints(checkpointsOf(a.Node, manifests))
+		checkpoints := checkpointsOf(a.Node, manifests)
+		for len(checkpoints) > SCAN_PAGE {
+			page := apiv1.StorageResult_builder{Id: work.GetId(), Directory: dir, Checkpoints: checkpoints[:SCAN_PAGE], More: true}.Build()
+			if !a.answer(page) {
+				return
+			}
+			checkpoints = checkpoints[SCAN_PAGE:]
+		}
+		result.SetCheckpoints(checkpoints)
 	case work.HasDelete():
 		for _, path := range work.GetDelete().GetPaths() {
 			// Gone already is what was asked for.
@@ -67,7 +79,18 @@ func (a *Agent) storage(ctx context.Context, work *apiv1.StorageWork) {
 		result.SetError(err.Error())
 		log.Error().Err(err).Str("work_id", work.GetId()).Msg("storage work failed")
 	}
-	a.report(ctx, apiv1.NodeMessage_builder{Storage: result}.Build())
+	a.answer(result)
+}
+
+// answer sends the spoke an answer to its storage work, on the stream held now: the spoke asked on
+// that stream and waits only so long, so an answer is not kept for the next. It reports whether it
+// was sent.
+func (a *Agent) answer(result *apiv1.StorageResult) bool {
+	if err := a.sendNow(apiv1.NodeMessage_builder{Storage: result}.Build()); err != nil {
+		log.Warn().Err(err).Str("work_id", result.GetId()).Msg("could not answer the spoke's storage work")
+		return false
+	}
+	return true
 }
 
 // manifests reads every manifest in dir. One that cannot be read is skipped: its dump is as good

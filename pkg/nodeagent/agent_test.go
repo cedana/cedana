@@ -1,17 +1,24 @@
 package nodeagent
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"path"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
+	"github.com/cedana/cedana/pkg/manifest"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 )
 
 // A daemon whose storage holds no manifest.
@@ -25,11 +32,12 @@ func (noStorage) HealthCheck(context.Context, *daemon.HealthCheckReq, ...grpc.Ca
 	return &daemon.HealthCheckResp{}, nil
 }
 
-// stream is a spoke that records what it is sent and never gives work.
+// stream is a spoke that records what it is sent, and gives the work put on work.
 type stream struct {
 	mu   sync.Mutex
 	sent []*apiv1.NodeMessage
 	stop chan struct{}
+	work chan *apiv1.Work
 }
 
 func (s *stream) send(m *apiv1.NodeMessage) error {
@@ -40,8 +48,20 @@ func (s *stream) send(m *apiv1.NodeMessage) error {
 }
 
 func (s *stream) recv() (*apiv1.Work, error) {
-	<-s.stop
-	return nil, io.EOF
+	select {
+	case w := <-s.work:
+		return w, nil
+	case <-s.stop:
+		return nil, io.EOF
+	}
+}
+
+// serve holds a stream for a until it is stopped, and returns it and its end.
+func serve(a *Agent) (*stream, chan error) {
+	s := &stream{stop: make(chan struct{}), work: make(chan *apiv1.Work)}
+	done := make(chan error, 1)
+	go func() { done <- a.Serve(context.Background(), s.send, s.recv) }()
+	return s, done
 }
 
 func (s *stream) wait(t *testing.T, n int) []*apiv1.NodeMessage {
@@ -74,6 +94,78 @@ func TestCheckpointable(t *testing.T) {
 		t.Fatalf("a change is sent at once: %v", sent[2])
 	}
 
+	close(s.stop)
+	<-done
+}
+
+func TestReportsKeptUntilAcked(t *testing.T) {
+	a := &Agent{Daemon: noStorage{}, Node: "c1"}
+	ended := apiv1.Operation_builder{Id: "op-1", State: apiv1.OperationState_OPERATION_STATE_SUCCEEDED}.Build()
+	a.report(apiv1.NodeMessage_builder{Operation: ended}.Build()) // before any stream: kept
+
+	// The first stream breaks before the spoke acknowledges the report.
+	s, done := serve(a)
+	sent := s.wait(t, 2)
+	if sent[1].GetOperation().GetId() != "op-1" || sent[1].GetSeq() == 0 {
+		t.Fatalf("the kept report, numbered, after the hello: %v", sent)
+	}
+	close(s.stop)
+	<-done
+
+	// The next stream has it again; acknowledged, it is not sent on the one after.
+	s, done = serve(a)
+	sent = s.wait(t, 2)
+	if sent[1].GetOperation().GetId() != "op-1" {
+		t.Fatalf("a report not acknowledged is sent again: %v", sent)
+	}
+	s.work <- apiv1.Work_builder{Ack: sent[1].GetSeq()}.Build()
+	close(s.stop)
+	<-done
+	s, done = serve(a)
+	s.wait(t, 1)
+	time.Sleep(50 * time.Millisecond)
+	if got := s.wait(t, 1); len(got) != 1 {
+		t.Fatalf("an acknowledged report is not sent again: %v", got)
+	}
+	close(s.stop)
+	<-done
+}
+
+// A daemon whose storage holds n checkpoints of one dump each.
+type manyCheckpoints struct {
+	noStorage
+	n int
+}
+
+func (d manyCheckpoints) ListPath(context.Context, *daemon.ListPathReq, ...grpc.CallOption) (*daemon.ListPathResp, error) {
+	resp := &daemon.ListPathResp{}
+	for i := range d.n {
+		resp.Entries = append(resp.Entries, &daemon.PathEntry{Name: fmt.Sprintf("dump-%04d%s", i, manifest.Suffix)})
+	}
+	return resp, nil
+}
+
+func (manyCheckpoints) ReadPath(_ context.Context, req *daemon.ReadPathReq, _ ...grpc.CallOption) (io.ReadCloser, error) {
+	data, _ := protojson.Marshal(&daemon.Manifest{Name: strings.TrimSuffix(path.Base(req.GetPath()), manifest.Suffix), Path: req.GetPath()})
+	return io.NopCloser(bytes.NewReader(data)), nil
+}
+
+func TestScanPaged(t *testing.T) {
+	a := &Agent{Daemon: manyCheckpoints{n: 2*SCAN_PAGE + 1}, Node: "c1"}
+	s, done := serve(a)
+	s.wait(t, 1)
+	s.work <- apiv1.Work_builder{Storage: apiv1.StorageWork_builder{Id: "scan-1", Scan: proto.String("/dir")}.Build()}.Build()
+	sent := s.wait(t, 4)[1:]
+	for i, m := range sent {
+		r := m.GetStorage()
+		want := SCAN_PAGE
+		if i == 2 {
+			want = 1
+		}
+		if r.GetId() != "scan-1" || r.GetDirectory() != "/dir" || len(r.GetCheckpoints()) != want || r.GetMore() != (i < 2) {
+			t.Fatalf("page %d: id %q, %d checkpoints, more %v", i, r.GetId(), len(r.GetCheckpoints()), r.GetMore())
+		}
+	}
 	close(s.stop)
 	<-done
 }

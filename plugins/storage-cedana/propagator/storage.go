@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/cedana/cedana/pkg/config"
@@ -67,8 +68,12 @@ func (s *Storage) Delete(ctx context.Context, path string) error {
 }
 
 func (s *Storage) IsDir(ctx context.Context, path string) (bool, error) {
-	list, err := s.ReadDir(ctx, path)
-	return len(list) > 0, err
+	path, err := s.sanitizePath(path)
+	if err != nil {
+		return false, err
+	}
+	names, _, err := s.list(ctx, path, 1, "")
+	return len(names) > 0, err
 }
 
 func (s *Storage) ReadDir(ctx context.Context, path string) ([]string, error) {
@@ -76,18 +81,42 @@ func (s *Storage) ReadDir(ctx context.Context, path string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	var all []string
+	for token := ""; ; {
+		names, next, err := s.list(ctx, path, LIST_PAGE, token)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, names...)
+		if next == "" {
+			return all, nil
+		}
+		token = next
+	}
+}
 
+// How many names one call lists.
+const LIST_PAGE = 1000
+
+// list returns a page of the names directly under path, and the token of the next page; none
+// after the last.
+func (s *Storage) list(ctx context.Context, path string, size int, token string) ([]string, string, error) {
 	var res struct {
 		Names []string `json:"names"`
+		Next  string   `json:"nextPageToken"`
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.URL+"/v1/storage/files?"+url.Values{"path": {path}}.Encode(), nil)
+	query := url.Values{"path": {path}, "pageSize": {strconv.Itoa(size)}}
+	if token != "" {
+		query.Set("pageToken", token)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.URL+"/v1/storage/files?"+query.Encode(), nil)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err := s.do(req, &res); err != nil {
-		return nil, fmt.Errorf("failed to list directory: %v", err)
+		return nil, "", fmt.Errorf("failed to list directory: %v", err)
 	}
-	return res.Names, nil
+	return res.Names, res.Next, nil
 }
 
 func (s *Storage) IsRemote() bool {
