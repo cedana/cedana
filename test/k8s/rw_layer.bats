@@ -47,7 +47,7 @@ EOF
     local spec
     spec=$(cmd_pod_spec "debian:stable-slim" "$script")
 
-    local name original_name action_id restore_action_id restored
+    local name original_name operation_id restore_operation_id restored
 
     kubectl apply -f "$spec"
     name=$(get_created_pod "$spec" "$NAMESPACE" 30)
@@ -56,11 +56,11 @@ EOF
     original_name="$name"
     wait_for_log_trigger "$name" "RW_TEST_READY" 120 "$NAMESPACE"
 
-    action_id=$(checkpoint_pod "$name")
-    poll_action_status "$action_id" "checkpoint" 120
+    operation_id=$(checkpoint_pod "$name")
+    poll_operation "$operation_id" "checkpoint" 120
 
     kubectl delete pod "$name" -n "$NAMESPACE" --wait=true
-    restore_action_id=$(restore_pod "$action_id")
+    restore_operation_id=$(restore_pod "$operation_id")
     restored=$(wait_for_cmd 60 get_restored_pod "$original_name" "$NAMESPACE")
     [ -n "$restored" ]
     validate_pod "$restored" 120

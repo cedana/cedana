@@ -70,24 +70,24 @@ deploy_counter() {
     echo "$name"
 }
 
-# Checkpoints the pod, and waits for the checkpoint to finish. Prints the action ID.
+# Checkpoints the pod, and waits for the checkpoint to finish. Prints the operation ID.
 checkpoint_counter() {
     local name="$1"
     local directory="${2:-}"
 
-    local action_id
-    action_id=$(checkpoint_pod "$name" "$NAMESPACE" "$directory") || return 1
-    poll_action_status "$action_id" "checkpoint" 180 >&2 || return 1
-    echo "$action_id"
+    local operation_id
+    operation_id=$(checkpoint_pod "$name" "$NAMESPACE" "$directory") || return 1
+    poll_operation "$operation_id" "checkpoint" 180 >&2 || return 1
+    echo "$operation_id"
 }
 
 # Starts a restore of the checkpoint, and waits for its pod. Prints the restore ID and pod.
 start_restore() {
-    local action_id="$1"
+    local operation_id="$1"
     local original_name="$2"
 
     local restore_id restored
-    restore_id=$(restore_pod "$action_id") || return 1
+    restore_id=$(restore_pod "$operation_id") || return 1
     restored=$(wait_for_cmd 120 get_restored_pod "$original_name" "$NAMESPACE") || true
     echo "$restore_id $restored"
 }
@@ -113,18 +113,18 @@ teardown() {
     local grace=180
     local budget=120 # well within the grace period, so the source is Terminating throughout
 
-    local spec name action_id
+    local spec name operation_id
     spec=$(counter_pod_spec "$grace")
     name=$(deploy_counter "$spec")
     TEST_PODS+=("$name")
-    action_id=$(checkpoint_counter "$name")
+    operation_id=$(checkpoint_counter "$name")
 
     kubectl delete pod "$name" -n "$NAMESPACE" --wait=false
     wait_for_cmd 30 "[ -n \"\$(kubectl get pod $name -n $NAMESPACE -o jsonpath='{.metadata.deletionTimestamp}')\" ]"
 
     local start=$SECONDS
     local restore_id restored out
-    out=$(start_restore "$action_id" "$name")
+    out=$(start_restore "$operation_id" "$name")
     read -r restore_id restored <<<"$out"
     if [ -n "$restored" ]; then TEST_PODS+=("$restored"); fi
     [ -n "$restored" ] || {
@@ -133,7 +133,7 @@ teardown() {
     }
 
     validate_pod "$restored" "$budget"
-    poll_action_status "$restore_id" "restore" "$budget"
+    poll_operation "$restore_id" "restore" "$budget"
     local took=$((SECONDS - start))
     verify_restored_pod "$restored" "$NAMESPACE"
 
@@ -163,17 +163,17 @@ teardown() {
 @test "Restore a pod that writes to stdout as it resumes" {
     local budget=120
 
-    local spec name action_id
+    local spec name operation_id
     spec=$(counter_pod_spec "" noisy)
     name=$(deploy_counter "$spec")
     TEST_PODS+=("$name")
-    action_id=$(checkpoint_counter "$name")
+    operation_id=$(checkpoint_counter "$name")
 
     kubectl delete pod "$name" -n "$NAMESPACE" --wait=true
 
     local start=$SECONDS
     local restore_id restored out
-    out=$(start_restore "$action_id" "$name")
+    out=$(start_restore "$operation_id" "$name")
     read -r restore_id restored <<<"$out"
     if [ -n "$restored" ]; then TEST_PODS+=("$restored"); fi
     [ -n "$restored" ] || {
@@ -182,7 +182,7 @@ teardown() {
     }
 
     validate_pod "$restored" "$budget"
-    poll_action_status "$restore_id" "restore" "$budget"
+    poll_operation "$restore_id" "restore" "$budget"
     verify_restored_pod "$restored" "$NAMESPACE"
 
     local first
@@ -208,11 +208,11 @@ teardown() {
     CHECKPOINT_DIR_OVERRIDE="$CEDANA_CHECKPOINT_DIR/cedana-lifecycle-$(unix_nano)"
     mkdir -p "$CHECKPOINT_DIR_OVERRIDE"
 
-    local spec name action_id
+    local spec name operation_id
     spec=$(counter_pod_spec)
     name=$(deploy_counter "$spec")
     TEST_PODS+=("$name")
-    action_id=$(checkpoint_counter "$name" "$CHECKPOINT_DIR_OVERRIDE")
+    operation_id=$(checkpoint_counter "$name" "$CHECKPOINT_DIR_OVERRIDE")
 
     # Cut every file of the checkpoint in half
     local files
@@ -231,13 +231,13 @@ teardown() {
 
     local start=$SECONDS
     local restore_id restored out
-    out=$(start_restore "$action_id" "$name")
+    out=$(start_restore "$operation_id" "$name")
     read -r restore_id restored <<<"$out"
     if [ -n "$restored" ]; then TEST_PODS+=("$restored"); fi
 
     local status=""
     while [ $((SECONDS - start)) -lt "$budget" ]; do
-        status=$(get_action_status "$restore_id")
+        status=$(get_operation_state "$restore_id")
         case "$status" in
             success)
                 error_log "Restore $restore_id of a corrupted checkpoint reported success"
@@ -312,12 +312,12 @@ teardown() {
     name=$(deploy_counter "$spec")
     TEST_PODS+=("$name")
 
-    local action_id
-    action_id=$(checkpoint_pod "$name" "$NAMESPACE" "$CHECKPOINT_DIR_OVERRIDE")
+    local operation_id
+    operation_id=$(checkpoint_pod "$name" "$NAMESPACE" "$CHECKPOINT_DIR_OVERRIDE")
 
     local status="" start=$SECONDS
     while [ $((SECONDS - start)) -lt 120 ]; do
-        status=$(get_action_status "$action_id")
+        status=$(get_operation_state "$operation_id")
         case "$status" in OPERATION_STATE_SUCCEEDED | OPERATION_STATE_FAILED) break ;; esac
         sleep 3
     done

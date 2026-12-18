@@ -56,9 +56,9 @@ deploy_counting_pod() {
 }
 
 wait_for_checkpoint() {
-    local action_id="$1"
+    local operation_id="$1"
 
-    poll_action_status "$action_id" "checkpoint" 180
+    poll_operation "$operation_id" "checkpoint" 180
 }
 
 assert_restored() {
@@ -79,7 +79,7 @@ assert_restored() {
     # The spoke records it as a restore the pod asked for itself
     local restore_id trigger
     restore_id=$(kubectl get pod "$name" -n "$NAMESPACE" -o jsonpath='{.metadata.annotations.cedana\.ai/operation}')
-    poll_action_status "$restore_id" "restore" 60
+    poll_operation "$restore_id" "restore" 60
     trigger=$(spoke_api GET "operations/$restore_id" | jq -r '.trigger')
     if [ "$trigger" != "TRIGGER_DECLARATIVE" ]; then
         error_log "restore $restore_id of pod $name has trigger '$trigger', expected TRIGGER_DECLARATIVE"
@@ -97,15 +97,15 @@ teardown() {
 
 # bats test_tags=restore,declarative
 @test "Restore: cedana.ai/checkpoint restores a pod recreated under the same name" {
-    local id label name spec action_id
+    local id label name spec operation_id
     id=$TEST_ID
     label="e2e-same-name-$id"
     name="decl-same-$id"
     spec=$(labelled_pod_spec "$name" "$label")
 
     deploy_counting_pod "$spec" "$name"
-    action_id=$(checkpoint_pod "$name")
-    wait_for_checkpoint "$action_id"
+    operation_id=$(checkpoint_pod "$name")
+    wait_for_checkpoint "$operation_id"
 
     kubectl delete pod "$name" -n "$NAMESPACE" --wait=true --timeout=120s
     kubectl apply -f "$spec"
@@ -114,15 +114,15 @@ teardown() {
 }
 
 @test "Restore: cedana.ai/checkpoint restores a pod created under another name" {
-    local id label source replica action_id
+    local id label source replica operation_id
     id=$TEST_ID
     label="e2e-by-name-$id"
     source="decl-src-$id"
     replica="decl-replica-$id"
 
     deploy_counting_pod "$(labelled_pod_spec "$source" "$label")" "$source"
-    action_id=$(checkpoint_pod "$source")
-    wait_for_checkpoint "$action_id"
+    operation_id=$(checkpoint_pod "$source")
+    wait_for_checkpoint "$operation_id"
 
     kubectl delete pod "$source" -n "$NAMESPACE" --wait=true --timeout=120s
     kubectl apply -f "$(labelled_pod_spec "$replica" "$label")"
@@ -133,15 +133,15 @@ teardown() {
 # bats test_tags=restore,declarative,scaleup
 @test "Restore: cedana.ai/checkpoint restores a new replica while the source pod is still running" {
 
-    local id label source replica action_id
+    local id label source replica operation_id
     id=$TEST_ID
     label="e2e-scale-up-$id"
     source="decl-scale-src-$id"
     replica="decl-scale-replica-$id"
 
     deploy_counting_pod "$(labelled_pod_spec "$source" "$label")" "$source"
-    action_id=$(checkpoint_pod "$source")
-    wait_for_checkpoint "$action_id"
+    operation_id=$(checkpoint_pod "$source")
+    wait_for_checkpoint "$operation_id"
 
     kubectl apply -f "$(labelled_pod_spec "$replica" "$label")"
 

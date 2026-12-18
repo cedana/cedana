@@ -128,9 +128,9 @@ teardown() {
 
     CHECKPOINT_DIR_OVERRIDE="$CEDANA_CHECKPOINT_DIR/cedana-gpu-cleanup-$(unix_nano)"
     mkdir -p "$CHECKPOINT_DIR_OVERRIDE"
-    local action_id
-    action_id=$(checkpoint_pod "$name" "$NAMESPACE" "$CHECKPOINT_DIR_OVERRIDE")
-    poll_action_status "$action_id" "checkpoint" 600
+    local operation_id
+    operation_id=$(checkpoint_pod "$name" "$NAMESPACE" "$CHECKPOINT_DIR_OVERRIDE")
+    poll_operation "$operation_id" "checkpoint" 600
 
     # Cut every file of the checkpoint in half
     find "$CHECKPOINT_DIR_OVERRIDE" -type f -exec sh -c 'truncate -s $(($(stat -c %s "$1") / 2)) "$1"' _ {} \;
@@ -140,13 +140,13 @@ teardown() {
     kubectl delete pod "$name" -n "$NAMESPACE" --wait=true --grace-period=1
 
     local restore_id restored status=""
-    restore_id=$(restore_pod "$action_id")
+    restore_id=$(restore_pod "$operation_id")
     restored=$(wait_for_cmd 120 get_restored_pod "$name" "$NAMESPACE") || true
     if [ -n "$restored" ]; then TEST_PODS+=("$restored"); fi
 
     local start=$SECONDS
     while [ $((SECONDS - start)) -lt 600 ]; do
-        status=$(get_action_status "$restore_id")
+        status=$(get_operation_state "$restore_id")
         case "$status" in
             success)
                 error_log "Restore $restore_id of a corrupted checkpoint reported success"

@@ -77,12 +77,12 @@ teardown_file() {
 
     # Cleanup checkpoints
     if [ -d "$STATE_DIR" ]; then
-        for action_file in "$STATE_DIR"/action_*; do
-            [ -f "$action_file" ] || continue
-            local action_id
-            action_id=$(cat "$action_file")
+        for operation_file in "$STATE_DIR"/operation_*; do
+            [ -f "$operation_file" ] || continue
+            local operation_id
+            operation_id=$(cat "$operation_file")
             local checkpoint_id
-            checkpoint_id=$(spoke_api GET "operations/$action_id" 2>/dev/null | jq -r '.checkpointId // empty') || true
+            checkpoint_id=$(spoke_api GET "operations/$operation_id" 2>/dev/null | jq -r '.checkpointId // empty') || true
             [ -n "$checkpoint_id" ] && spoke_api DELETE "checkpoints/$checkpoint_id" &>/dev/null || true
         done
         rm -rf "$STATE_DIR"
@@ -141,15 +141,15 @@ get_pod_state() {
     cat "$STATE_DIR/state_${pod}" 2>/dev/null || echo "unknown"
 }
 
-set_pod_action_id() {
-    local pod="$1" action_id="$2"
-    echo "$action_id" > "$STATE_DIR/action_${pod}"
+set_pod_operation_id() {
+    local pod="$1" operation_id="$2"
+    echo "$operation_id" > "$STATE_DIR/operation_${pod}"
 }
 
-get_pod_action_id() {
+get_pod_operation_id() {
     local pod="$1"
     local id
-    id=$(cat "$STATE_DIR/action_${pod}" 2>/dev/null)
+    id=$(cat "$STATE_DIR/operation_${pod}" 2>/dev/null)
     echo "${id//\"/}"  # Strip quotes
 }
 
@@ -222,31 +222,31 @@ do_checkpoint_pod() {
     info_log "CHECKPOINT: $pod"
     set_pod_state "$pod" "checkpointing"
 
-    local action_id
-    action_id=$(checkpoint_pod "$pod" "$CHAOS_NAMESPACE" 2>/dev/null)
+    local operation_id
+    operation_id=$(checkpoint_pod "$pod" "$CHAOS_NAMESPACE" 2>/dev/null)
     if [ $? -ne 0 ]; then
         error_log "Checkpoint API call failed for $pod"
         set_pod_state "$pod" "running"
         return 1
     fi
 
-    set_pod_action_id "$pod" "$action_id"
+    set_pod_operation_id "$pod" "$operation_id"
     increment_counter "checkpoint_initiated"
-    debug_log "Checkpoint initiated: $pod -> $action_id"
+    debug_log "Checkpoint initiated: $pod -> $operation_id"
 }
 
 # Restore a pod from its checkpoint
 do_restore_pod() {
     local pod="$1"
 
-    local action_id
-    action_id=$(get_pod_action_id "$pod")
-    if [ -z "$action_id" ]; then
-        error_log "No action ID for pod $pod"
+    local operation_id
+    operation_id=$(get_pod_operation_id "$pod")
+    if [ -z "$operation_id" ]; then
+        error_log "No operation ID for pod $pod"
         return 1
     fi
 
-    info_log "RESTORE: $pod (from $action_id)"
+    info_log "RESTORE: $pod (from $operation_id)"
     set_pod_state "$pod" "restoring"
 
     # Delete the original pod if it still exists
@@ -254,7 +254,7 @@ do_restore_pod() {
 
     # Trigger restore via API
     local restore_id
-    restore_id=$(restore_pod "$action_id" 2>/dev/null)
+    restore_id=$(restore_pod "$operation_id" 2>/dev/null)
     if [ $? -ne 0 ]; then
         error_log "Restore API call failed for $pod"
         set_pod_state "$pod" "failed"
@@ -404,12 +404,12 @@ discover_restored_pods() {
 # Process checkpointing pods - when checkpoint completes, trigger restore
 process_pending_checkpoints() {
     for pod in $(list_pods_in_state "checkpointing"); do
-        local action_id
-        action_id=$(get_pod_action_id "$pod")
-        [ -n "$action_id" ] || continue
+        local operation_id
+        operation_id=$(get_pod_operation_id "$pod")
+        [ -n "$operation_id" ] || continue
 
         local status
-        status=$(get_action_status "$action_id")
+        status=$(get_operation_state "$operation_id")
 
         case "$status" in
             OPERATION_STATE_SUCCEEDED)
@@ -581,15 +581,15 @@ select_event() {
         info_log "Cycle $i/$cycles"
 
         # Checkpoint
-        local action_id
-        action_id=$(checkpoint_pod "$current_name" "$CHAOS_NAMESPACE")
+        local operation_id
+        operation_id=$(checkpoint_pod "$current_name" "$CHAOS_NAMESPACE")
         [ $? -eq 0 ] || { error_log "Checkpoint failed"; return 1; }
 
-        poll_action_status "$action_id" "checkpoint" 120 || return 1
+        poll_operation "$operation_id" "checkpoint" 120 || return 1
 
         # Delete and restore
         kubectl delete pod "$current_name" -n "$CHAOS_NAMESPACE" --wait=true
-        restore_pod "$action_id" || return 1
+        restore_pod "$operation_id" || return 1
 
         # Wait for restored pod
         sleep 5
@@ -627,11 +627,11 @@ select_event() {
 
     # Checkpoint all concurrently
     # TODO: Use namespace-level checkpoint policy in production
-    local pids=() action_files=()
+    local pids=() operation_files=()
     for pod in "${pods[@]}"; do
-        local action_file="/tmp/chaos-action-$pod"
-        action_files+=("$action_file")
-        checkpoint_pod "$pod" "$CHAOS_NAMESPACE" > "$action_file" 2>/dev/null &
+        local operation_file="/tmp/chaos-action-$pod"
+        operation_files+=("$operation_file")
+        checkpoint_pod "$pod" "$CHAOS_NAMESPACE" > "$operation_file" 2>/dev/null &
         pids+=($!)
     done
 
@@ -640,15 +640,15 @@ select_event() {
         wait "$pid" || failures=$((failures + 1))
     done
 
-    for action_file in "${action_files[@]}"; do
-        local action_id
-        action_id=$(cat "$action_file")
-        if [ -n "$action_id" ]; then
-            poll_action_status "$action_id" "checkpoint" 180 || failures=$((failures + 1))
+    for operation_file in "${operation_files[@]}"; do
+        local operation_id
+        operation_id=$(cat "$operation_file")
+        if [ -n "$operation_id" ]; then
+            poll_operation "$operation_id" "checkpoint" 180 || failures=$((failures + 1))
         else
             failures=$((failures + 1))
         fi
-        rm -f "$action_file"
+        rm -f "$operation_file"
     done
 
     kubectl delete pods -n "$CHAOS_NAMESPACE" --all --wait=false 2>/dev/null || true

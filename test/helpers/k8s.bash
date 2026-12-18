@@ -786,7 +786,7 @@ test_pod_spec() {
 
     local name=""
     local original_name=""
-    local action_id=""
+    local operation_id=""
     local deployed=false
     local error=""
     local count_before_dump="" # for workloads that log "COUNT <n>"
@@ -860,14 +860,14 @@ test_pod_spec() {
                     break
                 fi
 
-                action_id="$checkpoint_output"
+                operation_id="$checkpoint_output"
 
-                poll_action_status "$action_id" "checkpoint" "$dump_timeout" || {
-                    error="Checkpoint action $action_id did not complete successfully"
+                poll_operation "$operation_id" "checkpoint" "$dump_timeout" || {
+                    error="Checkpoint operation $operation_id did not complete successfully"
                     break
                 }
 
-                debug_log "Dumped pod $name successfully (action_id: $action_id)"
+                debug_log "Dumped pod $name successfully (operation_id: $operation_id)"
 
                 if [ -n "$dump_trigger" ]; then
                     debug_log "Verifying pod $name resumes after checkpoint..."
@@ -880,8 +880,8 @@ test_pod_spec() {
                 ;;
 
             RESTORE)
-                if [ -z "$action_id" ]; then
-                    error="Cannot RESTORE - no checkpoint action ID available"
+                if [ -z "$operation_id" ]; then
+                    error="Cannot RESTORE - no checkpoint operation ID available"
                     break
                 fi
 
@@ -894,10 +894,10 @@ test_pod_spec() {
                 }
                 deployed=false
 
-                debug_log "Restoring pod from action_id $action_id..."
+                debug_log "Restoring pod from operation_id $operation_id..."
 
                 local restore_output
-                restore_output=$(restore_pod "$action_id")
+                restore_output=$(restore_pod "$operation_id")
                 local restore_status=$?
 
                 if [ $restore_status -ne 0 ]; then
@@ -905,7 +905,7 @@ test_pod_spec() {
                     break
                 fi
 
-                local restore_action_id="$restore_output"
+                local restore_operation_id="$restore_output"
 
                 name=$(wait_for_cmd 60 get_restored_pod "$original_name" "$namespace") || {
                     error="Restored pod for $original_name did not appear"
@@ -920,8 +920,8 @@ test_pod_spec() {
                     break
                 }
 
-                poll_action_status "$restore_action_id" "restore" "$pod_timeout" || {
-                    error="Pod $name did not restore (restore $restore_action_id)"
+                poll_operation "$restore_operation_id" "restore" "$pod_timeout" || {
+                    error="Pod $name did not restore (restore $restore_operation_id)"
                     break
                 }
 

@@ -98,7 +98,7 @@ spoke_nodes_ready() {
 # @param $1: Pod name
 # @param $2: Namespace (optional, defaults to $NAMESPACE)
 # @param $3: Checkpoint directory, overriding the configured one (optional)
-# Returns: Action ID (the checkpoint operation's), for polling and to restore from
+# Returns: Operation ID (the checkpoint operation's), for polling and to restore from
 checkpoint_pod() {
     local name="$1"
     local namespace="${2:-$NAMESPACE}"
@@ -120,18 +120,18 @@ checkpoint_pod() {
 }
 
 # Restores a checkpoint into a new pod, named <pod>-restored-<suffix>
-# @param $1: Action ID from checkpoint operation
-# Returns: Action ID (the restore operation's), for polling
+# @param $1: Operation ID from checkpoint operation
+# Returns: Operation ID (the restore operation's), for polling
 restore_pod() {
-    local action_id="$1"
+    local operation_id="$1"
 
-    if [ -z "$action_id" ]; then
-        error_log "restore_pod requires action_id"
+    if [ -z "$operation_id" ]; then
+        error_log "restore_pod requires operation_id"
         return 1
     fi
 
     local checkpoint_id
-    checkpoint_id=$(spoke_api GET "operations/$action_id" | jq -er '.checkpointId') || return 1
+    checkpoint_id=$(spoke_api GET "operations/$operation_id" | jq -er '.checkpointId') || return 1
 
     debug_log "Restoring pod from checkpoint '$checkpoint_id'..."
 
@@ -140,48 +140,48 @@ restore_pod() {
 
 # The state of a checkpoint or restore (OPERATION_STATE_RUNNING, _SUCCEEDED, _FAILED,
 # _CANCELLED or _TIMED_OUT), or nothing
-# @param $1: Action ID
-get_action_status() {
+# @param $1: Operation ID
+get_operation_state() {
     spoke_api GET "operations/$1" 2>/dev/null | jq -r '.state // empty' 2>/dev/null
 }
 
 # Polls a checkpoint or restore until it ends, and fails unless it succeeded. A restore
 # succeeds once its pod runs: the spoke can't tell yet whether the container was restored or
 # cold-started instead (config.fallbackColdStart), so also check what the workload does.
-# @param $1: Action ID
+# @param $1: Operation ID
 # @param $2: Operation type (checkpoint|restore) for logging
 # @param $3: Timeout in seconds (optional, defaults to 300)
-poll_action_status() {
-    local action_id="$1"
+poll_operation() {
+    local operation_id="$1"
     local operation="${2:-operation}"
     local timeout_seconds=${3:-300}
     local interval=2
 
-    if [ -z "$action_id" ]; then
-        error_log "poll_action_status requires action_id"
+    if [ -z "$operation_id" ]; then
+        error_log "poll_operation requires operation_id"
         return 1
     fi
 
-    debug_log "Polling status for $operation action '$action_id'..."
+    debug_log "Polling $operation operation '$operation_id'..."
 
-    local action="" state=""
+    local op="" state=""
     for _ in $(seq 1 $((timeout_seconds / interval))); do
-        action=$(spoke_api GET "operations/$action_id")
-        state=$(echo "$action" | jq -r '.state // empty' 2>/dev/null)
+        op=$(spoke_api GET "operations/$operation_id")
+        state=$(echo "$op" | jq -r '.state // empty' 2>/dev/null)
         case "$state" in
             OPERATION_STATE_SUCCEEDED)
-                debug_log "$operation action completed successfully"
+                debug_log "$operation operation completed successfully"
                 return 0
                 ;;
             "" | OPERATION_STATE_RUNNING) ;;
             *)
-                error_log "$operation action ended as $state: $(echo "$action" | jq -r '"\(.failureReason // "no reason"): \(.message // "no message")"')"
+                error_log "$operation operation ended as $state: $(echo "$op" | jq -r '"\(.failureReason // "no reason"): \(.message // "no message")"')"
                 return 1
                 ;;
         esac
         sleep $interval
     done
 
-    error_log "Timeout waiting for $operation action '$action_id' to complete (last state: ${state:-none})"
+    error_log "Timeout waiting for $operation operation '$operation_id' to complete (last state: ${state:-none})"
     return 1
 }

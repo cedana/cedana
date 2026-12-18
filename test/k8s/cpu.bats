@@ -63,13 +63,13 @@ load ../helpers/spoke
     validate_pod "$name" 60
     validate_pod_dns_and_hostname "$name"
 
-    local action_id
-    action_id=$(checkpoint_pod "$name")
-    poll_action_status "$action_id" "checkpoint" 60
+    local operation_id
+    operation_id=$(checkpoint_pod "$name")
+    poll_operation "$operation_id" "checkpoint" 60
 
     kubectl delete pod "$name" -n "$NAMESPACE" --wait=true
 
-    restore_pod "$action_id"
+    restore_pod "$operation_id"
     restored=$(wait_for_cmd 60 get_restored_pod "$name")
     validate_pod "$restored" 60
 
