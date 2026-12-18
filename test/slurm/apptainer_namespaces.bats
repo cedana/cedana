@@ -289,3 +289,31 @@ EOF
     job_id=$(apptainer_expect_dump_refused "$sbatch_file" 10 'does not join')
     cancel_slurm_job "$job_id"
 }
+
+# T17: a --fakeroot container under UNPRIVILEGED=1 dumps and restores cleanly inside its
+# root-mapped user namespace without CAP_SYS_ADMIN in CRIU.
+# bats test_tags=dump,restore,apptainer,namespaces
+@test "Apptainer Namespaces: a --fakeroot container dumps and restores under UNPRIVILEGED=1" {
+    case "${CEDANA_SLURM_UNPRIVILEGED:-0}" in 1 | true) ;; *) skip "UNPRIVILEGED=1 mode only" ;; esac
+    _ns_require_apptainer_flag --fakeroot
+    local sbatch_file="${BATS_TEST_TMPDIR}/apptainer_ns_fakeroot_unpriv.sbatch"
+    cat >"$sbatch_file" <<EOF
+#!/bin/bash
+#SBATCH --job-name=apptainer-ns-fakeroot-unpriv
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --time=00:05:00
+#SBATCH --output=apptainer-ns-fakeroot-unpriv-%j.out
+#SBATCH --error=apptainer-ns-fakeroot-unpriv-%j.err
+
+apptainer exec --fakeroot "${APPTAINER_NS_SIF}" python3 -u -c '
+import os, time
+assert os.getuid() == 0, f"expected fakeroot uid 0, got {os.getuid()}"
+for i in range(1, 300):
+    print(f"fakeroot_unpriv_tick={i}", flush=True)
+    time.sleep(1)
+'
+EOF
+    SLURM_JOB_SUBMIT=slurm_submit_script \
+        test_slurm_job SUBMIT_DUMP_RESTORE "$sbatch_file" 10
+}

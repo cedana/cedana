@@ -328,3 +328,97 @@ EOF
         return 1
     fi
 }
+
+# T17 helper: verify restored payload has holder's container root (not host /),
+# 0 effective/permitted/ambient capabilities, and 0 /dev/shm/.cedana-* staging entries.
+_apptainer_check_root_and_caps() {
+    local phase="$1" job_id="$2" host payload holder p_root h_root caps shm_leftovers
+    [ "$phase" = "post-restore" ] || return 0
+    host="$(_get_batch_host "$job_id")"
+    payload=$(docker exec "$host" bash -c 'pgrep -f "apptainer_rootcap_marker|static_tick" | head -1' || true)
+    holder=$(docker exec "$host" bash -c 'pgrep -x holder-pause | head -1' || true)
+    if [ -n "$payload" ] && [ -n "$holder" ]; then
+        p_root=$(docker exec "$host" stat -L -c '%d:%i' "/proc/$payload/root")
+        h_root=$(docker exec "$host" stat -L -c '%d:%i' "/proc/$holder/root")
+        [ "$p_root" = "$h_root" ] || {
+            error_log "[$phase] restored payload $payload root $p_root != holder $holder root $h_root"
+            return 1
+        }
+        caps=$(docker exec "$host" awk '/^Cap(Prm|Eff|Amb):/{print $2}' "/proc/$payload/status" | sort -u)
+        [ "$caps" = "0000000000000000" ] || {
+            error_log "[$phase] restored payload $payload has non-zero capabilities: $caps"
+            return 1
+        }
+    fi
+    shm_leftovers=$(docker exec "$host" bash -c 'ls -d /dev/shm/.cedana-* 2>/dev/null || true')
+    [ -z "$shm_leftovers" ] || {
+        error_log "[$phase] unexpected /dev/shm/.cedana-* staging entries on $host: $shm_leftovers"
+        return 1
+    }
+}
+
+# T17: zero-glibc (static/musl-style) container dumps and restores cleanly without criu-bundle,
+# with restored payload confined to holder root and 0 capabilities.
+# bats test_tags=dump,restore,apptainer
+@test "Apptainer: Dump/Restore of zero-glibc static container verifies root confinement and zero caps" {
+    local sif="${APPTAINER_TEST_DIR}/static-noglibc.sif"
+    local fixture_script="${BATS_TEST_DIRNAME}/fixtures/apptainer/build_fixtures.sh"
+    local node
+    for node in $(_slurm_compute_containers); do
+        docker exec -i "$node" bash -s static "$sif" <"$fixture_script"
+    done
+
+    local sbatch_file="${BATS_TEST_TMPDIR}/apptainer_static.sbatch"
+    cat >"$sbatch_file" <<EOF
+#!/bin/bash
+#SBATCH --job-name=apptainer-static
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --time=00:05:00
+#SBATCH --output=apptainer-static-%j.out
+#SBATCH --error=apptainer-static-%j.err
+
+apptainer exec "$sif" /bin/ticker
+EOF
+
+    SLURM_JOB_SUBMIT=slurm_submit_script SLURM_JOB_CHECK=_apptainer_check_root_and_caps \
+        test_slurm_job SUBMIT_DUMP_RESTORE "$sbatch_file" 10
+}
+
+# T17: under CEDANA_SLURM_UNPRIVILEGED=1, criu-host/criu has 0 file capabilities even if
+# host criu has setcap +eip, and Apptainer dump/restore succeeds with zero /dev/shm staging.
+# bats test_tags=dump,restore,apptainer
+@test "Apptainer: unprivileged mode uses xattr-free criu-host copy when host CRIU has setcap +eip" {
+    case "${CEDANA_SLURM_UNPRIVILEGED:-0}" in 1 | true) ;; *) skip "UNPRIVILEGED=1 mode only" ;; esac
+    local node caps
+    for node in $(_slurm_compute_containers); do
+        docker exec "$node" test -x /usr/libexec/cedana/criu-host/criu
+        caps=$(docker exec "$node" getcap /usr/libexec/cedana/criu-host/criu 2>/dev/null || true)
+        [ -z "$caps" ] || {
+            error_log "/usr/libexec/cedana/criu-host/criu on $node has file caps: $caps"
+            return 1
+        }
+    done
+
+    local sbatch_file="${BATS_TEST_TMPDIR}/apptainer_unpriv_rootcap.sbatch"
+    cat >"$sbatch_file" <<EOF
+#!/bin/bash
+#SBATCH --job-name=apptainer-unpriv-rc
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --time=00:05:00
+#SBATCH --output=apptainer-unpriv-rc-%j.out
+#SBATCH --error=apptainer-unpriv-rc-%j.err
+
+apptainer exec "${APPTAINER_TEST_SIF}" python3 -u -c '
+import time
+# apptainer_rootcap_marker
+for i in range(1, 300):
+    print(f"rc_tick={i}", flush=True)
+    time.sleep(1)
+'
+EOF
+
+    SLURM_JOB_SUBMIT=slurm_submit_script SLURM_JOB_CHECK=_apptainer_check_root_and_caps \
+        test_slurm_job SUBMIT_DUMP_RESTORE "$sbatch_file" 10
+}
