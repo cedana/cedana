@@ -152,6 +152,10 @@ func InheritRecognizedNamespacesForRestore(next types.Restore) types.Restore {
 		for _, ns := range namespaces {
 			t := ns.Type
 			name := configs.NsName(t)
+			if opts.CRIU != nil && opts.CRIU.EntersNamespace(name) {
+				log.Debug().Str("ns", name).Msg("namespace entered by CRIU launcher; skipping external namespace inherit")
+				continue
+			}
 			nsPath := nsPathOf(t, pid)
 
 			if ns.Handling == HandlingInside || ns.Handling == HandlingEnter {

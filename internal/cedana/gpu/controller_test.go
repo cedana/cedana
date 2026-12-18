@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/cedana/cedana/pkg/keys"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -368,5 +369,71 @@ func TestTryTerminateTerminatesFreeController(t *testing.T) {
 	}
 	if !p.TryTerminate(context.Background(), c.ID) {
 		t.Fatal("TryTerminate of a controller no longer in the pool returned false")
+	}
+}
+
+func TestPoolFindAncestor(t *testing.T) {
+	m := &ManagerSimple{}
+	p := &m.controllers
+	shellCtrl := &controller{ID: "shell-gpu", AttachedPID: 100}
+	directCtrl := &controller{ID: "direct-gpu", AttachedPID: 300}
+	p.Store(shellCtrl.ID, shellCtrl)
+	p.Store(directCtrl.ID, directCtrl)
+
+	parents := map[uint32]uint32{
+		200: 100, // launcher child under outer shell
+		201: 200, // inner payload under launcher child
+		300: 200, // direct match takes precedence over ancestor
+		400: 401, // unrelated chain ending at PID 1
+		401: 1,
+		500: 501, // cycle guard
+		501: 500,
+	}
+	orig := parentPIDFn
+	parentPIDFn = func(pid uint32) (uint32, bool) {
+		ppid, ok := parents[pid]
+		return ppid, ok
+	}
+	t.Cleanup(func() { parentPIDFn = orig })
+
+	if got := p.FindAncestor(100); got != shellCtrl {
+		t.Fatalf("FindAncestor(100) = %v, want shell-gpu", got)
+	}
+	if got := p.FindAncestor(201); got != shellCtrl {
+		t.Fatalf("FindAncestor(201) = %v, want shell-gpu via ancestor walk", got)
+	}
+	if got := p.FindAncestor(300); got != directCtrl {
+		t.Fatalf("FindAncestor(300) = %v, want direct-gpu (exact match precedence)", got)
+	}
+	if got := p.FindAncestor(400); got != nil {
+		t.Fatalf("FindAncestor(400) = %v, want nil", got)
+	}
+	if got := p.FindAncestor(500); got != nil {
+		t.Fatalf("FindAncestor(500) = %v, want nil on cycle", got)
+	}
+
+	// Find, which Detach, IsAttached, GetID, Freeze and Unfreeze use for every runtime, is
+	// exact: a child of a GPU-attached process does not get its parent's controller.
+	if got := p.Find(201); got != nil {
+		t.Fatalf("Find(201) = %v, want nil (exact lookup)", got)
+	}
+	if m.IsAttached(201) || m.GetID(201) != "" {
+		t.Fatal("ManagerSimple reports a child of a GPU-attached process as attached")
+	}
+	if err := m.Detach(context.Background(), 201); err == nil {
+		t.Fatal("Detach of a child terminated its parent's controller")
+	}
+	if got, ok := m.AttachedAncestor(201); !ok || got != 100 {
+		t.Fatalf("AttachedAncestor(201) = %d, %v, want 100", got, ok)
+	}
+	if got := controllerPID(context.Background(), m, 201); got != 201 {
+		t.Fatalf("controllerPID without the context key = %d, want 201", got)
+	}
+	below := context.WithValue(context.Background(), keys.GPU_ATTACHED_ANCESTOR_CONTEXT_KEY, true)
+	if got := controllerPID(below, m, 201); got != 100 {
+		t.Fatalf("controllerPID with the context key = %d, want 100", got)
+	}
+	if got := controllerPID(below, m, 400); got != 400 {
+		t.Fatalf("controllerPID with no attached ancestor = %d, want 400", got)
 	}
 }

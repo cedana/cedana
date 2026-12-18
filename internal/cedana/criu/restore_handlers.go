@@ -146,12 +146,12 @@ func Restore(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req
 
 		return nil, status.Errorf(codes.Internal, "failed CRIU restore: %v", err)
 	}
-	resp.PID = uint32(*criuResp.Pid)
+	pid, waitProc := opts.CRIU.RestoredProcess(criuResp)
+	resp.PID = pid
 
 	if !reaper || req.Type == "process" {
 		opts.WG.Go(func() {
-			p, _ := os.FindProcess(int(resp.PID)) // always succeeds on linux
-			status, err := p.Wait()
+			status, err := waitProc.Wait()
 			if err != nil {
 				log.Trace().Err(err).Msg("process Wait()")
 			}

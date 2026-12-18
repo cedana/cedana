@@ -207,8 +207,8 @@ jobs:
           sudo -E cedana plugin install slurm
           cd slurm-bin/build
           # Exact modes: setup.sh refuses a cedana-slurm-task that group or others can write
-          chmod 0755 ./cedana-slurm ./cedana-slurm-task
-          chmod 0644 ./spank_cedana.so
+          chmod 0755 ./cedana-slurm ./cedana-slurm-task ./cedana-nsenter ./cedana-apptainer-helper
+          chmod 0644 ./spank_cedana.so ./libcedana-apptainer.so
           sudo -E cedana plugin install slurm/wlm
 
       - name: Install ansible and Docker CLI
@@ -485,8 +485,9 @@ jobs:
       - name: Install slurm binaries
         run: |
           # Exact modes: setup.sh refuses a cedana-slurm-task that group or others can write
-          chmod 0755 slurm-bin/build/cedana-slurm slurm-bin/build/cedana-slurm-task
-          chmod 0644 slurm-bin/build/spank_cedana.so
+          chmod 0755 slurm-bin/build/cedana-slurm slurm-bin/build/cedana-slurm-task \
+            slurm-bin/build/cedana-nsenter slurm-bin/build/cedana-apptainer-helper
+          chmod 0644 slurm-bin/build/spank_cedana.so slurm-bin/build/libcedana-apptainer.so
           sudo -E cedana plugin install slurm
           cd slurm-bin/build
           sudo -E cedana plugin install slurm/wlm

@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/cedana/cedana/pkg/utils"
 	"github.com/spf13/viper"
 )
 
@@ -121,5 +123,49 @@ func TestLoadIgnoresUnknownFields(t *testing.T) {
 	}
 	if Global.Address != "0.0.0.0:9999" {
 		t.Errorf("address is %q, want the config's %q", Global.Address, "0.0.0.0:9999")
+	}
+}
+
+// Viper keys and env var names are built from the raw json tag (utils.GetTag), so a tag
+// option such as ",omitempty" becomes part of the key: "slurm.apptainer,omitempty".
+func TestConfigJSONTagsHaveNoOptions(t *testing.T) {
+	for _, field := range utils.ListLeaves(Config{}) {
+		if tag := utils.GetTag(Config{}, field, FILE_TYPE); strings.Contains(tag, ",") {
+			t.Errorf("field %s has json tag %q; options break the viper key and env binding", field, tag)
+		}
+	}
+}
+
+func TestSlurmApptainerEnabled(t *testing.T) {
+	originalGlobal := Global
+	t.Cleanup(func() {
+		viper.Reset()
+		Global = originalGlobal
+		setDefaults()
+		bindEnvVars()
+	})
+
+	f, tr := false, true
+	for _, c := range []struct {
+		v    *bool
+		want bool
+	}{{nil, true}, {&tr, true}, {&f, false}} {
+		if got := (Slurm{Apptainer: c.v}).ApptainerEnabled(); got != c.want {
+			t.Errorf("Apptainer=%v: ApptainerEnabled()=%v want %v", c.v, got, c.want)
+		}
+	}
+
+	for env, want := range map[string]bool{"false": false, "true": true} {
+		viper.Reset()
+		Global = originalGlobal
+		setDefaults()
+		bindEnvVars()
+		t.Setenv("CEDANA_SLURM_APPTAINER", env)
+		if err := Init(Args{ConfigDir: t.TempDir()}); err != nil {
+			t.Fatalf("init config: %v", err)
+		}
+		if got := Global.Slurm.ApptainerEnabled(); got != want {
+			t.Errorf("CEDANA_SLURM_APPTAINER=%s: ApptainerEnabled()=%v want %v", env, got, want)
+		}
 	}
 }
