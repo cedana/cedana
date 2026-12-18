@@ -15,12 +15,12 @@ install_helm() {
 
 # Installs the chart under test, with this build's images and plugins.
 helm_install_cedana() {
-    local cluster_id="$1"
+    local cluster_name="$1"
     local namespace="$2"
 
     local chart="$HELM_CHART"
 
-    debug_log "Installing helm chart... (chart: ${chart:-latest}, namespace: $namespace, cluster_id: $cluster_id)"
+    debug_log "Installing helm chart... (chart: ${chart:-latest}, namespace: $namespace, cluster: $cluster_name)"
     local helm_cmd
 
     # Use upgrade --install for idempotent installs
@@ -41,6 +41,7 @@ helm_install_cedana() {
 
     # This deployment's values
     helm_cmd="$helm_cmd --create-namespace -n $namespace"
+    helm_cmd="$helm_cmd --set spoke.clusterName=$cluster_name"
     # Enrolled with Cedana Cloud, which stores cedana:// checkpoints and lets the nodes pull the images
     local enrollment
     enrollment=$(cloud_enrollment_token) || {
@@ -71,7 +72,6 @@ helm_install_cedana() {
     fi
 
     # This build's images and plugins, from environment variables
-    helm_cmd="$helm_cmd --set spoke.clusterName=$cluster_id"
     # The provider's own values (e.g. where pods go on EKS), shell-quoted as helm_cmd runs through eval
     if [ -n "$HELM_PROVIDER_ARGS" ]; then
         helm_cmd="$helm_cmd $HELM_PROVIDER_ARGS"

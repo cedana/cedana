@@ -134,12 +134,6 @@ _slurm_user_log_files() {
     ' 2>/dev/null || true
 }
 
-# Print the cedana-slurm logs in /var/log and the users' logs, NUL-separated.
-_slurm_cedana_log_files() {
-    printf '%s\0' /var/log/cedana-slurm.log
-    _slurm_user_log_files "$1"
-}
-
 _capture_runtime_slurm_logs() {
     local reason="${1:-unknown}"
     local job_id="${2:-unknown}"
