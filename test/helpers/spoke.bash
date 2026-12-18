@@ -25,7 +25,7 @@ setup_spoke_access() {
         --serviceaccount="$NAMESPACE:$SPOKE_ACCOUNT" --dry-run=client -o yaml | kubectl apply -f - >/dev/null || return 1
     SPOKE_TOKEN=$(kubectl create token "$SPOKE_ACCOUNT" -n "$NAMESPACE" --duration=24h) || return 1
 
-    kubectl port-forward -n "$CEDANA_NAMESPACE" "svc/$SPOKE_SERVICE" "$SPOKE_PORT":8090 &>/tmp/spoke-port-forward.log &
+    spoke_port_forward &>/tmp/spoke-port-forward.log &
     SPOKE_PORT_FORWARD_PID=$!
     # The API is HTTPS with the spoke's own CA, whose certificate also names localhost.
     # "local" is the name a spoke's own cluster answers to.
@@ -46,6 +46,16 @@ setup_spoke_access() {
     debug_log "Spoke API is at $SPOKE_URL"
 }
 
+# Forwards SPOKE_PORT to the spoke for the whole suite. kubectl port-forward exits for good when
+# its tunnel breaks (on GKE, when a node carrying the API server's tunnel goes away), so it is
+# started again each time.
+spoke_port_forward() {
+    while true; do
+        kubectl port-forward -n "$CEDANA_NAMESPACE" "svc/$SPOKE_SERVICE" "$SPOKE_PORT":8090 || true
+        sleep 1
+    done
+}
+
 # Saves the spoke's CA, which the spoke publishes once it is up
 spoke_ca_saved() {
     kubectl get configmap cedana-spoke-ca -n "$CEDANA_NAMESPACE" -o jsonpath='{.data.ca\.crt}' >"$SPOKE_CA" && [ -s "$SPOKE_CA" ]
@@ -53,7 +63,9 @@ spoke_ca_saved() {
 
 teardown_spoke_access() {
     if [ -n "${SPOKE_PORT_FORWARD_PID:-}" ]; then
-        kill "$SPOKE_PORT_FORWARD_PID" 2>/dev/null || true
+        local forward
+        forward=$(pgrep -P "$SPOKE_PORT_FORWARD_PID")
+        kill "$SPOKE_PORT_FORWARD_PID" $forward 2>/dev/null || true
     fi
     kubectl delete clusterrolebinding "$SPOKE_ACCOUNT" --ignore-not-found --wait=false &>/dev/null || true
 }
@@ -67,12 +79,19 @@ spoke_api() {
     local path="$2"
     local payload="${3:-}"
 
-    local response
-    response=$(curl -s --max-time 30 --cacert "$SPOKE_CA" -X "$method" "$SPOKE_URL/$path" \
-            -H "Authorization: Bearer $SPOKE_TOKEN" \
-            -H "Content-Type: application/json" \
-            ${payload:+-d "$payload"} \
-        -w "%{http_code}")
+    # Curl's exit 7 is a connection refused: the port-forward is being started again, and the
+    # request never reached the spoke, so even a POST is safe to send again.
+    local response rc
+    for _ in $(seq 1 15); do
+        rc=0
+        response=$(curl -s --max-time 30 --cacert "$SPOKE_CA" -X "$method" "$SPOKE_URL/$path" \
+                -H "Authorization: Bearer $SPOKE_TOKEN" \
+                -H "Content-Type: application/json" \
+                ${payload:+-d "$payload"} \
+            -w "%{http_code}") || rc=$?
+        [ "$rc" -eq 7 ] || break
+        sleep 2
+    done
 
     local http_code="${response: -3}"
     local body="${response%???}"
