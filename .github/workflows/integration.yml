@@ -121,7 +121,7 @@ jobs:
       csx_version: ${{ needs.manifest.outputs.csx_version }}
       oci_runtime_version: ${{ needs.manifest.outputs.oci_runtime_version }}
       propagator_version: ${{ needs.manifest.outputs.propagator_version }}
-      ui_version: ${{ needs.manifest.outputs.ui_version || 'main' }} # main unless marshal passes one (marshal before CED-2382 doesn't)
+      ui_version: ${{ needs.manifest.outputs.ui_version || needs.manifest.outputs.cedana_version }} # the ticket's UI branch unless marshal passes one (marshal before CED-2382 doesn't)
       helm_chart_version: ${{ needs.manifest.outputs.helm_chart_version }}
       slurm_version: ${{ needs.manifest.outputs.slurm_version }}
       slurm_ref: ${{ fromJSON(inputs.plan).slurm_ref }}
