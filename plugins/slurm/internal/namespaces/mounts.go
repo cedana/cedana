@@ -215,7 +215,7 @@ func parseMountinfo(mountinfo io.Reader) ([]mount, error) {
 
 func sourceOf(fields []string, sep int) string {
 	if sep+2 < len(fields) {
-		return unescapeMountinfo(fields[sep+2])
+		return UnescapeMountinfo(fields[sep+2])
 	}
 	return ""
 }
