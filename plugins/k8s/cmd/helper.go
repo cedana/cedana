@@ -133,7 +133,7 @@ func serveDoor(ctx context.Context) (*http.Server, error) {
 		listener.Close()
 		return nil, fmt.Errorf("keep the door's token: %w", err)
 	}
-	door := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: nodeagent.Door(net.JoinHostPort(host, config.Global.K8s.SpokeDoorPort), config.Global.K8s.SpokeCA, agent.PodToken, token)}
+	door := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: nodeagent.Door(net.JoinHostPort(host, config.Global.K8s.SpokeDoorPort), config.Global.K8s.SpokeCA, agent.PodToken, nil, token)}
 	go door.Serve(listener)
 
 	config.Global.Connection.URL = "http://" + config.Global.K8s.Door

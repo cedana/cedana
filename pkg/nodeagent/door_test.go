@@ -14,7 +14,12 @@ import (
 // The door takes only its own token, and forwards to the spoke as the pod, once the spoke's CA
 // is there
 func TestDoor(t *testing.T) {
+	refuse := false
 	spoke := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if refuse {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		body, _ := io.ReadAll(r.Body)
 		w.Header().Set("X-Cedana-Version", "v1.2.3")
 		w.WriteHeader(http.StatusAccepted)
@@ -31,7 +36,8 @@ func TestDoor(t *testing.T) {
 		token, err := os.ReadFile(tokenPath)
 		return string(token), err
 	}
-	door := httptest.NewServer(Door(spoke.Listener.Addr().String(), caPath, credential, "door-token"))
+	var refused []string
+	door := httptest.NewServer(Door(spoke.Listener.Addr().String(), caPath, credential, func(c string) { refused = append(refused, c) }, "door-token"))
 	defer door.Close()
 
 	request := func(token string) (int, string, http.Header) {
@@ -63,6 +69,18 @@ func TestDoor(t *testing.T) {
 	}
 	if header.Get("X-Cedana-Version") != "v1.2.3" {
 		t.Errorf("the spoke's headers were not passed back: %v", header)
+	}
+	if len(refused) != 0 {
+		t.Errorf("a credential the spoke took was refused: %v", refused)
+	}
+
+	// The spoke refuses the credential: the door says which.
+	if err := os.WriteFile(tokenPath, []byte("old-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refuse = true
+	if status, _, _ := request("door-token"); status != http.StatusUnauthorized || len(refused) != 1 || refused[0] != "old-token" {
+		t.Errorf("a refused credential: %d, told %v", status, refused)
 	}
 }
 

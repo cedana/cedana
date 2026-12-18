@@ -41,8 +41,9 @@ func DoorToken(path string) (string, error) {
 // telemetry routes) at address, as this node's agent: what runs on the node (the daemon, plugin
 // installs) holds no credential of its own. A request must carry token as its bearer token. The
 // spoke must present a certificate signed by the CA in caPath, and is sent the agent's credential,
-// made for each request.
-func Door(address, caPath string, credential func() (string, error), token string) http.Handler {
+// made for each request. refused, if not nil, is told of a credential the spoke refused, so that it
+// is not made again from what it was made from.
+func Door(address, caPath string, credential func() (string, error), refused func(credential string), token string) http.Handler {
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(&url.URL{Scheme: "https", Host: address})
@@ -52,6 +53,12 @@ func Door(address, caPath string, credential func() (string, error), token strin
 			} else {
 				log.Warn().Err(err).Msg("no credential for the spoke's door")
 			}
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			if resp.StatusCode == http.StatusUnauthorized && refused != nil {
+				refused(strings.TrimPrefix(resp.Request.Header.Get("Authorization"), "Bearer "))
+			}
+			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			log.Warn().Err(err).Str("path", r.URL.Path).Msg("request to the spoke's door failed")
