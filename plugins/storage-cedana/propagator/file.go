@@ -11,33 +11,38 @@ import (
 
 // A file read from cedana:// storage.
 type File struct {
-	ctx         context.Context
-	downloadURL string
+	ctx context.Context
+	url func() (string, error) // to download it from
 
 	reader io.ReadCloser
 }
 
-func NewDownloadableFile(ctx context.Context, downloadUrl string) *File {
-	return &File{ctx: ctx, downloadURL: downloadUrl}
-}
-
 func (c *File) Read(p []byte) (int, error) {
 	if c.reader == nil {
-		req, err := http.NewRequestWithContext(c.ctx, "GET", c.downloadURL, nil)
+		url, err := c.url()
 		if err != nil {
 			return 0, err
 		}
-
-		resp, err := http.DefaultClient.Do(req)
+		// Sent again while nothing has been read: after, the reader would see bytes twice.
+		err = retry(c.ctx, func() error {
+			req, err := http.NewRequestWithContext(c.ctx, http.MethodGet, url, nil)
+			if err != nil {
+				return err
+			}
+			resp, err := dataClient.Do(req)
+			if err != nil {
+				return transient{err}
+			}
+			if resp.StatusCode != http.StatusOK {
+				resp.Body.Close()
+				return failed(resp, fmt.Errorf("failed to download: %s", resp.Status))
+			}
+			c.reader = resp.Body
+			return nil
+		})
 		if err != nil {
 			return 0, err
 		}
-
-		if resp.StatusCode != http.StatusOK {
-			resp.Body.Close()
-			return 0, fmt.Errorf("failed to download: %s", resp.Status)
-		}
-		c.reader = resp.Body
 	}
 	return c.reader.Read(p)
 }
@@ -166,28 +171,33 @@ func (u *upload) sendPart() error {
 	return err
 }
 
-// put sends the spool (nothing, if none) to url with its Content-Length, and returns its ETag.
-func (u *upload) put(url string) (string, error) {
-	var body io.Reader = http.NoBody
-	if u.spool != nil {
-		if _, err := u.spool.Seek(0, io.SeekStart); err != nil {
-			return "", err
+// put sends the spool (nothing, if none) to url with its Content-Length, and returns its ETag. The
+// spool is still there, so a send that failed on the way is sent again.
+func (u *upload) put(url string) (etag string, err error) {
+	err = retry(u.ctx, func() error {
+		var body io.Reader = http.NoBody
+		if u.spool != nil {
+			if _, err := u.spool.Seek(0, io.SeekStart); err != nil {
+				return err
+			}
+			body = io.LimitReader(u.spool, u.size)
 		}
-		body = io.LimitReader(u.spool, u.size)
-	}
-	req, err := http.NewRequestWithContext(u.ctx, http.MethodPut, url, body)
-	if err != nil {
-		return "", err
-	}
-	req.ContentLength = u.size
-	req.Header.Set("Content-Type", "application/octet-stream")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("upload failed: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("upload failed with status: %s", resp.Status)
-	}
-	return resp.Header.Get("ETag"), nil
+		req, err := http.NewRequestWithContext(u.ctx, http.MethodPut, url, body)
+		if err != nil {
+			return err
+		}
+		req.ContentLength = u.size
+		req.Header.Set("Content-Type", "application/octet-stream")
+		resp, err := dataClient.Do(req)
+		if err != nil {
+			return transient{fmt.Errorf("upload failed: %w", err)}
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return failed(resp, fmt.Errorf("upload failed with status: %s", resp.Status))
+		}
+		etag = resp.Header.Get("ETag")
+		return nil
+	})
+	return etag, err
 }

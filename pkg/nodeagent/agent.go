@@ -7,11 +7,11 @@ package nodeagent
 
 import (
 	"context"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"slices"
 	"strings"
@@ -29,6 +29,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
@@ -68,8 +69,9 @@ type Agent struct {
 	// How the agent proves who it is to the spoke: its platform's identity for a node.
 	Credentials credentials.PerRPCCredentials
 
-	send           func(*apiv1.NodeMessage) error // of the stream held now; nil between streams
-	mu             sync.Mutex                     // serializes send, and guards send, cancels and checkpointable
+	send           func(*apiv1.NodeMessage) error // of the stream held now, one message at a time; nil between streams
+	mu             sync.Mutex                     // guards send, cancels and checkpointable; not held while sending
+	telling        sync.Mutex                     // the spoke hears what the node can checkpoint in order; taken before mu
 	cancels        map[string]context.CancelFunc
 	checkpointable []string // what the node last said it can checkpoint; nil when its platform does not say
 }
@@ -77,16 +79,13 @@ type Agent struct {
 // Run holds the stream to the spoke at address until it breaks or ctx is done. The spoke must
 // present a certificate signed by the CA in caPath; the agent sends it its Credentials.
 func (a *Agent) Run(ctx context.Context, address, caPath string) error {
-	// Read each time: the spoke publishes its CA after it starts, and may replace it.
-	ca, err := os.ReadFile(caPath)
+	roots, err := spokeRoots(caPath)
 	if err != nil {
-		return fmt.Errorf("read the spoke's CA certificate: %w", err)
+		return err
 	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(ca) {
-		return fmt.Errorf("no certificate in %s", caPath)
-	}
-	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(credentials.NewClientTLSFromCert(roots, "")), grpc.WithPerRPCCredentials(a.Credentials))
+	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(credentials.NewClientTLSFromCert(roots, "")), grpc.WithPerRPCCredentials(a.Credentials),
+		// A spoke that went away without closing the stream is noticed within a minute.
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 30 * time.Second, Timeout: 20 * time.Second}))
 	if err != nil {
 		return err
 	}
@@ -96,6 +95,47 @@ func (a *Agent) Run(ctx context.Context, address, caPath string) error {
 		return err
 	}
 	return a.Serve(ctx, stream.Send, stream.Recv)
+}
+
+// Reconnecting to the spoke: the wait grows from SPOKE_MIN_BACKOFF to SPOKE_MAX_BACKOFF, and starts
+// over once a stream has stayed up SPOKE_HEALTHY_AFTER.
+const (
+	SPOKE_MIN_BACKOFF   = 1 * time.Second
+	SPOKE_MAX_BACKOFF   = 2 * time.Minute
+	SPOKE_HEALTHY_AFTER = 5 * time.Minute
+)
+
+// Supervise holds the stream to the spoke (Run) until ctx is done, connecting again whenever it
+// breaks. Each wait is drawn at random up to the backoff, so that the nodes of a cluster whose
+// spoke restarted do not all come back at once.
+func (a *Agent) Supervise(ctx context.Context, address, caPath string) {
+	backoff := SPOKE_MIN_BACKOFF
+	for {
+		started := time.Now()
+		err := a.Run(ctx, address, caPath)
+		if ctx.Err() != nil {
+			return
+		}
+		// The spoke's CA reaches a new node a minute or two after it starts: that wait is not a
+		// failing connection, and must not grow the backoff.
+		if time.Since(started) >= SPOKE_HEALTHY_AFTER || errors.Is(err, os.ErrNotExist) {
+			backoff = SPOKE_MIN_BACKOFF
+		}
+		// Retries are expected while the spoke restarts; only a connection that has been down
+		// long enough to reach the backoff cap is worth alerting on.
+		event := log.Warn()
+		if backoff == SPOKE_MAX_BACKOFF {
+			event = log.Error()
+		}
+		wait := rand.N(backoff) + 100*time.Millisecond
+		event.Err(err).Dur("retry_in", wait).Msg("connection to the spoke stopped, reconnecting")
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		backoff = min(backoff*2, SPOKE_MAX_BACKOFF)
+	}
 }
 
 // How long the agent keeps trying to report, across streams: about as long as the spoke waits for
@@ -112,18 +152,31 @@ func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, 
 		return err
 	}
 	log.Info().Str("node", a.Node).Msg("connected to the spoke")
+	var sending sync.Mutex // a stream takes one message at a time
+	send = func(send func(*apiv1.NodeMessage) error) func(*apiv1.NodeMessage) error {
+		return func(msg *apiv1.NodeMessage) error {
+			sending.Lock()
+			defer sending.Unlock()
+			return send(msg)
+		}
+	}(send)
+	a.telling.Lock()
 	a.mu.Lock()
-	if a.checkpointable != nil {
-		if err := send(apiv1.NodeMessage_builder{Checkpointable: apiv1.Checkpointable_builder{WorkloadIds: a.checkpointable}.Build()}.Build()); err != nil {
-			a.mu.Unlock()
+	checkpointable := a.checkpointable
+	a.mu.Unlock()
+	if checkpointable != nil {
+		if err := send(apiv1.NodeMessage_builder{Checkpointable: apiv1.Checkpointable_builder{WorkloadIds: checkpointable}.Build()}.Build()); err != nil {
+			a.telling.Unlock()
 			return err
 		}
 	}
+	a.mu.Lock()
 	a.send = send
 	if a.cancels == nil {
 		a.cancels = map[string]context.CancelFunc{}
 	}
 	a.mu.Unlock()
+	a.telling.Unlock()
 	defer func() {
 		a.mu.Lock()
 		a.send = nil
@@ -164,16 +217,18 @@ func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, 
 // is what knows (on SLURM, the jobs submitted with --cedana). It is told again on each new stream.
 func (a *Agent) SetCheckpointable(workloadIDs []string) {
 	slices.Sort(workloadIDs)
+	a.telling.Lock()
+	defer a.telling.Unlock()
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.checkpointable != nil && slices.Equal(a.checkpointable, workloadIDs) {
+		a.mu.Unlock()
 		return
 	}
 	a.checkpointable = append([]string{}, workloadIDs...)
-	if a.send != nil {
-		if err := a.send(apiv1.NodeMessage_builder{Checkpointable: apiv1.Checkpointable_builder{WorkloadIds: a.checkpointable}.Build()}.Build()); err != nil {
-			log.Warn().Err(err).Msg("could not tell the spoke what this node can checkpoint; it is told on the next stream")
-		}
+	ids := a.checkpointable
+	a.mu.Unlock()
+	if err := a.sendNow(apiv1.NodeMessage_builder{Checkpointable: apiv1.Checkpointable_builder{WorkloadIds: ids}.Build()}.Build()); err != nil && err != errNotConnected {
+		log.Warn().Err(err).Msg("could not tell the spoke what this node can checkpoint; it is told on the next stream")
 	}
 }
 
@@ -199,13 +254,7 @@ func (a *Agent) Restores(ctx context.Context) {
 				os.Remove(f)
 				continue
 			}
-			err = errors.New("not connected")
-			a.mu.Lock()
-			if a.send != nil {
-				err = a.send(apiv1.NodeMessage_builder{Operation: restoreOperation(r)}.Build())
-			}
-			a.mu.Unlock()
-			if err == nil {
+			if a.sendNow(apiv1.NodeMessage_builder{Operation: restoreOperation(r)}.Build()) == nil {
 				log.Info().Str("operation_id", r.Operation).Str("task", r.Task).Str("outcome", r.Outcome).Msg("restore reported")
 				os.Remove(f)
 			}
@@ -398,14 +447,9 @@ func storageMetrics(dumps []Dumped) (metrics []*apiv1.StorageMetric) {
 // report sends msg on the stream to the spoke, waiting for the next one when there is none: an end
 // the spoke never hears leaves the operation open until its deadline.
 func (a *Agent) report(ctx context.Context, msg *apiv1.NodeMessage) {
-	err := errors.New("not connected")
+	err := errNotConnected
 	for until := time.Now().Add(REPORT_FOR); time.Now().Before(until) && ctx.Err() == nil; {
-		a.mu.Lock()
-		if a.send != nil {
-			err = a.send(msg)
-		}
-		a.mu.Unlock()
-		if err == nil {
+		if err = a.sendNow(msg); err == nil {
 			return
 		}
 		select {
@@ -415,6 +459,19 @@ func (a *Agent) report(ctx context.Context, msg *apiv1.NodeMessage) {
 	}
 	log.Error().Err(err).Str("operation_id", msg.GetOperation().GetId()).Msg("could not report to the spoke")
 }
+
+// sendNow sends msg on the stream held now, if there is one.
+func (a *Agent) sendNow(msg *apiv1.NodeMessage) error {
+	a.mu.Lock()
+	send := a.send
+	a.mu.Unlock()
+	if send == nil {
+		return errNotConnected
+	}
+	return send(msg)
+}
+
+var errNotConnected = errors.New("not connected to the spoke")
 
 // The stage for what a dump does around its named parts: finding the container and reading its state.
 const PREPARE_STAGE = "prepare"

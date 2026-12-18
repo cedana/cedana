@@ -37,7 +37,7 @@ var startDaemonCmd = &cobra.Command{
 	Use:   "start",
 	Short: "Start the daemon",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if utils.IsRootUser() == false {
+		if !utils.IsRootUser() {
 			return fmt.Errorf("daemon must be run as root")
 		}
 

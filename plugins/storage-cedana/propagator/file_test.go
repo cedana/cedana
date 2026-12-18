@@ -8,10 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/cedana/cedana/pkg/config"
 )
@@ -191,5 +193,39 @@ func TestUploadFailureIsReturnedByClose(t *testing.T) {
 	s := &Storage{config.Connection{URL: server.URL, AuthToken: "token"}}
 	if err := write(t, s, "cedana://file", []byte("checkpoint")); err == nil {
 		t.Error("Close returned no error for a failed upload")
+	}
+}
+
+func TestMain(m *testing.M) {
+	retryWait = time.Millisecond // the tests' servers answer at once
+	os.Exit(m.Run())
+}
+
+// A send that failed on the way is sent again, from the spool.
+func TestUploadRetried(t *testing.T) {
+	var mu sync.Mutex
+	puts := 0
+	var stored []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		if r.Method == http.MethodPost {
+			json.NewEncoder(w).Encode(map[string]string{"url": "http://" + r.Host + "/blob"})
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if puts++; puts == 1 {
+			http.Error(w, "SlowDown", http.StatusServiceUnavailable)
+			return
+		}
+		stored = data
+	}))
+	defer server.Close()
+	s := &Storage{config.Connection{URL: server.URL, AuthToken: "token"}}
+	if err := write(t, s, "cedana://file", []byte("checkpoint")); err != nil {
+		t.Fatal(err)
+	}
+	if puts != 2 || string(stored) != "checkpoint" {
+		t.Errorf("%d sends stored %q, want the whole file on the second", puts, stored)
 	}
 }

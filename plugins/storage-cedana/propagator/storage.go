@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,14 +32,16 @@ func (s *Storage) Open(ctx context.Context, path string) (io.ReadCloser, error) 
 		return nil, err
 	}
 
-	var res struct {
-		URL string `json:"url"`
-	}
-	if err := s.post(ctx, "download", map[string]any{"path": path}, &res); err != nil {
-		return nil, fmt.Errorf("failed to get download URL: %v", err)
-	}
-
-	return NewDownloadableFile(ctx, res.URL), nil
+	// The URL is asked for once the file is read: a reader can start long after it opens.
+	return &File{ctx: ctx, url: func() (string, error) {
+		var res struct {
+			URL string `json:"url"`
+		}
+		if err := s.post(ctx, "download", map[string]any{"path": path}, &res); err != nil {
+			return "", fmt.Errorf("failed to get download URL: %w", err)
+		}
+		return res.URL, nil
+	}}, nil
 }
 
 func (s *Storage) Create(ctx context.Context, path string) (io.WriteCloser, error) {
@@ -92,7 +95,7 @@ func (s *Storage) IsRemote() bool {
 }
 
 func (s *Storage) CreatePath(ctx context.Context, dir, name string) (path string, cleanup func(cancel bool) error, err error) {
-	return "", nil, fmt.Errorf("Cedana Storage Plugin Does not support CreatePath()")
+	return "", nil, errors.New("cedana:// storage does not support CreatePath")
 }
 
 func (s *Storage) ReadPath(ctx context.Context, path string) (string, func() error, error) {
@@ -103,33 +106,40 @@ func (s *Storage) ReadPath(ctx context.Context, path string) (string, func() err
 // Helpers //
 /////////////
 
-// post calls the action (download, upload, delete, and the multipart ones) on a file
+// post calls the action (download, upload, delete, and the multipart ones) on a file. Only
+// startMultipart is sent once: sent again, it would leave an upload behind.
 func (s *Storage) post(ctx context.Context, action string, in, res any) error {
 	body, err := json.Marshal(in)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL+"/v1/storage/files:"+action, bytes.NewReader(body))
-	if err != nil {
-		return err
+	send := func() error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL+"/v1/storage/files:"+action, bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		return s.do(req, res)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	return s.do(req, res)
+	if action == "startMultipart" {
+		return send()
+	}
+	return retry(ctx, send)
 }
 
 // do sends req with the auth token, and decodes a successful response into res (if not nil)
 func (s *Storage) do(req *http.Request, res any) error {
 	req.Header.Set("Authorization", "Bearer "+s.AuthToken)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := apiClient.Do(req)
 	if err != nil {
-		return err
+		return transient{err}
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return failed(resp, fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(body))))
 	}
 	if res == nil {
 		return nil

@@ -53,10 +53,8 @@ func CheckVersion() types.Check {
 
 // Checks if the containerd runtime is supported
 func CheckRuntime() types.Check {
-	return func(ctx context.Context) []*daemon.HealthCheckComponent {
+	return func(context.Context) []*daemon.HealthCheckComponent {
 		components := []*daemon.HealthCheckComponent{}
-
-		ctx = namespaces.WithNamespace(ctx, defaults.DEFAULT_NAMESPACE)
 
 		client, err := containerd.New(defaults.DEFAULT_ADDRESS, containerd.WithDefaultNamespace(defaults.DEFAULT_NAMESPACE))
 		if err != nil {

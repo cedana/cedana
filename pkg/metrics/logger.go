@@ -26,8 +26,10 @@ import (
 )
 
 const (
-	LOGGER_MAX_BATCH_SIZE = 100
 	LOGGER_FLUSH_INTERVAL = 5 * time.Second
+	// How many lines wait for the next flush at most. Past it, lines are dropped and counted:
+	// a burst, or a collector that does not answer, must not grow the process without end.
+	LOGGER_MAX_BUFFERED = 10000
 )
 
 type logEntry struct {
@@ -71,6 +73,7 @@ type otlpWriter struct {
 	resource   map[string]string
 	services   map[string]map[string]string // Resource of each other service logged through us, by service/plugin
 	logBuffer  []logEntry
+	dropped    int // lines dropped since the last flush, the buffer being full
 
 	mu sync.Mutex
 }
@@ -82,7 +85,6 @@ func initLogger(ctx context.Context, wg *sync.WaitGroup, resource *resource.Reso
 		headers:    headers(),
 		resource:   make(map[string]string),
 		services:   make(map[string]map[string]string),
-		logBuffer:  make([]logEntry, 0, LOGGER_MAX_BATCH_SIZE),
 	}
 
 	if resource != nil {
@@ -169,7 +171,11 @@ func (sw *otlpWriter) Write(p []byte) (n int, err error) {
 	}
 
 	sw.mu.Lock()
-	sw.logBuffer = append(sw.logBuffer, logEntry)
+	if len(sw.logBuffer) < LOGGER_MAX_BUFFERED {
+		sw.logBuffer = append(sw.logBuffer, logEntry)
+	} else {
+		sw.dropped++
+	}
 	sw.mu.Unlock()
 
 	return len(p), nil
@@ -198,13 +204,15 @@ func (sw *otlpWriter) serviceResource(service string, plugin string) map[string]
 
 func (sw *otlpWriter) flushBuffer() {
 	sw.mu.Lock()
-	if len(sw.logBuffer) == 0 {
-		sw.mu.Unlock()
+	batchToSend, dropped := sw.logBuffer, sw.dropped
+	sw.logBuffer, sw.dropped = nil, 0
+	sw.mu.Unlock()
+	if dropped > 0 {
+		local.Warn().Int("lines", dropped).Msg("log lines dropped: more came between flushes than are kept")
+	}
+	if len(batchToSend) == 0 {
 		return
 	}
-	batchToSend := sw.logBuffer
-	sw.logBuffer = make([]logEntry, 0, LOGGER_MAX_BATCH_SIZE)
-	sw.mu.Unlock()
 
 	data, err := proto.Marshal(otlpLogs(batchToSend))
 	if err != nil {

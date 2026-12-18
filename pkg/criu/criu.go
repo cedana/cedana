@@ -477,13 +477,13 @@ func (c *Criu) doSwrkWithResp(
 				}
 			}
 		case "orphan-pts-master":
-			scm, err := syscall.ParseSocketControlMessage(oobB[:oobn])
-			if err != nil {
-				return nil, err
+			scm, parseErr := syscall.ParseSocketControlMessage(oobB[:oobn])
+			if parseErr != nil {
+				return nil, parseErr
 			}
-			fds, err := syscall.ParseUnixRights(&scm[0])
-			if err != nil {
-				return nil, err
+			fds, parseErr := syscall.ParseUnixRights(&scm[0])
+			if parseErr != nil {
+				return nil, parseErr
 			}
 			err = nfy.OrphanPtsMaster(ctx, int32(fds[0]))
 		default:

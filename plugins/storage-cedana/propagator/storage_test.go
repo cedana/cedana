@@ -95,7 +95,11 @@ func TestStorage(t *testing.T) {
 	}
 
 	s.AuthToken = "wrong"
-	if _, err := s.Open(ctx, "cedana://dir/file"); err == nil {
-		t.Error("Open succeeded with a refused token")
+	r, err = s.Open(ctx, "cedana://dir/file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(r); err == nil {
+		t.Error("read with a refused token")
 	}
 }

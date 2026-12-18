@@ -4,6 +4,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -85,9 +86,9 @@ func New(address, protocol string) (*Client, error) {
 			return nil, fmt.Errorf("address must be in the format 'contextId:port'")
 		}
 		parts := strings.Split(address, ":")
-		contextId, err := strconv.ParseUint(parts[0], 10, 32)
-		port, err := strconv.ParseUint(parts[1], 10, 32)
-		if err != nil {
+		contextId, cidErr := strconv.ParseUint(parts[0], 10, 32)
+		port, portErr := strconv.ParseUint(parts[1], 10, 32)
+		if err := errors.Join(cidErr, portErr); err != nil {
 			return nil, fmt.Errorf("failed to parse vsock address: %w", err)
 		}
 		opts = append(opts, grpc.WithContextDialer(utils.VSOCKDialer(uint32(contextId), uint32(port))))

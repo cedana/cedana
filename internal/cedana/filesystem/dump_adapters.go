@@ -35,7 +35,6 @@ const DUMP_DIR_PERMS = 0o755
 func DumpFilesystem(next types.Dump) types.Dump {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (code func() <-chan int, err error) {
 		storage := opts.Storage
-		dir := req.Dir
 		compression := req.Compression
 
 		if compression == "" {
@@ -52,8 +51,7 @@ func DumpFilesystem(next types.Dump) types.Dump {
 		var imagesDirectory string
 
 		if (compression != "" && compression != "none") || storage.IsRemote() {
-			dir = os.TempDir()
-			imagesDirectory = filepath.Join(dir, req.Name)
+			imagesDirectory = filepath.Join(os.TempDir(), req.Name)
 		} else {
 			imagesDirectory, cleanup, err = storage.CreatePath(ctx, req.Dir, req.Name)
 			if err != nil {

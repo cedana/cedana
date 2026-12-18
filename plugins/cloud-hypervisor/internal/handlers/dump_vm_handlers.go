@@ -17,9 +17,7 @@ var Dump types.DumpVM = dump
 
 // Returns a VM dump handler for the server
 func dump(ctx context.Context, opts types.Opts, resp *daemon.DumpVMResp, req *daemon.DumpVMReq) (code func() <-chan int, err error) {
-	var snapshotter vm.Snapshotter
-
-	snapshotter = &clh.CloudHypervisorVM{}
+	var snapshotter vm.Snapshotter = &clh.CloudHypervisorVM{}
 
 	err = snapshotter.Pause(req.Details.Kata.VmSocket)
 	if err != nil {

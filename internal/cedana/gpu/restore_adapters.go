@@ -182,8 +182,8 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 				var size uint64
 
 				// Try to find matching hostmem metadata file
-				matches, err := afero.Glob(opts.DumpFs, "gpu-hostmem-metadata-*")
-				if err == nil {
+				matches, globErr := afero.Glob(opts.DumpFs, "gpu-hostmem-metadata-*")
+				if globErr == nil {
 					for _, filename := range matches {
 						file, openErr := opts.DumpFs.Open(filename)
 						if openErr != nil {

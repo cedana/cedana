@@ -368,10 +368,7 @@ func PidExists(pid uint32) bool {
 		return false
 	}
 	_, err = p.Status()
-	if err != nil {
-		return false
-	}
-	return true
+	return err == nil
 }
 
 // PidRunning checks if a process with the given PID is running

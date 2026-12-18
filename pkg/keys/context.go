@@ -6,8 +6,11 @@ package keys
 // NOTE: Do not add plugin keys here. Plugin keys should be
 // defined in the plugin's own types package.
 
+// contextKey is the type of the keys, so that no other package's can be the same.
+type contextKey int
+
 const (
-	DUMP_REQ_CONTEXT_KEY = iota
+	DUMP_REQ_CONTEXT_KEY contextKey = iota
 	RESTORE_REQ_CONTEXT_KEY
 	RUN_REQ_CONTEXT_KEY
 	QUERY_REQ_CONTEXT_KEY

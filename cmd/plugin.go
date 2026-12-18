@@ -392,7 +392,7 @@ func featureRow[T any](manager plugins.Manager, feature plugins.Feature[T], plug
 	row := table.Row{feature.Description}
 
 	for _, name := range pluginNames {
-		if manager.IsInstalled(name) == false {
+		if !manager.IsInstalled(name) {
 			row = append(row, style.DisabledColors.Sprint(style.DashMark))
 			continue
 		}

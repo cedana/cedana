@@ -196,12 +196,15 @@ func (p *Pods) Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.Checkp
 	if n := len(exec.GetTasks()); n > 1 {
 		ctx = barrier.WithGroup(ctx, id, n)
 	}
+	// Every container is found before any is dumped: a dump started is waited for.
+	for _, task := range exec.GetTasks() {
+		if containers[task.GetName()] == nil {
+			return nil, nil, nodeagent.Failed(apiv1.FailureReason_FAILURE_REASON_NOT_FOUND, "pod %s has no container %s on %s", exec.GetName(), task.GetName(), p.Node)
+		}
+	}
 	results := make(chan result, len(exec.GetTasks()))
 	for _, task := range exec.GetTasks() {
 		c := containers[task.GetName()]
-		if c == nil {
-			return nil, nil, nodeagent.Failed(apiv1.FailureReason_FAILURE_REASON_NOT_FOUND, "pod %s has no container %s on %s", exec.GetName(), task.GetName(), p.Node)
-		}
 		c.Address, c.Image = p.ContainerdAddress, nil
 		req := &daemon.DumpReq{
 			Name: work.GetCheckpointId() + "-" + task.GetName(), Type: "containerd", Dir: work.GetStorage(),

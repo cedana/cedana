@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/rs/zerolog/log"
 )
@@ -57,15 +58,14 @@ func Door(address, caPath string, credential func() (string, error), token strin
 			w.WriteHeader(http.StatusBadGateway)
 		},
 		Transport: &http.Transport{
+			// Everything on the node goes through here to the one spoke: keep connections for it.
+			MaxIdleConnsPerHost: 32,
+			IdleConnTimeout:     90 * time.Second,
+			TLSHandshakeTimeout: 10 * time.Second,
 			DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				// Read for each connection: the spoke publishes its CA after it starts, and may replace it.
-				ca, err := os.ReadFile(caPath)
+				roots, err := spokeRoots(caPath)
 				if err != nil {
-					return nil, fmt.Errorf("read the spoke's CA certificate: %w", err)
-				}
-				roots := x509.NewCertPool()
-				if !roots.AppendCertsFromPEM(ca) {
-					return nil, fmt.Errorf("no certificate in %s", caPath)
+					return nil, err
 				}
 				host, _, err := net.SplitHostPort(addr)
 				if err != nil {
@@ -82,4 +82,18 @@ func Door(address, caPath string, credential func() (string, error), token strin
 		}
 		proxy.ServeHTTP(w, r)
 	})
+}
+
+// spokeRoots are the certificates the spoke's must be signed by, read from the CA at caPath each
+// time: the spoke publishes its CA after it starts, and may replace it.
+func spokeRoots(caPath string) (*x509.CertPool, error) {
+	ca, err := os.ReadFile(caPath)
+	if err != nil {
+		return nil, fmt.Errorf("read the spoke's CA certificate: %w", err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(ca) {
+		return nil, fmt.Errorf("no certificate in %s", caPath)
+	}
+	return roots, nil
 }

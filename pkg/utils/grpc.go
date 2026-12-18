@@ -1,13 +1,13 @@
 package utils
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"strings"
 
 	"github.com/cedana/cedana/pkg/style"
 	"github.com/mdlayher/vsock"
-	"golang.org/x/net/context"
 	"google.golang.org/grpc/status"
 )
 

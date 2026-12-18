@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -134,7 +133,7 @@ func serveDoor(ctx context.Context) (*http.Server, error) {
 		listener.Close()
 		return nil, fmt.Errorf("keep the door's token: %w", err)
 	}
-	door := &http.Server{Handler: nodeagent.Door(net.JoinHostPort(host, config.Global.K8s.SpokeDoorPort), config.Global.K8s.SpokeCA, agent.PodToken, token)}
+	door := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: nodeagent.Door(net.JoinHostPort(host, config.Global.K8s.SpokeDoorPort), config.Global.K8s.SpokeCA, agent.PodToken, token)}
 	go door.Serve(listener)
 
 	config.Global.Connection.URL = "http://" + config.Global.K8s.Door
@@ -230,14 +229,6 @@ var destroyCmd = &cobra.Command{
 	},
 }
 
-// Backoff bounds for reconnecting to the spoke. A connection that stayed up for
-// SPOKE_HEALTHY_AFTER is considered healthy, so the backoff resets.
-const (
-	SPOKE_MIN_BACKOFF   = 1 * time.Second
-	SPOKE_MAX_BACKOFF   = 2 * time.Minute
-	SPOKE_HEALTHY_AFTER = 5 * time.Minute
-)
-
 // runHelper blocks until ctx is done, then stops the daemon on the host.
 // Spoke connection and log tailing failures are retried, never fatal: the helper
 // exiting would restart the pod, which re-runs setup and stops the daemon on
@@ -261,8 +252,7 @@ func runHelper(ctx context.Context) {
 	wg.Wait()
 }
 
-// superviseAgent keeps this node connected to its cluster's spoke until ctx is
-// done, reconnecting with exponential backoff whenever the stream breaks.
+// superviseAgent keeps this node connected to its cluster's spoke until ctx is done.
 func superviseAgent(ctx context.Context) {
 	if config.Global.K8s.Spoke == "" {
 		log.Warn().Msg("no spoke configured (k8s.spoke): this node takes no checkpoint requests")
@@ -274,32 +264,7 @@ func superviseAgent(ctx context.Context) {
 		return
 	}
 	go a.Restores(ctx)
-	backoff := SPOKE_MIN_BACKOFF
-	for {
-		started := time.Now()
-		err := a.Run(ctx, config.Global.K8s.Spoke, config.Global.K8s.SpokeCA)
-		if ctx.Err() != nil {
-			return
-		}
-		// The spoke's CA reaches a new helper's volume a minute or two after it starts: that wait
-		// is not a failing connection, and must not grow the backoff.
-		if time.Since(started) >= SPOKE_HEALTHY_AFTER || errors.Is(err, os.ErrNotExist) {
-			backoff = SPOKE_MIN_BACKOFF
-		}
-		// Retries are expected while the spoke restarts; only a connection that has been
-		// down long enough to reach the backoff cap is worth alerting on.
-		event := log.Warn()
-		if backoff == SPOKE_MAX_BACKOFF {
-			event = log.Error()
-		}
-		event.Err(err).Dur("retry_in", backoff).Msg("connection to the spoke stopped, reconnecting")
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
-		}
-		backoff = min(backoff*2, SPOKE_MAX_BACKOFF)
-	}
+	a.Supervise(ctx, config.Global.K8s.Spoke, config.Global.K8s.SpokeCA)
 }
 
 // tailDaemonLogs prints the daemon's logs until ctx is done, reopening the

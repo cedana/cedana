@@ -50,8 +50,7 @@ type registryBinary struct {
 }
 
 func NewRegistryManager(connection config.Connection, release string) *RegistryManager {
-	var downloadDir string
-	downloadDir = filepath.Join(os.TempDir(), "cedana", "downloads")
+	downloadDir := filepath.Join(os.TempDir(), "cedana", "downloads")
 
 	os.RemoveAll(downloadDir) // cleanup existing downloads
 	os.MkdirAll(downloadDir, DOWNLOAD_DIR_PERMS)
