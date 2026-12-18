@@ -109,7 +109,7 @@ spoke_api() {
 spoke_nodes_ready() {
     local wanted ready
     wanted=$(kubectl get daemonset cedana-helper -n "$CEDANA_NAMESPACE" -o jsonpath='{.status.desiredNumberScheduled}')
-    ready=$(spoke_api GET nodes | jq '[.nodes[]? | select(.ready)] | length')
+    ready=$(spoke_api GET nodes | jq '.ready // 0')
     [ "${wanted:-0}" -gt 0 ] && [ "${ready:-0}" -ge "$wanted" ]
 }
 
