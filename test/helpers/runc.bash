@@ -131,37 +131,6 @@ create_workload_bundle_cuda() {
     echo "$bundle"
 }
 
-create_samples_workload_bundle() {
-    local workload="$1"
-    local arg="$2"
-    local arg2="$3"
-    local workload_path="/cedana-samples/$workload"
-    local workload_name=$(basename "$workload_path")
-
-    if [ ! -f "$ROOTFS/$workload_name" ]; then
-        cp "$workload_path" "$ROOTFS"
-    fi
-
-    local bundle=$(mktemp -d)
-
-    cp "$BUNDLE"/config.json "$bundle"
-
-    local config="$bundle"/config.json
-    if [ -n "$arg" ] && [ -n "$arg2" ]; then
-        args="[\"/$workload_name\",\"$arg\",\"$arg2\"]"
-    elif [ -n "$arg" ]; then
-        args="[\"/$workload_name\",\"$arg\"]"
-    else
-        args="[\"/$workload_name\"]"
-    fi
-
-    # add args as an singleton array of strings
-    jq ".process.args = $args" "$config" > "$config".tmp
-    mv "$config".tmp "$config"
-
-    echo "$bundle"
-}
-
 create_samples_workload_bundle_cuda() {
     local workload="$1"
     local arg="$2"
@@ -282,11 +251,6 @@ add_env_var() {
 container_status() {
     local cid="$1"
     runc list | awk -v id="$cid" 'NR>1 && $1==id {print $3}'
-}
-
-container_pid() {
-    local cid="$1"
-    runc list | awk -v id="$cid" 'NR>1 && $1==id {print $2}'
 }
 
 wait_for_container_status() {

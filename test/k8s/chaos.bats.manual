@@ -195,11 +195,6 @@ get_deleted_node_count() {
     echo "$count"
 }
 
-is_node_deleted() {
-    local node="$1"
-    grep -qx "$node" "$STATE_DIR/deleted_nodes" 2>/dev/null
-}
-
 increment_counter() {
     local counter="$1"
     local val

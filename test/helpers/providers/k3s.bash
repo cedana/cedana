@@ -269,19 +269,6 @@ start_cluster() {
     debug_log "k3s cluster has started successfully"
 }
 
-stop_cluster() {
-    debug_log "Stopping k3s cluster..."
-
-    if command -v k3s-killall.sh &>/dev/null; then
-        debug_log "Running k3s killall script..."
-        timeout 120 k3s-killall.sh || error_log "k3s killall script timed out or failed"
-    fi
-
-    pkill k3s || true
-
-    debug_log "k3s cluster stopped"
-}
-
 # Pre-load an image into k3s from docker if available locally
 preload_images() {
     local image="$1"
