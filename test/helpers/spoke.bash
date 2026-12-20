@@ -158,15 +158,48 @@ restore_pod() {
 }
 
 # The state of a checkpoint or restore (OPERATION_STATE_RUNNING, _SUCCEEDED, _FAILED,
-# _CANCELLED or _TIMED_OUT), or nothing
+# _CANCELLED, _UNCONFIRMED or _TIMED_OUT), or nothing
 # @param $1: Operation ID
 get_operation_state() {
     spoke_api GET "operations/$1" 2>/dev/null | jq -r '.state // empty' 2>/dev/null
 }
 
-# Polls a checkpoint or restore until it ends, and fails unless it succeeded. The spoke
-# waits for the runtime's restore report, but may fall back to the pod state after a
-# minute without one, so also check what the workload does.
+# A test-owned local dump can be unavailable even though the manifest remains
+# readable. Keep the manifest intact so placement succeeds and the runtime tries it.
+withhold_test_dump() {
+    local dir="$1" manifest dump
+    local manifests=("$dir"/*.manifest.json)
+    if [ "${#manifests[@]}" != 1 ] || [ ! -f "${manifests[0]}" ]; then
+        error_log "Expected one test manifest under $dir"
+        return 1
+    fi
+    manifest=${manifests[0]}
+    dump=${manifest%.manifest.json}
+    mv -- "$dump" "$dump.withheld"
+}
+
+# Require the actual runtime fallback, not just a Running pod or any failed restore.
+wait_for_fallback() {
+    local id="$1" deadline=$((SECONDS + $2)) op state
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        op=$(spoke_api GET "operations/$id") || return 1
+        state=$(jq -r '.state' <<<"$op") || return 1
+        case "$state" in
+            OPERATION_STATE_RUNNING) sleep 2 ;;
+            OPERATION_STATE_FAILED)
+                if jq -e '.failureReason == "FAILURE_REASON_STARTED_FRESH" and (.message | length > 0) and any(.stages[]; .name == "restore" and (.error | length > 0))' <<<"$op" >/dev/null; then
+                    return 0
+                fi
+                break
+                ;;
+            *) break ;;
+        esac
+    done
+    error_log "Expected cold-start fallback for $id, got $(jq -c '{state, failureReason, message}' <<<"${op:-}")"
+    return 1
+}
+
+# Polls a checkpoint or restore until it ends. Only confirmed success passes.
 # @param $1: Operation ID
 # @param $2: Operation type (checkpoint|restore) for logging
 # @param $3: Timeout in seconds (optional, defaults to 300)

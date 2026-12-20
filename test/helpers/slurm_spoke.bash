@@ -198,7 +198,7 @@ wait_for_slurm_operation() {
                 debug_log "Operation $id succeeded"
                 return 0
                 ;;
-            OPERATION_STATE_FAILED | OPERATION_STATE_CANCELLED | OPERATION_STATE_TIMED_OUT)
+            OPERATION_STATE_FAILED | OPERATION_STATE_CANCELLED | OPERATION_STATE_TIMED_OUT | OPERATION_STATE_UNCONFIRMED)
                 error_log "Operation $id ended $state: $(jq -c '{failureReason, message, stages}' <<<"$op")"
                 return 1
                 ;;

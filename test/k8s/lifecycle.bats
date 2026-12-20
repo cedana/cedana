@@ -194,93 +194,30 @@ teardown() {
     debug_log "Restored $restored in $((SECONDS - start))s at count $first"
 }
 
-# A restore that can't work must say so quickly, instead of retrying or hanging until a
-# timeout. Covers C4.
 # bats test_tags=restore
-@test "Restore of a corrupted checkpoint fails fast" {
-    skip "the spoke can't tell a failed restore from a cold start yet: a restore ends as succeeded once its pod runs"
-    # The checkpoint must be on this host, to corrupt it
+@test "A failed restore reports fallback and starts the counter from zero" {
     if [ "$PROVIDER" != "k3s" ] || [[ "$CEDANA_CHECKPOINT_DIR" != /* ]]; then
         skip "needs local checkpoint storage on a K3s node"
     fi
-    local budget=90
-
-    CHECKPOINT_DIR_OVERRIDE="$CEDANA_CHECKPOINT_DIR/cedana-lifecycle-$(unix_nano)"
-    mkdir -p "$CHECKPOINT_DIR_OVERRIDE"
-
-    local spec name operation_id
+    CHECKPOINT_DIR_OVERRIDE=$(mktemp -d "$CEDANA_CHECKPOINT_DIR/cedana-lifecycle-XXXXXXXX")
+    local spec name operation_id restore_id restored first
     spec=$(counter_pod_spec)
     name=$(deploy_counter "$spec")
     TEST_PODS+=("$name")
     operation_id=$(checkpoint_counter "$name" "$CHECKPOINT_DIR_OVERRIDE")
-
-    # Cut every file of the checkpoint in half
-    local files
-    files=$(find "$CHECKPOINT_DIR_OVERRIDE" -type f)
-    if [ -z "$files" ]; then
-        error_log "The checkpoint isn't in the directory it was asked for ($CHECKPOINT_DIR_OVERRIDE)"
-        ls -la "$CEDANA_CHECKPOINT_DIR" >&2
-        return 1
-    fi
-    while IFS= read -r file; do
-        truncate -s $(($(stat -c %s "$file") / 2)) "$file"
-    done <<<"$files"
-    debug_log "Corrupted $(wc -l <<<"$files") checkpoint files"
-
+    withhold_test_dump "$CHECKPOINT_DIR_OVERRIDE"
     kubectl delete pod "$name" -n "$NAMESPACE" --wait=true
 
-    local start=$SECONDS
-    local restore_id restored out
-    out=$(start_restore "$operation_id" "$name")
-    read -r restore_id restored <<<"$out"
-    if [ -n "$restored" ]; then TEST_PODS+=("$restored"); fi
-
-    local status=""
-    while [ $((SECONDS - start)) -lt "$budget" ]; do
-        status=$(get_operation_state "$restore_id")
-        case "$status" in
-            success)
-                error_log "Restore $restore_id of a corrupted checkpoint reported success"
-                return 1
-                ;;
-            fallback | error | failed)
-                break
-                ;;
-        esac
-        sleep 5
-    done
-    local took=$((SECONDS - start))
-
-    # The budget counts from the restore request, including the wait for its pod
-    case "$status" in
-        fallback | error | failed)
-            if [ "$took" -gt "$budget" ]; then
-                error_log "Restore $restore_id of a corrupted checkpoint failed, but only after ${took}s (budget ${budget}s)"
-                return 1
-            fi
-            ;;
-        *)
-            error_log "Restore $restore_id of a corrupted checkpoint didn't fail within ${budget}s (status: ${status:-not recorded})"
-            [ -n "$restored" ] && kubectl describe pod "$restored" -n "$NAMESPACE" >&2
-            return 1
-            ;;
-    esac
-    debug_log "Restore of the corrupted checkpoint ended as '$status' in ${took}s"
-
-    # A fallback cold-starts: the pod must then run from scratch, not from corrupted state
-    if [ "$status" = "fallback" ]; then
-        [ -n "$restored" ] || {
-            error_log "Restore $restore_id fell back, but its pod never appeared"
-            return 1
-        }
-        validate_pod "$restored" 60
-        wait_for_log_trigger "$restored" "COUNT" 30
-        local first
-        first=$(first_count "$restored")
-        if [ "${first:-}" != "0" ]; then
-            error_log "Pod $restored fell back, but didn't start from scratch (first count '${first:-none}')"
-            return 1
-        fi
+    restore_id=$(restore_pod "$operation_id")
+    restored=$(wait_for_cmd 60 get_restored_pod "$name" "$NAMESPACE")
+    TEST_PODS+=("$restored")
+    wait_for_fallback "$restore_id" 90
+    validate_pod "$restored" 60
+    wait_for_log_trigger "$restored" "COUNT" 30
+    first=$(first_count "$restored")
+    if [ "$first" != "0" ]; then
+        error_log "Pod $restored fell back but did not start from scratch (first count $first)"
+        return 1
     fi
 }
 
