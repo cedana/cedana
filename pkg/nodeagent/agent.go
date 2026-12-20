@@ -194,6 +194,10 @@ func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, 
 		a.send = nil
 		a.mu.Unlock()
 	}()
+	// A scan belongs to the stream that requested it. Never finish a partial
+	// listing on a new stream where an earlier page might have been lost.
+	storageCtx, stopStorage := context.WithCancel(ctx)
+	defer stopStorage()
 	for _, msg := range again {
 		if err := send(msg); err != nil {
 			return err
@@ -217,7 +221,7 @@ func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, 
 			}
 			a.mu.Unlock()
 		case work.HasStorage():
-			go a.storage(ctx, work.GetStorage())
+			go a.storage(storageCtx, work.GetStorage(), send)
 		case work.HasCheckpoint():
 			opCtx, cancel := context.WithCancel(ctx)
 			a.mu.Lock()

@@ -1,6 +1,6 @@
 // Package restorereport is how the cedana runtime on a node tells the node's helper how each
-// restore it ran went: one JSON file per restored container in Dir, which the helper sends to the
-// spoke and then removes. The runtime (cedana-oci-runtime) writes the same format.
+// restore it ran went: one JSON file per restored container in Dir, which the helper removes when
+// the spoke acknowledges it. The runtime (cedana-oci-runtime) writes the same format.
 package restorereport
 
 import (
@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// Dir is where reports wait on the node, until its helper has sent them.
+// Dir is where reports wait on the node, until the spoke acknowledges them.
 const Dir = "/run/cedana/restores"
 
 // What became of a restore.

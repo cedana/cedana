@@ -164,9 +164,9 @@ get_operation_state() {
     spoke_api GET "operations/$1" 2>/dev/null | jq -r '.state // empty' 2>/dev/null
 }
 
-# Polls a checkpoint or restore until it ends, and fails unless it succeeded. A restore
-# succeeds once its pod runs: the spoke can't tell yet whether the container was restored or
-# cold-started instead (config.fallbackColdStart), so also check what the workload does.
+# Polls a checkpoint or restore until it ends, and fails unless it succeeded. The spoke
+# waits for the runtime's restore report, but may fall back to the pod state after a
+# minute without one, so also check what the workload does.
 # @param $1: Operation ID
 # @param $2: Operation type (checkpoint|restore) for logging
 # @param $3: Timeout in seconds (optional, defaults to 300)

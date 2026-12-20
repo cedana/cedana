@@ -169,3 +169,45 @@ func TestScanPaged(t *testing.T) {
 	close(s.stop)
 	<-done
 }
+
+// The last manifest is deliberately unavailable until the spoke receives the first page.
+type slowScan struct {
+	manyCheckpoints
+	release chan struct{}
+}
+
+func (d slowScan) ReadPath(ctx context.Context, req *daemon.ReadPathReq, opts ...grpc.CallOption) (io.ReadCloser, error) {
+	if strings.Contains(req.GetPath(), fmt.Sprintf("dump-%04d", d.n-1)) {
+		select {
+		case <-d.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return d.manyCheckpoints.ReadPath(ctx, req, opts...)
+}
+
+func TestScanStreams(t *testing.T) {
+	release := make(chan struct{})
+	a := Agent{Daemon: slowScan{manyCheckpoints{n: SCAN_PAGE + 2}, release}, Node: "n"}
+	page := make(chan bool, 2)
+	a.send = func(msg *apiv1.NodeMessage) error { page <- msg.GetStorage().GetMore(); return nil }
+	go a.storage(t.Context(), apiv1.StorageWork_builder{Scan: proto.String("/dir")}.Build(), a.send)
+	select {
+	case more := <-page:
+		if !more {
+			t.Error("expected a partial page")
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("no page before the last manifest")
+	}
+	close(release)
+	select {
+	case more := <-page:
+		if more {
+			t.Error("expected a final page")
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("missing final page")
+	}
+}

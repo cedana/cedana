@@ -72,8 +72,14 @@ func (s *Storage) IsDir(ctx context.Context, path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	names, _, err := s.list(ctx, path, 1, "")
-	return len(names) > 0, err
+	// A directory marker can fill the first page without yielding a child name.
+	for token := ""; ; {
+		names, next, err := s.list(ctx, path, 1, token)
+		if err != nil || len(names) > 0 || next == "" {
+			return len(names) > 0, err
+		}
+		token = next
+	}
 }
 
 func (s *Storage) ReadDir(ctx context.Context, path string) ([]string, error) {
@@ -113,7 +119,7 @@ func (s *Storage) list(ctx context.Context, path string, size int, token string)
 	if err != nil {
 		return nil, "", err
 	}
-	if err := s.do(req, &res); err != nil {
+	if err := retry(ctx, func() error { return s.do(req, &res) }); err != nil {
 		return nil, "", fmt.Errorf("failed to list directory: %v", err)
 	}
 	return res.Names, res.Next, nil

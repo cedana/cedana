@@ -18,6 +18,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -29,7 +30,10 @@ const SCAN_PARALLELISM = 16
 const SCAN_PAGE = 200
 
 // storage does the work in checkpoint storage and answers: once, or for a scan, a page at a time.
-func (a *Agent) storage(ctx context.Context, work *apiv1.StorageWork) {
+func (a *Agent) storage(ctx context.Context, work *apiv1.StorageWork, send func(*apiv1.NodeMessage) error) {
+	answer := func(result *apiv1.StorageResult) error {
+		return send(apiv1.NodeMessage_builder{Storage: result}.Build())
+	}
 	result := apiv1.StorageResult_builder{Id: work.GetId()}.Build()
 	var err error
 	switch {
@@ -39,17 +43,7 @@ func (a *Agent) storage(ctx context.Context, work *apiv1.StorageWork) {
 			dir = config.Global.Checkpoint.Dir
 		}
 		result.SetDirectory(dir)
-		var manifests []*daemon.Manifest
-		manifests, err = a.manifests(ctx, dir)
-		checkpoints := checkpointsOf(a.Node, manifests)
-		for len(checkpoints) > SCAN_PAGE {
-			page := apiv1.StorageResult_builder{Id: work.GetId(), Directory: dir, Checkpoints: checkpoints[:SCAN_PAGE], More: true}.Build()
-			if !a.answer(page) {
-				return
-			}
-			checkpoints = checkpoints[SCAN_PAGE:]
-		}
-		result.SetCheckpoints(checkpoints)
+		err = a.scan(ctx, result, answer)
 	case work.HasDelete():
 		for _, path := range work.GetDelete().GetPaths() {
 			// Gone already is what was asked for.
@@ -79,53 +73,94 @@ func (a *Agent) storage(ctx context.Context, work *apiv1.StorageWork) {
 		result.SetError(err.Error())
 		log.Error().Err(err).Str("work_id", work.GetId()).Msg("storage work failed")
 	}
-	a.answer(result)
-}
-
-// answer sends the spoke an answer to its storage work, on the stream held now: the spoke asked on
-// that stream and waits only so long, so an answer is not kept for the next. It reports whether it
-// was sent.
-func (a *Agent) answer(result *apiv1.StorageResult) bool {
-	if err := a.sendNow(apiv1.NodeMessage_builder{Storage: result}.Build()); err != nil {
-		log.Warn().Err(err).Str("work_id", result.GetId()).Msg("could not answer the spoke's storage work")
-		return false
+	if ctx.Err() == nil {
+		if err := answer(result); err != nil {
+			log.Warn().Err(err).Str("work_id", result.GetId()).Msg("could not answer the spoke's storage work")
+		}
 	}
-	return true
 }
 
-// manifests reads every manifest in dir. One that cannot be read is skipped: its dump is as good
-// as incomplete, and it must not hide the others.
-func (a *Agent) manifests(ctx context.Context, dir string) (manifests []*daemon.Manifest, err error) {
+// scan keeps only the current page and checkpoints still missing a task. Manifests
+// of one checkpoint need not be adjacent, or finish reading in the same order.
+func (a *Agent) scan(ctx context.Context, result *apiv1.StorageResult, answer func(*apiv1.StorageResult) error) error {
+	dir := result.GetDirectory()
 	list, err := a.Daemon.ListPath(ctx, &daemon.ListPathReq{Path: dir})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var (
-		mu    sync.Mutex
-		wg    sync.WaitGroup
-		slots = make(chan struct{}, SCAN_PARALLELISM)
-	)
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	pending := map[string]*apiv1.Checkpoint{}
+	var page []*apiv1.Checkpoint
+	size := 0
+	// Leave room for the envelope under the spoke's 64 MiB receive limit, even
+	// when a page holds large pod specs.
+	add := func(c *apiv1.Checkpoint) {
+		finishCheckpoint(c)
+		n := proto.Size(c)
+		if len(page) > 0 && (len(page) == SCAN_PAGE || size+n > 32<<20) {
+			sortCheckpoints(page)
+			if err := answer(apiv1.StorageResult_builder{Id: result.GetId(), Directory: dir, Checkpoints: page, More: true}.Build()); err != nil {
+				cancel(err)
+				return
+			}
+			page = nil
+			size = 0
+		}
+		page = append(page, c)
+		size += n
+	}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, SCAN_PARALLELISM)
 	for _, entry := range list.GetEntries() {
+		if ctx.Err() != nil {
+			break
+		}
 		if !strings.HasSuffix(entry.GetName(), manifest.Suffix) {
 			continue
 		}
-		path := strings.TrimRight(dir, "/") + "/" + entry.GetName() // not filepath.Join, which eats a slash of "://"
+		path := strings.TrimRight(dir, "/") + "/" + entry.GetName()
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
 			m, err := a.manifest(ctx, path)
 			if err != nil {
+				// A failed storage read does not mean the checkpoint disappeared.
+				// A malformed manifest, unlike an unavailable one, is not usable.
+				if !errors.Is(err, errInvalidManifest) && status.Code(err) != codes.NotFound {
+					cancel(err)
+					return
+				}
 				log.Warn().Err(err).Str("path", path).Msg("skipping unreadable manifest")
 				return
 			}
 			mu.Lock()
-			manifests = append(manifests, m)
-			mu.Unlock()
+			defer mu.Unlock()
+			if ctx.Err() != nil {
+				return
+			}
+			c := addManifest(pending, a.Node, m)
+			executions := c.GetSource().GetWorkload().GetExecutions()
+			if m.GetLabels()[manifest.LabelCheckpoint] == "" || (len(executions) == 1 && len(c.GetTasks()) == len(executions[0].GetTasks())) {
+				delete(pending, c.GetId())
+				add(c)
+			}
 		})
 	}
 	wg.Wait()
-	return manifests, ctx.Err()
+	for _, c := range pending {
+		if ctx.Err() != nil {
+			break
+		}
+		add(c)
+	}
+	sortCheckpoints(page)
+	result.SetCheckpoints(page)
+	return context.Cause(ctx)
 }
+
+var errInvalidManifest = errors.New("invalid manifest")
 
 func (a *Agent) manifest(ctx context.Context, path string) (*daemon.Manifest, error) {
 	file, err := a.Daemon.ReadPath(ctx, &daemon.ReadPathReq{Path: path})
@@ -137,7 +172,11 @@ func (a *Agent) manifest(ctx context.Context, path string) (*daemon.Manifest, er
 	if err != nil {
 		return nil, err
 	}
-	return manifest.Parse(data)
+	m, err := manifest.Parse(data)
+	if err != nil {
+		return nil, errors.Join(errInvalidManifest, err)
+	}
+	return m, nil
 }
 
 // checkpointsOf puts the dumps back together into checkpoints: the dumps of one checkpoint share
@@ -145,74 +184,86 @@ func (a *Agent) manifest(ctx context.Context, path string) (*daemon.Manifest, er
 func checkpointsOf(node string, manifests []*daemon.Manifest) (checkpoints []*apiv1.Checkpoint) {
 	byID := map[string]*apiv1.Checkpoint{}
 	for _, m := range manifests {
-		labels := m.GetLabels()
-		id := labels[manifest.LabelCheckpoint]
-		if id == "" {
-			id = m.GetName()
-		}
-		c := byID[id]
-		if c == nil {
-			name := labels[manifest.LabelCheckpointName]
-			if name == "" {
-				name = m.GetName()
-			}
-			c = apiv1.Checkpoint_builder{
-				Id: id, Name: name, OperationId: labels[manifest.LabelOperation], Policy: labels[manifest.LabelPolicy],
-				State:     apiv1.CheckpointState_CHECKPOINT_STATE_READY,
-				CreatedAt: timestamppb.New(time.Unix(m.GetCreatedAt(), 0)),
-				Parts:     partsOf(m.GetParts()),
-			}.Build()
-			if source := labels[manifest.LabelWorkload]; source != "" {
-				w := &apiv1.Workload{}
-				if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal([]byte(source), w); err == nil {
-					s := apiv1.CheckpointSource_builder{ClusterId: w.GetClusterId(), Workload: w, Spec: []byte(labels[manifest.LabelSpec])}.Build()
-					if len(w.GetExecutions()) == 1 {
-						s.SetExecutionId(w.GetExecutions()[0].GetId())
-					}
-					c.SetSource(s)
-				}
-			}
-			byID[id] = c
-			checkpoints = append(checkpoints, c)
-		}
-		if at := time.Unix(m.GetCreatedAt(), 0); at.Before(c.GetCreatedAt().AsTime()) {
-			c.SetCreatedAt(timestamppb.New(at))
-		}
-		// One deprecated dump is a deprecated checkpoint: it is all of them or none.
-		if d := m.GetDeprecated(); d != nil && c.GetDeprecation() == nil {
-			c.SetDeprecation(apiv1.Deprecation_builder{At: timestamppb.New(time.Unix(d.GetAt(), 0)), By: d.GetBy()}.Build())
-			c.SetState(apiv1.CheckpointState_CHECKPOINT_STATE_DEPRECATED)
-		}
-		c.SetSizeBytes(c.GetSizeBytes() + m.GetSize())
-		on := labels[manifest.LabelNode]
-		if on == "" {
-			on = node
-		}
-		c.SetTasks(append(c.GetTasks(), apiv1.TaskCheckpoint_builder{
-			TaskId: labels[manifest.LabelTask], TaskName: labels[manifest.LabelTaskName], Node: on,
-			Path: m.GetPath(), StorageState: stored(tierOf(m.GetStorageTier())), StorageTier: tierOf(m.GetStorageTier()),
-			Checksum: manifest.GPUChecksum(m), SizeBytes: m.GetSize(), Gpu: m.GetParts()[manifest.PartGPU] != nil,
-		}.Build()))
+		addManifest(byID, node, m)
 	}
-	sort.Slice(checkpoints, func(i, j int) bool { return checkpoints[i].GetId() < checkpoints[j].GetId() })
-	for _, c := range checkpoints {
-		tasks := c.GetTasks()
-		sort.Slice(tasks, func(i, j int) bool { return tasks[i].GetPath() < tasks[j].GetPath() })
-		// A dump that failed, or is still being uploaded, has no manifest. Without every task's,
-		// the checkpoint cannot be restored from.
-		written := map[string]bool{}
-		for _, task := range tasks {
-			written[task.GetTaskId()] = true
-		}
-		for _, exec := range c.GetSource().GetWorkload().GetExecutions() {
-			for _, task := range exec.GetTasks() {
-				if !written[task.GetId()] {
-					c.SetState(apiv1.CheckpointState_CHECKPOINT_STATE_FAILED)
-				}
-			}
-		}
+	for _, c := range byID {
+		finishCheckpoint(c)
+		checkpoints = append(checkpoints, c)
 	}
 	return checkpoints
+}
+
+func addManifest(byID map[string]*apiv1.Checkpoint, node string, m *daemon.Manifest) *apiv1.Checkpoint {
+	labels := m.GetLabels()
+	id := labels[manifest.LabelCheckpoint]
+	if id == "" {
+		id = m.GetName()
+	}
+	c := byID[id]
+	if c == nil {
+		name := labels[manifest.LabelCheckpointName]
+		if name == "" {
+			name = m.GetName()
+		}
+		c = apiv1.Checkpoint_builder{
+			Id: id, Name: name, OperationId: labels[manifest.LabelOperation], Policy: labels[manifest.LabelPolicy],
+			State:     apiv1.CheckpointState_CHECKPOINT_STATE_READY,
+			CreatedAt: timestamppb.New(time.Unix(m.GetCreatedAt(), 0)),
+			Parts:     partsOf(m.GetParts()),
+		}.Build()
+		if source := labels[manifest.LabelWorkload]; source != "" {
+			w := &apiv1.Workload{}
+			if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal([]byte(source), w); err == nil {
+				s := apiv1.CheckpointSource_builder{ClusterId: w.GetClusterId(), Workload: w, Spec: []byte(labels[manifest.LabelSpec])}.Build()
+				if len(w.GetExecutions()) == 1 {
+					s.SetExecutionId(w.GetExecutions()[0].GetId())
+				}
+				c.SetSource(s)
+			}
+		}
+		byID[id] = c
+	}
+	if at := time.Unix(m.GetCreatedAt(), 0); at.Before(c.GetCreatedAt().AsTime()) {
+		c.SetCreatedAt(timestamppb.New(at))
+	}
+	// One deprecated dump is a deprecated checkpoint: it is all of them or none.
+	if d := m.GetDeprecated(); d != nil && c.GetDeprecation() == nil {
+		c.SetDeprecation(apiv1.Deprecation_builder{At: timestamppb.New(time.Unix(d.GetAt(), 0)), By: d.GetBy()}.Build())
+		c.SetState(apiv1.CheckpointState_CHECKPOINT_STATE_DEPRECATED)
+	}
+	c.SetSizeBytes(c.GetSizeBytes() + m.GetSize())
+	on := labels[manifest.LabelNode]
+	if on == "" {
+		on = node
+	}
+	c.SetTasks(append(c.GetTasks(), apiv1.TaskCheckpoint_builder{
+		TaskId: labels[manifest.LabelTask], TaskName: labels[manifest.LabelTaskName], Node: on,
+		Path: m.GetPath(), StorageState: stored(tierOf(m.GetStorageTier())), StorageTier: tierOf(m.GetStorageTier()),
+		Checksum: manifest.GPUChecksum(m), SizeBytes: m.GetSize(), Gpu: m.GetParts()[manifest.PartGPU] != nil,
+	}.Build()))
+	return c
+}
+
+func sortCheckpoints(checkpoints []*apiv1.Checkpoint) {
+	sort.Slice(checkpoints, func(i, j int) bool { return checkpoints[i].GetId() < checkpoints[j].GetId() })
+}
+
+func finishCheckpoint(c *apiv1.Checkpoint) {
+	tasks := c.GetTasks()
+	sort.Slice(tasks, func(i, j int) bool { return tasks[i].GetPath() < tasks[j].GetPath() })
+	// A dump that failed, or is still being uploaded, has no manifest. Without every task's,
+	// the checkpoint cannot be restored from.
+	written := map[string]bool{}
+	for _, task := range tasks {
+		written[task.GetTaskId()] = true
+	}
+	for _, exec := range c.GetSource().GetWorkload().GetExecutions() {
+		for _, task := range exec.GetTasks() {
+			if !written[task.GetId()] {
+				c.SetState(apiv1.CheckpointState_CHECKPOINT_STATE_FAILED)
+			}
+		}
+	}
 }
 
 // tierOf is a storage's declared tier as the spoke's API has it; unspecified when it declares none.

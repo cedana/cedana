@@ -103,3 +103,25 @@ func TestStorage(t *testing.T) {
 		t.Error("read with a refused token")
 	}
 }
+
+// An object with the directory's own key consumes a listing slot but has no child name.
+func TestDirectoryMarker(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("pageToken") == "" {
+			io.WriteString(w, `{"names":[],"nextPageToken":"next+page"}`)
+			return
+		}
+		if r.URL.Query().Get("pageToken") != "next+page" {
+			t.Error("bad token")
+		}
+		io.WriteString(w, `{"names":["child"]}`)
+	}))
+	defer srv.Close()
+	s := &Storage{config.Connection{URL: srv.URL}}
+	if dir, err := s.IsDir(t.Context(), "cedana://dir"); err != nil || !dir {
+		t.Errorf("directory hidden by marker: %v, %v", dir, err)
+	}
+	if names, err := s.ReadDir(t.Context(), "cedana://dir"); err != nil || !slices.Equal(names, []string{"child"}) {
+		t.Errorf("ReadDir: %v, %v", names, err)
+	}
+}
