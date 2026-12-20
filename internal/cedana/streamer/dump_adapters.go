@@ -121,7 +121,7 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 			opts.DumpFs, waitForIO, err = NewStreamingFs(
 				ctx,
 				imgStreamer.BinaryPaths()[0],
-				imagesDirectory,
+				socketDir(f),
 				streamStorage,
 				storagePath,
 				streams,

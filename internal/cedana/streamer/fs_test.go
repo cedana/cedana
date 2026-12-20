@@ -2,14 +2,44 @@ package streamer
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/cedana/cedana/internal/cedana/filesystem"
 	"github.com/spf13/afero"
 )
+
+func TestLongSocketDir(t *testing.T) {
+	path := filepath.Join(t.TempDir(), strings.Repeat("a", 120))
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	for _, name := range []string{CAPTURE_SOCK, SERVE_SOCK} {
+		addr := filepath.Join(socketDir(dir), name)
+		l, err := net.Listen("unix", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(path, name)); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := net.Dial("unix", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		l.Close()
+	}
+}
 
 func TestGlob(t *testing.T) {
 	streamerBinary := "/usr/local/bin/cedana-image-streamer"

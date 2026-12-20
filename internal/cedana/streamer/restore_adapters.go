@@ -82,7 +82,7 @@ func RestoreFilesystem(streams int32) types.Adapter[types.Restore] {
 			opts.DumpFs, waitForIO, err = NewStreamingFs(
 				ctx,
 				imgStreamer.BinaryPaths()[0],
-				imagesDirectory,
+				socketDir(dir),
 				storage,
 				req.Path,
 				streams,

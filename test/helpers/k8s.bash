@@ -387,17 +387,18 @@ verify_restored_pod() {
         grep -q '^nameserver ' <<<"$resolv" || errors+=("$container: /etc/resolv.conf has no nameserver (no DNS)")
 
         if [ "$host_network" != "true" ]; then
+            # kubectl may print websocket diagnostics on stderr even on success.
             local actual
-            actual=$(kubectl exec "$name" -n "$namespace" -c "$container" -- cat /etc/hostname 2>&1 | tr -d '[:space:]')
+            actual=$(kubectl exec "$name" -n "$namespace" -c "$container" -- cat /etc/hostname)
             [ "$actual" = "$hostname" ] || errors+=("$container: /etc/hostname is '$actual', want '$hostname'")
-            kubectl exec "$name" -n "$namespace" -c "$container" -- cat /etc/hosts 2>&1 | grep -qw -- "$hostname" ||
+            kubectl exec "$name" -n "$namespace" -c "$container" -- cat /etc/hosts | grep -qw -- "$hostname" ||
                 errors+=("$container: /etc/hosts does not list '$hostname'")
 
             # The UTS namespace's hostname (what `hostname` and gethostname() return), which CRIU
             # would restore from the checkpoint (customer issue C1: restored pods reported the
             # source pod's hostname)
             local uts
-            uts=$(kubectl exec "$name" -n "$namespace" -c "$container" -- cat /proc/sys/kernel/hostname 2>&1 | tr -d '[:space:]')
+            uts=$(kubectl exec "$name" -n "$namespace" -c "$container" -- cat /proc/sys/kernel/hostname)
             [ "$uts" = "$hostname" ] ||
                 errors+=("$container: kernel hostname is '$uts', want '$hostname' (restored from the checkpoint?)")
         fi
@@ -425,7 +426,7 @@ verify_restored_pod() {
 
         if [ "$automount" != "false" ]; then
             local token_namespace
-            token_namespace=$(kubectl exec "$name" -n "$namespace" -c "$container" -- cat /var/run/secrets/kubernetes.io/serviceaccount/namespace 2>&1)
+            token_namespace=$(kubectl exec "$name" -n "$namespace" -c "$container" -- cat /var/run/secrets/kubernetes.io/serviceaccount/namespace)
             [ "$token_namespace" = "$namespace" ] || errors+=("$container: service account token missing or wrong ($token_namespace)")
         fi
     done

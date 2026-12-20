@@ -63,6 +63,16 @@ type Fs struct {
 	globMutex sync.Mutex
 }
 
+// The capture socket name must fit in sockaddr_un, including the terminating NUL.
+// For long paths, use the same open directory as CRIU through its short procfs name.
+// Both adapters hold dir open until the streamer exits. Shard paths stay unchanged.
+func socketDir(dir *os.File) string {
+	if len(filepath.Join(dir.Name(), CAPTURE_SOCK)) < len(unix.RawSockaddrUnix{}.Path) {
+		return dir.Name()
+	}
+	return fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), dir.Fd())
+}
+
 // For READ_ONLY mode, compression is automatically determined.
 // For WRITE_ONLY mode, compression may be specified.
 // Returns a wait function that *must* be called to tell the streamer to shutdown,
