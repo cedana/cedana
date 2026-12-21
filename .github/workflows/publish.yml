@@ -302,6 +302,7 @@ jobs:
         if: steps.check_dirs.outputs.DIGESTS_EXISTS == 'true'
         working-directory: /tmp/digests
         run: |
+          # shellcheck disable=SC2046 # the tags and digests are meant to split into one argument each
           docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
             $(printf '${{ steps.check_dirs.outputs.IMAGE_NAME }}@sha256:%s ' *)
 
@@ -312,7 +313,7 @@ jobs:
           docker buildx imagetools inspect ${{ steps.check_dirs.outputs.IMAGE_NAME }}:${{ steps.meta.outputs.version }}
           # check if commit sha matches with the latest commit sha
           # we only match docker hub image as both images should be the same
-          echo $(docker run -i --rm ${{ steps.check_dirs.outputs.IMAGE_NAME }}:${{ steps.meta.outputs.version }} -c "cedana -v")
+          docker run -i --rm ${{ steps.check_dirs.outputs.IMAGE_NAME }}:${{ steps.meta.outputs.version }} -c "cedana -v"
 
   post-summary:
     name: Post Summary

@@ -119,7 +119,7 @@ jobs:
           REF_NAME: ${{ github.head_ref || github.ref_name }}
         run: |
           VERSION=$REF_NAME
-          make cedana VERSION=$VERSION -j $(nproc)
+          make cedana VERSION=$VERSION -j "$(nproc)"
           echo $VERSION > ./cedana-version.txt
 
       - name: Build k8s plugin
@@ -249,7 +249,7 @@ jobs:
           PLUGIN: ${{ env.PLUGIN }}
         run: |
           VERSION=$REF_NAME
-          make ${PWD}/libcedana-${PLUGIN}.so VERSION=$VERSION -j $(nproc)
+          make ${PWD}/libcedana-${PLUGIN}.so VERSION=$VERSION -j "$(nproc)"
           echo $VERSION > ./plugin-version.txt
 
       - name: Upload artifacts

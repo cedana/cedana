@@ -103,7 +103,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          runtimes=($(echo "${{ inputs.runtimes }}" | tr ', ' ' '))
+          read -ra runtimes <<<"$(tr ',' ' ' <<<"${{ inputs.runtimes }}")"
           for runtime in "${runtimes[@]}"; do
             ./bench run $runtime --dry-run
           done
