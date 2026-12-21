@@ -28,19 +28,21 @@ type Cedana struct {
 func New(ctx context.Context, description ...any) (*Cedana, error) {
 	logging.SetLevel(config.Global.LogLevelNoServer)
 	wg := &sync.WaitGroup{}
-	var cancel func()
-
-	if config.Global.Profiling.Enabled {
-		ctx, cancel = profiling.StartTiming(ctx, description...)
-	} else {
-		ctx, cancel = context.WithCancel(ctx)
-	}
+	ctx, cancel := context.WithCancel(ctx)
 
 	pluginManager := plugins.NewLocalManager()
 
 	if config.Global.Metrics {
 		metrics.Init(ctx, wg, "cedana", version.Version,
 			metrics.ResourceAttributes(plugins.InstalledVersionAttributes(pluginManager))...)
+	}
+
+	// After the exporter is set up, or the root span is the no-op provider's, and lost
+	if config.Global.Profiling.Enabled {
+		var end func()
+		ctx, end = profiling.StartTiming(ctx, description...)
+		stop := cancel
+		cancel = func() { end(); stop() } // the root span ends before the exporter shuts down
 	}
 
 	gpuManager, err := gpu.NewSimpleManager(ctx, wg, pluginManager)

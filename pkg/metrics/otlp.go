@@ -98,6 +98,11 @@ func Init(ctx context.Context, wg *sync.WaitGroup, service, version string, extr
 		semconv.ServiceVersionKey.String(version),
 		semconv.K8SNodeNameKey.String(host.Hostname),
 	}
+	// A process run for one operation (the runtime's `cedana restore`) names it on everything it
+	// exports, not only on its root span: that ends only when the restored container exits.
+	if op := os.Getenv(OPERATION_ENV); op != "" {
+		attrs = append(attrs, attribute.String(OPERATION_ATTRIBUTE, op))
+	}
 	attrs = append(attrs, extra...)
 
 	resource, err := resource.New(ctx, resource.WithAttributes(attrs...))
