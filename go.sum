@@ -24,6 +24,8 @@ buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-83e4edfcb961.1 h1:o
 buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-83e4edfcb961.1/go.mod h1:82VEJunXqugR9HEs4POoMwgh9sm2vgt/9eEZvlHeWw4=
 buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-9657b559ab8f.1 h1:AFRtBj3syMvMwWoiEhVz95WOXG34zmsTVUr6t+hEUMk=
 buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-9657b559ab8f.1/go.mod h1:pDFOSeNzJgdBHV4DGLWMPhSkhZKr6q/9DB6HZJS+S3M=
+buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-b5baaf21f88b.1 h1:5zBTF3SveKvsCZGVPM40CxAZE774R3KaPRFoANf9J5o=
+buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-b5baaf21f88b.1/go.mod h1:a5VozKcPmpRbSFaYqxJG8UAKNF/q/GNrwAnTdgD4QnY=
 buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-d827916ce489.1 h1:tGSah5yp2V1MJGJ4eckdSRkaaUOhWCfCwM40zyClfTU=
 buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-d827916ce489.1/go.mod h1:wawkpWWKy5xcOZu6fdbPOy2mA+929qtMJk7K1Avt8s4=
 buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-f199a7d72302.1 h1:hU4xq+4R9zL/5gGVuJePDHxGC300iZeBn6nzYfgU/JA=
@@ -50,6 +52,8 @@ buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-83e4ed
 buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-83e4edfcb961.2/go.mod h1:NDxxtyDMwXHL53mIdsx8yWc22+X7XuAdPx6QM4Pd2/8=
 buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-9657b559ab8f.2 h1:3v+XrmdLyZtsemi9kZGJehjqa1dq5kjEawk4dPYdgTQ=
 buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-9657b559ab8f.2/go.mod h1:laLI+c+fRx93nunOL7W7+ZwZ2SbVHct6vJ7ZMIuuCOA=
+buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-b5baaf21f88b.2 h1:FliF1kfUR0/y30ZnbJGSZ9bYNTbiP2YhLB08vyz33x8=
+buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-b5baaf21f88b.2/go.mod h1:CSXmFTeioxeJIaPvvHyArQ//SppXuOzOiymjQvBUzi8=
 buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-d827916ce489.2 h1:nCsBAoGhAMZ0Xp7XzqTSf4DlsoU614/lcXAz6PU3ciM=
 buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-d827916ce489.2/go.mod h1:g6NMiJUC3FvJTxb9EB+maO6+iLnThtcfGBO7Cqg/y8k=
 buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-f199a7d72302.2 h1:F0oUAGi5Zhi0zj3c5j/po8t9kQR3yvA2L5DaR74LzAU=
