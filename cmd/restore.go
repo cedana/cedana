@@ -134,7 +134,7 @@ var restoreCmd = &cobra.Command{
 		if criuOptsJSON != "" {
 			err := json.Unmarshal([]byte(criuOptsJSON), criuOpts)
 			if err != nil {
-				return fmt.Errorf("Error parsing CRIU options JSON: %v", err)
+				return fmt.Errorf("failed to parse CRIU options JSON: %v", err)
 			}
 		}
 
@@ -153,7 +153,7 @@ var restoreCmd = &cobra.Command{
 		env := os.Environ()
 		user, err := utils.GetCredentials()
 		if err != nil {
-			return fmt.Errorf("Error getting user credentials: %v", err)
+			return fmt.Errorf("failed to get user credentials: %v", err)
 		}
 
 		// Create half-baked request
@@ -182,7 +182,7 @@ var restoreCmd = &cobra.Command{
 
 		client, err := client.New(config.Global.Address, config.Global.Protocol)
 		if err != nil {
-			return fmt.Errorf("Error creating client: %v", err)
+			return fmt.Errorf("failed to create client: %v", err)
 		}
 
 		ctx = context.WithValue(ctx, keys.CLIENT_CONTEXT_KEY, client)
@@ -210,7 +210,7 @@ var restoreCmd = &cobra.Command{
 		if noServer {
 			cedana, err := cedana.New(ctx, "restore")
 			if err != nil {
-				return fmt.Errorf("Error creating root: %v", err)
+				return fmt.Errorf("failed to create root: %v", err)
 			}
 
 			code, resp, err := cedana.Restore(req)

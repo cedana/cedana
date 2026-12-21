@@ -68,13 +68,13 @@ func SizeStr(bytes int64) string {
 func CopyFile(src, dest string) error {
 	srcFile, err := os.Open(src)
 	if err != nil {
-		return fmt.Errorf("Could not open source file: %s", err)
+		return fmt.Errorf("could not open source file: %s", err)
 	}
 	defer srcFile.Close()
 
 	destFile, err := os.Create(dest)
 	if err != nil {
-		return fmt.Errorf("Could not create destination file: %s", err)
+		return fmt.Errorf("could not create destination file: %s", err)
 	}
 	defer destFile.Close()
 
@@ -82,15 +82,15 @@ func CopyFile(src, dest string) error {
 	if srcFileInfo, err := os.Stat(src); err == nil {
 		err = destFile.Chmod(srcFileInfo.Mode())
 		if err != nil {
-			return fmt.Errorf("Could not set destination file permissions: %s", err)
+			return fmt.Errorf("could not set destination file permissions: %s", err)
 		}
 	} else {
-		return fmt.Errorf("Could not get source file info: %s", err)
+		return fmt.Errorf("could not get source file info: %s", err)
 	}
 
 	_, err = io.Copy(destFile, srcFile)
 	if err != nil {
-		return fmt.Errorf("Could not copy file contents: %s", err)
+		return fmt.Errorf("could not copy file contents: %s", err)
 	}
 
 	return nil

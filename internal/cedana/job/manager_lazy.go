@@ -317,7 +317,7 @@ func (m *ManagerLazy) Manage(lifetime context.Context, jid string, pid uint32, c
 			err := cleanup(context.WithoutCancel(lifetime), job.GetDetails())
 			if err != nil {
 				log.Debug().Err(err).Msg("custom cleanup from plugin failed")
-				job.done <- fmt.Errorf("Failed %s cleanup: %v", job.GetType(), err)
+				job.done <- fmt.Errorf("failed %s cleanup: %v", job.GetType(), err)
 			}
 			return err
 		}, job.GetType())

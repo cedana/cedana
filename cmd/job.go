@@ -59,7 +59,7 @@ var jobCmd = &cobra.Command{
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) (err error) {
 		client, err := client.New(config.Global.Address, config.Global.Protocol)
 		if err != nil {
-			return fmt.Errorf("Error creating client: %v", err)
+			return fmt.Errorf("failed to create client: %v", err)
 		}
 
 		ctx := context.WithValue(cmd.Context(), keys.CLIENT_CONTEXT_KEY, client)
@@ -222,7 +222,7 @@ var killJobCmd = &cobra.Command{
 			// Check if the all flag is set
 			all, _ := cmd.Flags().GetBool(flags.AllFlag.Full)
 			if !all {
-				return fmt.Errorf("Please provide at least one JID or use the --all flag")
+				return fmt.Errorf("please provide at least one JID or use the --all flag")
 			}
 			if !utils.Confirm(cmd.Context(), "Are you sure you want to kill all jobs?") {
 				return nil
@@ -258,7 +258,7 @@ var deleteJobCmd = &cobra.Command{
 			// Check if the all flag is set
 			all, _ := cmd.Flags().GetBool(flags.AllFlag.Full)
 			if !all {
-				return fmt.Errorf("Please provide a job ID or use the --all flag")
+				return fmt.Errorf("please provide a job ID or use the --all flag")
 			}
 			if !utils.Confirm(cmd.Context(), "Are you sure you want to delete all jobs?") {
 				return nil
@@ -323,7 +323,7 @@ var inspectJobCmd = &cobra.Command{
 
 		bytes, err := yaml.Marshal(job)
 		if err != nil {
-			return fmt.Errorf("Error marshalling job: %v", err)
+			return fmt.Errorf("failed to marshal job: %v", err)
 		}
 
 		fmt.Print(string(bytes))

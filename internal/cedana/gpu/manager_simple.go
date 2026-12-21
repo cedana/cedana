@@ -75,7 +75,7 @@ func (m *ManagerSimple) Attach(ctx context.Context, pid <-chan uint32) (id strin
 	// Check if GPU plugin is installed
 	var gpuPlugin *plugins.Plugin
 	if gpuPlugin = m.plugins.Get("gpu"); !gpuPlugin.IsInstalled() {
-		return "", fmt.Errorf("Please install the GPU plugin to use GPU support")
+		return "", fmt.Errorf("please install the GPU plugin to use GPU support")
 	}
 	binary := gpuPlugin.BinaryPaths()[0]
 

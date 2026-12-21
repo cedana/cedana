@@ -136,7 +136,7 @@ func (s *Storage) CreatePath(ctx context.Context, dir, name string) (path string
 
 func (s *Storage) ReadPath(ctx context.Context, path string) (string, func() error, error) {
 	if !strings.HasPrefix(path, PATH_PREFIX) {
-		return "", nil, fmt.Errorf("Invalid Prefix for CSX")
+		return "", nil, fmt.Errorf("invalid prefix for CSX")
 	}
 	conn, csxClient, err := s.newCSXClient()
 	if err != nil {

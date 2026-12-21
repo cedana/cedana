@@ -62,7 +62,7 @@ var unfreezeCmd = &cobra.Command{
 
 		client, err := client.New(config.Global.Address, config.Global.Protocol)
 		if err != nil {
-			return fmt.Errorf("Error creating client: %v", err)
+			return fmt.Errorf("failed to create client: %v", err)
 		}
 
 		ctx = context.WithValue(ctx, keys.CLIENT_CONTEXT_KEY, client)

@@ -145,7 +145,7 @@ func (m *LocalManager) Install(names []string) (chan int, chan string, chan erro
 
 		list, err := m.List(true, names...)
 		if err != nil {
-			errs <- fmt.Errorf("Failed to list plugins: %w", err)
+			errs <- fmt.Errorf("failed to list plugins: %w", err)
 			return
 		}
 
@@ -190,12 +190,12 @@ func (m *LocalManager) Install(names []string) (chan int, chan string, chan erro
 					dest = filepath.Join(LibDir, file.Name)
 				}
 				if s, e := os.Stat(src); e != nil || os.IsNotExist(e) || s.IsDir() {
-					err = fmt.Errorf("No local plugin found")
+					err = fmt.Errorf("no local plugin found")
 					break
 				}
 				os.Remove(dest)
 				if e := utils.CopyFile(src, dest); e != nil {
-					err = fmt.Errorf("Failed to install %s: %w", name, e)
+					err = fmt.Errorf("failed to install %s: %w", name, e)
 					break
 				}
 			}
@@ -209,12 +209,12 @@ func (m *LocalManager) Install(names []string) (chan int, chan string, chan erro
 					dest = filepath.Join(BinDir, file.Name)
 				}
 				if s, e := os.Stat(src); e != nil || os.IsNotExist(e) || s.IsDir() {
-					err = fmt.Errorf("No local plugin found")
+					err = fmt.Errorf("no local plugin found")
 					break
 				}
 				os.Remove(dest)
 				if e := utils.CopyFile(src, dest); e != nil {
-					err = fmt.Errorf("Failed to install %s: %w", name, e)
+					err = fmt.Errorf("failed to install %s: %w", name, e)
 					break
 				}
 			}
@@ -247,7 +247,7 @@ func (m *LocalManager) Remove(names []string) (chan int, chan string, chan error
 
 		list, err := m.List(false)
 		if err != nil {
-			errs <- fmt.Errorf("Failed to list plugins: %w", err)
+			errs <- fmt.Errorf("failed to list plugins: %w", err)
 			return
 		}
 
@@ -283,7 +283,7 @@ func (m *LocalManager) Remove(names []string) (chan int, chan string, chan error
 					dest = filepath.Join(LibDir, file.Name)
 				}
 				if e := os.Remove(dest); e != nil {
-					err = fmt.Errorf("Failed to remove %s: %w", name, e)
+					err = fmt.Errorf("failed to remove %s: %w", name, e)
 					break
 				}
 			}
@@ -295,7 +295,7 @@ func (m *LocalManager) Remove(names []string) (chan int, chan string, chan error
 					dest = filepath.Join(BinDir, file.Name)
 				}
 				if e := os.Remove(dest); e != nil {
-					err = fmt.Errorf("Failed to remove %s: %w", name, e)
+					err = fmt.Errorf("failed to remove %s: %w", name, e)
 					break
 				}
 			}

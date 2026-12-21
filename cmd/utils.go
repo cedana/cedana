@@ -104,9 +104,9 @@ func PrintHealthCheckResults(results []*daemon.HealthCheckResult) error {
 
 	if errorCount > 0 {
 		if warningCount > 0 {
-			return fmt.Errorf("Failed with %d error(s) and %d warning(s).", errorCount, warningCount)
+			return fmt.Errorf("failed with %d error(s) and %d warning(s)", errorCount, warningCount)
 		}
-		return fmt.Errorf("Failed with %d error(s).", errorCount)
+		return fmt.Errorf("failed with %d error(s)", errorCount)
 	} else if warningCount > 0 {
 		fmt.Printf("Looks good, with %d warning(s).\n", warningCount)
 	} else {

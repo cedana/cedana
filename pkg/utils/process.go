@@ -389,7 +389,7 @@ func GetFdInfo(pid uint32, fd int) (*FdInfo, error) {
 	path := fmt.Sprintf("/proc/%d/fdinfo/%d", pid, fd)
 	contents, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("Could not read fdinfo file: %s", err)
+		return nil, fmt.Errorf("could not read fdinfo file: %s", err)
 	}
 
 	// Parse the fdinfo file

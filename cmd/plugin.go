@@ -169,7 +169,7 @@ var pluginInstallCmd = &cobra.Command{
 		}
 
 		if anyErrors && installed < len(names) {
-			return fmt.Errorf("Installed %d plugin(s), %d failed", installed, len(names)-installed)
+			return fmt.Errorf("installed %d plugin(s), %d failed", installed, len(names)-installed)
 		} else {
 			fmt.Printf("Installed %d plugin(s)\n", installed)
 			return nil
@@ -234,7 +234,7 @@ var pluginRemoveCmd = &cobra.Command{
 		}
 
 		if removed < len(args) {
-			return fmt.Errorf("Removed %d plugins, %d failed", removed, len(args)-removed)
+			return fmt.Errorf("removed %d plugins, %d failed", removed, len(args)-removed)
 		} else {
 			fmt.Printf("Removed %d plugins\n", removed)
 			return nil
@@ -377,7 +377,7 @@ var pluginFeaturesCmd = &cobra.Command{
 			for _, err := range errs {
 				fmt.Println(style.NegativeColors.Sprint(err))
 			}
-			return fmt.Errorf("Found %d issue(s). Try updating.", len(errs))
+			return fmt.Errorf("found %d issue(s), try updating", len(errs))
 		}
 
 		return nil

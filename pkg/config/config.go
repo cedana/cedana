@@ -269,7 +269,7 @@ func Load(args ...Args) (err error) {
 		reader := strings.NewReader(a.Config)
 		err = viper.MergeConfig(reader)
 		if err != nil {
-			return fmt.Errorf("Provided config string is invalid: %w", err)
+			return fmt.Errorf("provided config string is invalid: %w", err)
 		}
 	}
 
@@ -322,7 +322,7 @@ func Init(args ...Args) error {
 		reader := strings.NewReader(a.Config)
 		err = viper.MergeConfig(reader)
 		if err != nil {
-			return fmt.Errorf("Provided config string is invalid: %w", err)
+			return fmt.Errorf("provided config string is invalid: %w", err)
 		}
 	}
 
@@ -330,7 +330,7 @@ func Init(args ...Args) error {
 	if err != nil {
 		err = viper.WriteConfig()
 		if err != nil {
-			return fmt.Errorf("Failed to write config file: %w", err)
+			return fmt.Errorf("failed to write config file: %w", err)
 		}
 	}
 

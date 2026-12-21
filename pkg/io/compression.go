@@ -97,7 +97,7 @@ func NewCompressionWriter(writer io.Writer, compression string) (io.WriteCloser,
 	case "tar", "none", "":
 		return NopWriteCloser{writer}, nil
 	default:
-		return nil, fmt.Errorf("Unsupported compression format: %s", compression)
+		return nil, fmt.Errorf("unsupported compression format: %s", compression)
 	}
 }
 
@@ -112,7 +112,7 @@ func NewCompressionReader(reader io.Reader, compression string) (io.ReadCloser, 
 	case "tar", "none", "":
 		return NopReadCloser{reader}, nil
 	default:
-		return nil, fmt.Errorf("Unsupported compression format: %s", compression)
+		return nil, fmt.Errorf("unsupported compression format: %s", compression)
 	}
 }
 
@@ -130,7 +130,7 @@ func CompressionFromExt(path string) (string, error) {
 	case "":
 		return "none", nil
 	default:
-		return "", fmt.Errorf("Unsupported compression format: %s", ext)
+		return "", fmt.Errorf("unsupported compression format: %s", ext)
 	}
 }
 
@@ -145,7 +145,7 @@ func ExtForCompression(compression string) (string, error) {
 	case "tar", "none", "":
 		return "", nil
 	default:
-		return "", fmt.Errorf("Unsupported compression format: %s", compression)
+		return "", fmt.Errorf("unsupported compression format: %s", compression)
 	}
 }
 

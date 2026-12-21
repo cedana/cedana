@@ -28,7 +28,7 @@ var checkCmd = &cobra.Command{
 
 		cedana, err := cedana.New(ctx, "run")
 		if err != nil {
-			return fmt.Errorf("Error: failed to create cedana root: %v", err)
+			return fmt.Errorf("failed to create cedana root: %v", err)
 		}
 
 		defer cedana.Finalize()

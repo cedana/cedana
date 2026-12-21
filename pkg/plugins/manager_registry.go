@@ -211,7 +211,7 @@ func (m *RegistryManager) Install(names []string) (chan int, chan string, chan e
 
 	list, err := m.List(true, names...)
 	if err != nil {
-		errs <- fmt.Errorf("Failed to list plugins: %w", err)
+		errs <- fmt.Errorf("failed to list plugins: %w", err)
 		return installed, msgs, errs
 	}
 
@@ -347,7 +347,7 @@ func (m *RegistryManager) downloadBinary(binary string, perms os.FileMode) error
 
 	resp, err := m.get("/v1/registry/binaries/" + url.PathEscape(binary) + "/file?" + query.Encode())
 	if err != nil {
-		return fmt.Errorf("Failed to download %s: %v", binary, err)
+		return fmt.Errorf("failed to download %s: %v", binary, err)
 	}
 	defer resp.Body.Close()
 
@@ -355,18 +355,18 @@ func (m *RegistryManager) downloadBinary(binary string, perms os.FileMode) error
 	path := filepath.Join(m.downloadDir, binary)
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, perms)
 	if err != nil {
-		return fmt.Errorf("Failed to save %s: %v", binary, err)
+		return fmt.Errorf("failed to save %s: %v", binary, err)
 	}
 	defer file.Close()
 
 	if _, err := io.Copy(file, resp.Body); err != nil {
-		return fmt.Errorf("Failed to save %s: %v", binary, err)
+		return fmt.Errorf("failed to save %s: %v", binary, err)
 	}
 
 	if listed.Checksum != "" {
 		if sum, err := utils.FileCRC32Sum(path); err != nil || sum != listed.Checksum {
 			os.Remove(path)
-			return fmt.Errorf("Failed to download %s: checksum %s is not the registry's %s", binary, sum, listed.Checksum)
+			return fmt.Errorf("failed to download %s: checksum %s is not the registry's %s", binary, sum, listed.Checksum)
 		}
 	}
 

@@ -74,7 +74,7 @@ var checkDaemonCmd = &cobra.Command{
 
 		client, err := client.New(config.Global.Address, config.Global.Protocol)
 		if err != nil {
-			return fmt.Errorf("Error creating client: %v", err)
+			return fmt.Errorf("failed to create client: %v", err)
 		}
 
 		full, _ := cmd.Flags().GetBool(flags.FullFlag.Full)
@@ -82,12 +82,12 @@ var checkDaemonCmd = &cobra.Command{
 
 		serving, err := client.HealthCheckConnection(ctx)
 		if err != nil {
-			return fmt.Errorf("Error connecting to daemon: %v", err)
+			return fmt.Errorf("failed to connect to daemon: %v", err)
 		}
 
 		if ping {
 			if !serving {
-				return fmt.Errorf("Daemon is not serving")
+				return fmt.Errorf("daemon is not serving")
 			}
 			return nil
 		}

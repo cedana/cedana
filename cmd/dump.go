@@ -133,7 +133,7 @@ var dumpCmd = &cobra.Command{
 		if criuOptsJSON != "" {
 			err := json.Unmarshal([]byte(criuOptsJSON), criuOpts)
 			if err != nil {
-				return fmt.Errorf("Error parsing CRIU options JSON: %v", err)
+				return fmt.Errorf("failed to parse CRIU options JSON: %v", err)
 			}
 		}
 
@@ -153,7 +153,7 @@ var dumpCmd = &cobra.Command{
 
 		client, err := client.New(config.Global.Address, config.Global.Protocol)
 		if err != nil {
-			return fmt.Errorf("Error creating client: %v", err)
+			return fmt.Errorf("failed to create client: %v", err)
 		}
 
 		ctx = context.WithValue(ctx, keys.CLIENT_CONTEXT_KEY, client)
@@ -184,7 +184,7 @@ var dumpCmd = &cobra.Command{
 		if noServer {
 			cedana, err := cedana.New(ctx, "dump")
 			if err != nil {
-				return fmt.Errorf("Error creating root: %v", err)
+				return fmt.Errorf("failed to create root: %v", err)
 			}
 
 			resp, err = cedana.Dump(req)
