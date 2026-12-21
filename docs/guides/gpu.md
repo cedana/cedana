@@ -6,9 +6,8 @@ Checkpoint/restore with GPUs is currently only supported for NVIDIA GPUs.
 
 ## Prerequisites
 
-1. Create an account with Cedana, to get access to the GPU plugin. See [authentication](../get-started/authentication.md).
-2. Set the Cedana URL & authentication token in the [configuration](../get-started/configuration.md).
-3. Install a GPU plugin.
+1. A connection to a spoke, which released plugins come through (see [authentication](../get-started/authentication.md)): on Kubernetes the chart sets it, and on a single machine its installer.
+2. Install a GPU plugin.
 
 - **Option 1: GPU Plugin**
 
@@ -26,8 +25,8 @@ Checkpoint/restore with GPUs is currently only supported for NVIDIA GPUs.
   sudo cedana plugin install criu/cuda
   ```
 
-4. Ensure the daemon is running, see [installation](../get-started/installation.md).
-5. Do a health check to ensure the plugin is ready, see [health checks](../get-started/health.md).
+3. Ensure the daemon is running, see [installation](../get-started/installation.md).
+4. Do a health check to ensure the plugin is ready, see [health checks](../get-started/health.md).
 
 Check out [Cedana vs. CRIU CUDA for GPU Checkpoint/Restore](https://app.gitbook.com/s/2VUqakyWqaX9NCnQNYjD/articles/cedana-vs.-criu-cuda-for-gpu-checkpoint-restore "mention") for a performance comparison between the two plugins.
 
@@ -41,7 +40,7 @@ Check out [Cedana vs. CRIU CUDA for GPU Checkpoint/Restore](https://app.gitbook.
 ### Single process
 
 {% hint style="info" %}
-Cedana GPU checkpoint/restore is only possible for managed processes/containers, i.e., those that are spawned using `cedana run --gpu-enabled` or managed using `cedana manage --gpu-enabled` (see [managed process/container](managed.md)). If you don't want to run as a managed process/container, you can use `ceadna run --no-server` that will spawn the process/container as a child process of the CLI instead of the daemon.
+Cedana GPU checkpoint/restore is only possible for managed processes/containers, i.e., those that are spawned using `cedana run --gpu-enabled` or managed using `cedana manage --gpu-enabled` (see [managed process/container](managed.md)). If you don't want to run as a managed process/container, you can use `cedana run --no-server` that will spawn the process/container as a child process of the CLI instead of the daemon.
 {% endhint %}
 
 1. You may clone the [cedana-samples repository](https://github.com/cedana/cedana-samples) for some example GPU workloads.

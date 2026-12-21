@@ -1,6 +1,6 @@
 # Cedana Storage
 
-Cedana Storage is a global storage for checkpoints that is backed by multiple cloud providers, providing low latency and high availability. This is the fastest way to get started with remote checkpoint/restore, as it only needs a connection to Cedana (see [authentication](../../get-started/authentication.md)).
+Cedana Storage (`cedana://`) keeps checkpoints in Cedana Cloud's object storage, which nodes reach through their cluster's spoke. This is the fastest way to get started with remote checkpoint/restore, as it only needs a connection to Cedana (see [authentication](../../get-started/authentication.md)).
 
 {% hint style="warning" %}
 If you're using Cedana on an Amazon EKS cluster, you'll likely get higher performance using [Amazon S3](s3.md).
@@ -28,7 +28,7 @@ For example, as explained in [managed checkpoint/restore](../basics.md#managed-c
 cedana dump job my-job-1 --dir cedana://my-checkpoints
 ```
 
-If you do `cedana job list`, you will see the latest checkpoint:
+If you do `cedana job checkpoints my-job-1`, you will see the latest checkpoint:
 
 ```
 ID            TIME                 SIZE     PATH
@@ -61,11 +61,11 @@ For better performance when remote checkpointing/restoring large processes/conta
 
 ## Streaming
 
-High-performance low-overhead streaming of checkpoints is also supported by the `storage/cedana` plugin. Follow instructions on [checkpoint/restore streamer](../basics.md#checkpoint-restore-streamer) to use streaming with this plugin.
+High-performance low-overhead streaming of checkpoints is also supported by the `storage/cedana` plugin. Follow instructions on [checkpoint/restore streamer](../streamer.md) to use streaming with this plugin.
 
 ## Enable by default
 
-To enable streaming by default, set the `Checkpoint.Dir` field in the [configuration](../../get-started/configuration.md) to a path that starts with `cedana://`.
+To use Cedana Storage by default, set the `Checkpoint.Dir` field in the [configuration](../../get-started/configuration.md) to a path that starts with `cedana://`.
 
 ## See also
 

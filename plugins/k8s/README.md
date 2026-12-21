@@ -10,6 +10,4 @@ Binaries and plugins are the release the install names (the helper image's cedan
 
 ### `cedana k8s destroy`
 
-Cleans up the node after Cedana is stopped.
-
-Not needed if running a Cedana AMI.
+Removes Cedana from the node: stops the daemon, deletes its config, binaries, plugins and logs, and takes the cedana runtime out of containerd's config (restarting containerd, or k3s/RKE2, if it was there). The chart's uninstaller runs it on each node.
