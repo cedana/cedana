@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # script utils
 
 export APP_NAME="cedana"

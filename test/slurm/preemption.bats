@@ -121,8 +121,7 @@ teardown() {
     _wait_monitor_logged "$job" 120 "attempt ended" attempt=0 held=true
 
     # Release once Slurm shows the hold; earlier, the release has nothing to release.
-    local i
-    for i in $(seq 60); do
+    for _ in $(seq 60); do
         slurm_exec squeue -h -j "$job" -o %r | grep -qi held && break
         sleep 2
     done
