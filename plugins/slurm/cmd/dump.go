@@ -18,6 +18,7 @@ func init() {
 	DumpCmd.PersistentFlags().String(slurm_flags.PidFlag.Full, "", "PID of the job process to dump")
 	DumpCmd.PersistentFlags().String(slurm_flags.ScratchDirFlag.Full, "", "the job's scratch directory pattern, e.g. /scratch/slurm-%j")
 	DumpCmd.PersistentFlags().Uint64(slurm_flags.ScratchDirMaxSizeFlag.Full, 0, "the most bytes of scratch directory contents to carry (default 10 GiB)")
+	DumpCmd.PersistentFlags().Bool(slurm_flags.RequirePostSeizeCredCheckFlag.Full, false, "require post-seize credential verification (always enforced by this engine; rejected by older engines)")
 }
 
 var DumpCmd = &cobra.Command{

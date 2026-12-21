@@ -370,8 +370,8 @@ while true; do sleep 0.05; done
 	if holderPID == 0 {
 		t.Fatal("expected non-zero holderPID")
 	}
-	if req.Details.Slurm.PID != 98765 {
-		t.Fatalf("req.Details.Slurm.PID = %d, want restored payload PID 98765 (not holder PID %d)", req.Details.Slurm.PID, holderPID)
+	if req.Details.Slurm.PID != 0 {
+		t.Fatalf("req.Details.Slurm.PID = %d, want restored original 0 (not holder PID %d or exited payload PID)", req.Details.Slurm.PID, holderPID)
 	}
 
 	// Holder must STILL be alive before payload exits!
@@ -775,5 +775,26 @@ func TestPrepareApptainerForDumpSkipsFreezeNilDumpFs(t *testing.T) {
 		Details: &daemon.Details{Slurm: &slurmpb.Slurm{JobID: 901, PID: 502}},
 	}); err != nil || !called || !gotGPUKey {
 		t.Fatalf("Freeze/Unfreeze with nil DumpFs: err=%v called=%v gotGPUKey=%v, want pass-through with GPU ancestor key", err, called, gotGPUKey)
+	}
+
+	// Missing launch record on a recognized Apptainer payload (e.g. /tmp cleaned between
+	// Freeze and Unfreeze): must still pass through with GPU ancestor key enabled so
+	// Unfreeze does not leave the outer GPU controller frozen.
+	if err := os.Remove(filepath.Join(recordDir, "cedana-apptainer-901-501.json")); err != nil {
+		t.Fatal(err)
+	}
+	called, gotGPUKey = false, false
+	if _, err := mw(context.Background(), types.Opts{DumpFs: nil}, &daemon.DumpResp{}, &daemon.DumpReq{
+		Details: &daemon.Details{Slurm: &slurmpb.Slurm{JobID: 901, PID: 502}},
+	}); err != nil || !called || !gotGPUKey {
+		t.Fatalf("Freeze/Unfreeze with missing launch record: err=%v called=%v gotGPUKey=%v, want pass-through with GPU ancestor key", err, called, gotGPUKey)
+	}
+
+	// Plain non-Apptainer process: pass through without setting GPU ancestor key.
+	called, gotGPUKey = false, false
+	if _, err := mw(context.Background(), types.Opts{DumpFs: nil}, &daemon.DumpResp{}, &daemon.DumpReq{
+		Details: &daemon.Details{Slurm: &slurmpb.Slurm{JobID: 901, PID: 500}},
+	}); err != nil || !called || gotGPUKey {
+		t.Fatalf("Freeze/Unfreeze for non-Apptainer process: err=%v called=%v gotGPUKey=%v, want pass-through without GPU ancestor key", err, called, gotGPUKey)
 	}
 }

@@ -58,8 +58,10 @@ func SetPIDForDump(next types.Dump) types.Dump {
 			resp.State.PID = pid
 		} else if slurm := req.GetDetails().GetSlurm(); slurm != nil {
 			if reqPID := slurm.GetPID(); reqPID != 0 && reqPID != resp.State.PID {
-				return nil, status.Errorf(codes.InvalidArgument,
-					"slurm PID override %d conflicts with managed job PID %d", reqPID, resp.State.PID)
+				log.Warn().
+					Uint32("request_pid", reqPID).
+					Uint32("managed_pid", resp.State.PID).
+					Msg("slurm details PID differs from managed job PID; using managed job PID")
 			}
 			slurm.PID = resp.State.PID
 		}

@@ -160,9 +160,6 @@ func AddRecognizedExternalNamespacesForDump(next types.Dump) types.Dump {
 		}
 
 		if len(handled) > 0 {
-			if opts.DumpFs == nil {
-				return nil, status.Error(codes.FailedPrecondition, "dump filesystem is nil, cannot save external namespaces")
-			}
 			if err := saveExternalNamespaces(opts.DumpFs, handled); err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to save external namespaces to dump: %v", err)
 			}

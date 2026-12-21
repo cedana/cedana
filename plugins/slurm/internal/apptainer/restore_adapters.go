@@ -104,19 +104,11 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 			Msg("Apptainer restore holder ready; configuring cedana-nsenter restore")
 
 		innerCode, err := next(ctx, opts, resp, req)
+		req.Details.Slurm.PID = origSlurmPID
 		if err != nil {
-			req.Details.Slurm.PID = origSlurmPID
 			holder.Stop()
 			overlayRollback()
 			return nil, err
-		}
-
-		// Replace the temporary holder PID with the restored payload PID before returning
-		// to ManageRestore, which persists req.Details for subsequent managed dumps.
-		if resp.GetPID() > 0 {
-			req.Details.Slurm.PID = resp.GetPID()
-		} else {
-			req.Details.Slurm.PID = origSlurmPID
 		}
 
 		// Keep holder alive while the restored payload runs; tear it down only after exit.
