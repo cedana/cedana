@@ -21,6 +21,13 @@ setup() {
 }
 
 teardown() {
+    # A test's own overlay (OVERLAY_DIR, a tmpfs): its container and mounts go even if it failed
+    if [ -n "${OVERLAY_DIR:-}" ]; then
+        runc delete --force "$id" &>/dev/null || true
+        umount -l "$OVERLAY_DIR"/rootfs &>/dev/null || true
+        umount -l "$OVERLAY_DIR" &>/dev/null || true
+        rm -rf "$OVERLAY_DIR"
+    fi
     teardown_daemon
 }
 
@@ -643,6 +650,7 @@ teardown_file() {
     id=$(unix_nano)
     bundle="$(create_workload_bundle "date-loop.sh")"
     dir=$(mktemp -d)
+    OVERLAY_DIR="$dir"
     # None of the overlay's dirs can be on overlay (e.g. the test container's root)
     mount -t tmpfs tmpfs "$dir"
     mount --make-shared "$dir" # as /run is, which the shim's rootfs is under
@@ -664,10 +672,6 @@ teardown_file() {
 
     # Older runc (e.g. 1.3) leaves the root private, so there's nothing to propagate
     if ! grep -E '^\S+ \S+ \S+ / / .* master:' /proc/"$(runc state "$id" | jq -r .pid)"/mountinfo >/dev/null; then
-        runc delete --force "$id"
-        umount -l "$dir"/rootfs
-        umount -l "$dir"
-        rm -rf "$dir"
         skip "$(runc --version | head -1) doesn't make the root a slave of the rootfs"
     fi
 
@@ -684,11 +688,6 @@ teardown_file() {
     assert_output "file-$id"
     run cat /proc/"$pid"/root/bind-dir/marker
     assert_output "dir-$id"
-
-    run runc delete --force "$id"
-    umount -l "$dir"/rootfs
-    umount -l "$dir"
-    rm -rf "$dir"
 }
 
 # The RW layer goes into a fresh overlay's upperdir (as a new snapshot's), with the overlay
@@ -698,6 +697,7 @@ teardown_file() {
     id=$(unix_nano)
     bundle="$(create_workload_bundle "date-loop.sh")"
     dir=$(mktemp -d)
+    OVERLAY_DIR="$dir"
     # None of the overlay's dirs can be on overlay (e.g. the test container's root)
     mount -t tmpfs tmpfs "$dir"
     mkdir "$dir"/lower "$dir"/upper "$dir"/work "$dir"/rootfs
@@ -733,11 +733,6 @@ teardown_file() {
     assert_output "shadow-$id"
     run cat "$dir"/rootfs/etc/hostname
     assert_output "shadow-$id"
-
-    run runc delete --force "$id"
-    umount -l "$dir"/rootfs
-    umount -l "$dir"
-    rm -rf "$dir"
 }
 
 # bats test_tags=restore
