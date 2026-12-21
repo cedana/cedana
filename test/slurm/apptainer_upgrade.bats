@@ -256,17 +256,25 @@ teardown_file() {
 # - Verifies Wave 1 rejects a Wave 2 criu_mode="host-root" checkpoint with FailedPrecondition.
 # bats test_tags=dump,restore,apptainer,upgrade
 @test "T23: Wave 1 dump (dual CRIU builds) restores on Wave 2 incl. GPU and Wave 1 rejects host-root checkpoints" {
-    # 1. Verify byte-identical apptainer-shim across Wave 1 extract-shim and Wave 2 helper.
-    local want_shim_sha w1_shim_sha w2_shim_sha
+    # 1. Verify byte-identical apptainer-shim across Wave 1 extract-shim, Wave 2 helper
+    #    (which IS the frozen apptainer-shim directly in Wave 2, with no extract-shim wrapper),
+    #    and the installed /usr/libexec/cedana/apptainer-helper/gpu-shim on the compute node.
+    local want_shim_sha w1_shim_sha w2_shim_sha node_shim_sha canary
+    local nodes=()
+    # shellcheck disable=SC2207
+    nodes=($(_slurm_compute_containers))
+    canary="${nodes[0]}"
     want_shim_sha=$(awk '{print $1}' "${CEDANA_SLURM_DIR}/plugins/apptainer/helper/apptainer-shim.sha256")
     [ -n "$want_shim_sha" ]
     local tmp_shim="${BATS_TEST_TMPDIR}/w1-extracted-shim"
     "${WAVE1_BUNDLE_DIR}/wlm/cedana-apptainer-helper" extract-shim "$tmp_shim"
     w1_shim_sha=$(sha256sum "$tmp_shim" | awk '{print $1}')
     w2_shim_sha=$(sha256sum "${WAVE2_BACKUP_DIR}/bin/cedana-apptainer-helper" | awk '{print $1}')
-    info_log "apptainer-shim sha256: expected=$want_shim_sha wave1=$w1_shim_sha wave2=$w2_shim_sha"
+    node_shim_sha=$(docker exec "$canary" sha256sum /usr/libexec/cedana/apptainer-helper/gpu-shim | awk '{print $1}')
+    info_log "apptainer-shim sha256: expected=$want_shim_sha wave1=$w1_shim_sha wave2=$w2_shim_sha node_gpu_shim=$node_shim_sha"
     [ "$w1_shim_sha" = "$want_shim_sha" ]
     [ "$w2_shim_sha" = "$want_shim_sha" ]
+    [ "$node_shim_sha" = "$want_shim_sha" ]
 
     # 2. For every Wave 1 CRIU build in manifest (criu_dev, criu_release), dump on Wave 1 and restore on Wave 2.
     local criu_file

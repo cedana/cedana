@@ -478,6 +478,19 @@ jobs:
           name: wave1-manifest-amd64
           path: /tmp/wave1-manifest
 
+      - name: Restore Wave 1 manifest executable modes
+        if: ${{ inputs.wave1_manifest != '' && matrix.suite == 'samples' && matrix.slurm == fromJSON(inputs.slurm_versions)[0] }}
+        run: |
+          # upload-artifact/download-artifact reset file modes to 0644; restore +x on Wave 1 executables.
+          chmod 0755 /tmp/wave1-manifest/bin/* \
+            /tmp/wave1-manifest/wlm/cedana-slurm \
+            /tmp/wave1-manifest/wlm/cedana-slurm-task \
+            /tmp/wave1-manifest/wlm/cedana-apptainer-helper
+          for f in /tmp/wave1-manifest/criu/* /tmp/wave1-manifest/gpu/cedana-gpu-controller; do
+            [ -f "$f" ] && chmod 0755 "$f"
+          done
+          true
+
       - name: Mark git dir as safe
         run: git config --global --add safe.directory "$(pwd)"
 
