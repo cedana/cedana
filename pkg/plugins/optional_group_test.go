@@ -128,6 +128,20 @@ func TestSlurmWlmOptionalGroupLocalLifecycle(t *testing.T) {
 	if cnt != 1 || len(errs) != 0 {
 		t.Fatalf("3-file remove: cnt=%d errs=%v", cnt, errs)
 	}
+
+	// 6. Multi-directory local_search_path (e.g. legacy 3-file dir before complete 5-file dir,
+	// or split libDir:binDir) installs every discovered file from its exact source path.
+	mMulti := &LocalManager{searchPath: src3 + ":" + src5, srcDir: map[string]string{}}
+	cnt, _, errs = drainInstall(mMulti.Install([]string{"slurm/wlm"}))
+	if cnt != 1 || len(errs) != 0 {
+		t.Fatalf("multi-dir searchPath install: cnt=%d errs=%v", cnt, errs)
+	}
+	if _, err := os.Stat(filepath.Join(BinDir, "cedana-apptainer-helper")); err != nil {
+		t.Fatalf("expected cedana-apptainer-helper from second searchPath dir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(LibDir, "libcedana-apptainer.so")); err != nil {
+		t.Fatalf("expected libcedana-apptainer.so from second searchPath dir: %v", err)
+	}
 }
 
 // T11 (client half): PropagatorManager download rejects 1-of-2 partial optional helper responses

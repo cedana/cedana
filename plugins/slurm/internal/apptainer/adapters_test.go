@@ -54,12 +54,15 @@ func setupFakeCriuBundle(t *testing.T, dir string, ownerUID uint32) string {
 		mode      os.FileMode
 	}{
 		{"criu_real", "criu.real", 0o755},
-		{"root_shim", "libcedana-root.so", 0o644},
-		{"apptainer_shim", "cedana-apptainer-shim", 0o755},
+		{"root_shim", "lib/libcedana-root.so", 0o755},
+		{"apptainer_shim", "apptainer-shim", 0o755},
 	}
 	var sb strings.Builder
 	for _, f := range files {
 		p := filepath.Join(dir, f.name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), f.mode); err != nil {
 			t.Fatal(err)
 		}
@@ -614,7 +617,7 @@ func TestWave1BundleStampCriuModeAndIndeterminateLookup(t *testing.T) {
 
 	// 2. Missing or tampered bundle.stamp fails dump before touching overlay or calling next().
 	bdir := setupFakeCriuBundle(t, filepath.Join(t.TempDir(), "criu-bundle"), uid)
-	if err := os.WriteFile(filepath.Join(bdir, "libcedana-root.so"), []byte("tampered-different-length"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(bdir, "lib", "libcedana-root.so"), []byte("tampered-different-length"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	setupFakeProc(t, procRoot, 500, 1, "bash", uid)

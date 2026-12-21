@@ -18,9 +18,10 @@ var searchPath = config.Global.Plugins.LocalSearchPath
 
 type LocalManager struct {
 	searchPath   string
-	srcDir       map[string]string          // map of plugin name to source directory
-	groupPresent map[string]map[string]bool // plugin name -> optional group -> all members present
-	partialErr   map[string]error           // plugin name -> error if optional group is partially present
+	srcDir       map[string]string            // map of plugin name to source directory
+	srcFiles     map[string]map[string]string // plugin name -> file name -> exact discovered source path
+	groupPresent map[string]map[string]bool   // plugin name -> optional group -> all members present
+	partialErr   map[string]error             // plugin name -> error if optional group is partially present
 }
 
 func NewLocalManager() *LocalManager {
@@ -28,6 +29,7 @@ func NewLocalManager() *LocalManager {
 	return &LocalManager{
 		searchPath:   searchPath + ":" + wd, // add current working directory to search path
 		srcDir:       make(map[string]string),
+		srcFiles:     make(map[string]map[string]string),
 		groupPresent: make(map[string]map[string]bool),
 		partialErr:   make(map[string]error),
 	}
@@ -96,6 +98,7 @@ func (m *LocalManager) List(latest bool, filter ...string) (list []Plugin, err e
 		files := append(append([]Binary(nil), p.Libraries...), p.Binaries...)
 		groupTotal := map[string]int{}
 		groupFound := map[string]int{}
+		filePaths := map[string]string{}
 		var totalSum strings.Builder
 		for _, file := range files {
 			if file.OptionalGroup != "" {
@@ -107,13 +110,15 @@ func (m *LocalManager) List(latest bool, filter ...string) (list []Plugin, err e
 				if path == "" {
 					continue
 				}
+				fullPath := filepath.Join(path, file.Name)
 				var stat os.FileInfo
-				if stat, err = os.Stat(filepath.Join(path, file.Name)); err != nil || stat.IsDir() {
+				if stat, err = os.Stat(fullPath); err != nil || stat.IsDir() {
 					continue
 				}
 				if dir == "" || file.OptionalGroup == "" {
 					dir = path
 				}
+				filePaths[file.Name] = fullPath
 				if file.OptionalGroup != "" {
 					groupFound[file.OptionalGroup]++
 				} else {
@@ -121,12 +126,15 @@ func (m *LocalManager) List(latest bool, filter ...string) (list []Plugin, err e
 				}
 				size += stat.Size()
 				plublishedAt = stat.ModTime()
-				sum, _ := utils.FileCRC32Sum(filepath.Join(path, file.Name))
+				sum, _ := utils.FileCRC32Sum(fullPath)
 				totalSum.WriteString(sum)
 				break
 			}
 		}
 
+		if m.srcFiles == nil {
+			m.srcFiles = make(map[string]map[string]string)
+		}
 		if m.groupPresent == nil {
 			m.groupPresent = make(map[string]map[string]bool)
 		}
@@ -146,6 +154,7 @@ func (m *LocalManager) List(latest bool, filter ...string) (list []Plugin, err e
 
 		if reqFound == reqTotal && m.partialErr[p.Name] == nil {
 			m.srcDir[p.Name] = dir
+			m.srcFiles[p.Name] = filePaths
 			p.AvailableVersion = "local"
 			switch p.Status {
 			case INSTALLED, OUTDATED:
@@ -222,6 +231,7 @@ func (m *LocalManager) Install(names []string) (chan int, chan string, chan erro
 			// Optional groups that are absent in this version (e.g. 5->3 downgrade) have
 			// any stale previously installed files removed cleanly.
 			srcDir := m.srcDir[name]
+			srcFiles := m.srcFiles[name]
 			presentGroups := m.groupPresent[name]
 			var err error
 			installOne := func(file Binary, defaultDir string) error {
@@ -238,7 +248,10 @@ func (m *LocalManager) Install(names []string) (chan int, chan string, chan erro
 					}
 					return nil
 				}
-				src := filepath.Join(srcDir, file.Name)
+				src := srcFiles[file.Name]
+				if src == "" {
+					src = filepath.Join(srcDir, file.Name)
+				}
 				if s, e := os.Stat(src); e != nil || os.IsNotExist(e) || s.IsDir() {
 					return fmt.Errorf("No local plugin found")
 				}

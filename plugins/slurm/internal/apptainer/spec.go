@@ -432,8 +432,8 @@ func verifyBundleStampWithUID(bundleDir string, ownerUID uint32) error {
 
 	keyToFile := map[string]string{
 		"criu_real":      "criu.real",
-		"root_shim":      "libcedana-root.so",
-		"apptainer_shim": "cedana-apptainer-shim",
+		"root_shim":      "lib/libcedana-root.so",
+		"apptainer_shim": "apptainer-shim",
 	}
 	seen := map[string]bool{}
 	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
