@@ -358,9 +358,9 @@ wait_for_slurm_job_state() {
     local timeout="${3:-60}"
     local sample_dir="${4:-/data/cedana-samples}"
     local relevant_job_ids_csv="${5:-$job_id}"
-    local elapsed=0
+    local deadline=$((SECONDS + timeout))
 
-    while [ "$elapsed" -lt "$timeout" ]; do
+    while [ "$SECONDS" -lt "$deadline" ]; do
         local state
         state=$(slurm_exec scontrol show job "$job_id" 2>/dev/null |
             grep -oP 'JobState=\K\S+' || echo "UNKNOWN")
@@ -378,7 +378,6 @@ wait_for_slurm_job_state() {
         esac
 
         sleep 2
-        elapsed=$((elapsed + 2))
     done
 
     error_log "Timeout: job $job_id did not reach $target_state after ${timeout}s"
@@ -402,11 +401,11 @@ wait_for_slurm_job_progress() {
     local sample_dir="$3"
     local relevant_job_ids_csv="$4"
     local size_fn="${SLURM_JOB_OUTPUT_SIZE:-_slurm_job_output_size}"
-    local elapsed=0
+    local deadline=$((SECONDS + timeout))
     local start_size
     start_size=$("$size_fn" "$job_id")
 
-    while [ "$elapsed" -lt "$timeout" ]; do
+    while [ "$SECONDS" -lt "$deadline" ]; do
         local state
         state=$(slurm_exec scontrol show job "$job_id" 2>/dev/null |
             grep -oP 'JobState=\K\S+' || echo "UNKNOWN")
@@ -423,7 +422,6 @@ wait_for_slurm_job_progress() {
         [ "$("$size_fn" "$job_id")" -gt "$start_size" ] && return 0
 
         sleep 2
-        elapsed=$((elapsed + 2))
     done
 
     error_log "Job $job_id wrote no output in ${timeout}s"
@@ -466,12 +464,12 @@ _monitored_pid() {
 # Waits up to <timeout> seconds for the job's current attempt to have its workload running (or
 # restored) under its engine.
 _wait_workload() {
-    local job_id="$1" timeout="${2:-120}" elapsed=0 host
-    while [ "$elapsed" -lt "$timeout" ]; do
+    local job_id="$1" timeout="${2:-120}" host
+    local deadline=$((SECONDS + timeout))
+    while [ "$SECONDS" -lt "$deadline" ]; do
         host="$(_get_batch_host "$job_id")"
         [ -n "$host" ] && _monitored_pid "$host" "$job_id" >/dev/null && return 0
         sleep 2
-        elapsed=$((elapsed + 32))
     done
     error_log "job $job_id: no workload under its engine after ${timeout}s"
     _dump_job_failure_info "$job_id"
@@ -524,12 +522,11 @@ _monitor_logged() {
 
 # Waits up to <timeout> seconds for the monitor to log <message> with the given fields for the job.
 _wait_monitor_logged() {
-    local job_id="$1" timeout="$2" elapsed=0
+    local job_id="$1" timeout="$2" deadline=$((SECONDS + $2))
     shift 2
-    while [ "$elapsed" -lt "$timeout" ]; do
+    while [ "$SECONDS" -lt "$deadline" ]; do
         _monitor_logged "$job_id" "$@" && return 0
         sleep 2
-        elapsed=$((elapsed + 2))
     done
     error_log "job $job_id: no monitor line '$*' after ${timeout}s"
     _dump_job_failure_info "$job_id"
