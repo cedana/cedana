@@ -32,9 +32,8 @@ func headers() map[string]string {
 
 // local logs telemetry's own failures (a refused export, a timeout) where the
 // process's logs went before the exporter was added: never to the exporter, which is what failed, and
-// never to stdout or stderr directly. A shim's stdout and stderr are its reply to
-// containerd (an error printed there broke the address it hands back, and every
-// container start with it), and a restored container's are pipes nobody may be reading.
+// never to stdout or stderr directly. Under cedana-oci-runtime they are the container's own
+// (its logs), and a restored container's are pipes nobody may be reading.
 var local = zerolog.Nop()
 
 // initLocal sets local up on the process's own log writer, before the exporter is added to it,

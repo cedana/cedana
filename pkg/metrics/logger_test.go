@@ -70,9 +70,8 @@ func captureStdio(t *testing.T, f func()) string {
 	return string(out)
 }
 
-// A refused batch (a revoked key) never reaches stdout or stderr: a shim's are its
-// reply to containerd, and the error glued onto the address it returned broke every
-// container start. It goes to the process's own log instead.
+// A refused batch (a revoked key) never reaches stdout or stderr: under cedana-oci-runtime
+// they are the container's own. It goes to the process's own log instead.
 func TestExportFailuresStayOffStdio(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)

@@ -372,7 +372,7 @@ func (c *Client) Deprecate(ctx context.Context, args *daemon.DeprecateReq, opts 
 }
 
 // ListPath lists the entries of a path. The error is the daemon's gRPC status, not
-// colored for a terminal, since the callers relay its message to the propagator.
+// colored for a terminal, since the callers relay its message to the spoke.
 func (c *Client) ListPath(ctx context.Context, args *daemon.ListPathReq, opts ...grpc.CallOption) (*daemon.ListPathResp, error) {
 	opts = addDefaultOptions(opts)
 	return c.daemonClient.ListPath(ctx, args, opts...)
