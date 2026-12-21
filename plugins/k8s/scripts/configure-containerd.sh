@@ -12,6 +12,8 @@ fi
 
 echo "Starting containerd runtime configuration..."
 
+CEDANA_PLUGINS_BIN_DIR=${CEDANA_PLUGINS_BIN_DIR%/}
+
 # The cedana runtime is containerd's own runc shim with cedana's OCI runtime as its binary. The CRI
 # plugin config key differs between containerd config version 2 and 3.
 cedana_runtime_config() {
@@ -80,6 +82,11 @@ BACKUP_PATHS=()
 trap 'rm -rf "$BACKUP_DIR"' EXIT
 
 backup() {
+    # Only the first copy is the file as it was before this run
+    local path
+    for path in ${BACKUP_PATHS[@]+"${BACKUP_PATHS[@]}"}; do
+        [ "$path" = "$1" ] && return 0
+    done
     if [ -e "$1" ]; then
         cp -p "$1" "$BACKUP_DIR/${#BACKUP_PATHS[@]}"
     fi
@@ -201,6 +208,18 @@ else
         exit 1
     fi
     echo "Detected containerd config version $CONTAINERD_VERSION"
+
+    # containerd 2 merges imports key by key, so the old cedana shim's runtime_path left in the
+    # main config or another conf.d file (the NVIDIA toolkit copies the main config's runtimes
+    # into its own) outlives the runtime written below, and containerd still starts the old shim
+    for FILE in "$CONTAINERD_CONFIG_PATH" "$CONTAINERD_CONFD_DIR"/*.toml; do
+        [ -f "$FILE" ] && [ "$FILE" != "$CONTAINERD_CONFD_DIR/999-cedana.toml" ] || continue
+        if grep -qs "cedana-shim-runc-v2" "$FILE"; then
+            backup "$FILE"
+            drop_old_cedana_runtime "$FILE"
+            CONFIG_CHANGED=true
+        fi
+    done
 
     if [ "$CONTAINERD_VERSION" = "2" ]; then
         # Whether any config defines runtimes (see cedana_runtime_config), in any form: a runtimes

@@ -172,6 +172,56 @@ imports = ["{{ROOT}}/etc/containerd/conf.d/*.toml"]
 		keepRuntimes: []string{"nvidia"},
 	},
 	{
+		// A containerd 2 GPU node set up with the old cedana shim (an EKS node, 2026-12-21): the
+		// main config and the NVIDIA toolkit's copy of it both have the shim's runtime_path, which
+		// imports merge into the runtime in 999-cedana.toml, so containerd still starts the shim
+		name:       "v3 main and nvidia conf.d with the old cedana shim",
+		maxVersion: 3,
+		files: map[string]string{
+			"etc/containerd/config.toml": `imports = ["{{ROOT}}/etc/containerd/conf.d/*.toml"]
+version = 3
+
+[plugins]
+
+  [plugins."io.containerd.cri.v1.runtime"]
+
+    [plugins."io.containerd.cri.v1.runtime".containerd]
+
+      [plugins."io.containerd.cri.v1.runtime".containerd.runtimes]
+
+        [plugins."io.containerd.cri.v1.runtime".containerd.runtimes.cedana]
+          runtime_path = "/usr/local/bin/cedana-shim-runc-v2"
+          runtime_type = "io.containerd.runc.v2"
+
+        [plugins."io.containerd.cri.v1.runtime".containerd.runtimes.runc]
+          runtime_type = "io.containerd.runc.v2"
+`,
+			"etc/containerd/conf.d/99-nvidia.toml": `version = 3
+
+[plugins]
+
+  [plugins."io.containerd.cri.v1.runtime"]
+
+    [plugins."io.containerd.cri.v1.runtime".containerd]
+      default_runtime_name = "nvidia"
+
+      [plugins."io.containerd.cri.v1.runtime".containerd.runtimes]
+
+        [plugins."io.containerd.cri.v1.runtime".containerd.runtimes.cedana]
+          runtime_path = "/usr/local/bin/cedana-shim-runc-v2"
+          runtime_type = "io.containerd.runc.v2"
+
+        [plugins."io.containerd.cri.v1.runtime".containerd.runtimes.nvidia]
+          runtime_path = ""
+          runtime_type = "io.containerd.runc.v2"
+
+          [plugins."io.containerd.cri.v1.runtime".containerd.runtimes.nvidia.options]
+            BinaryName = "/usr/local/nvidia/toolkit/nvidia-container-runtime"
+`,
+		},
+		keepRuntimes: []string{"nvidia", "runc"},
+	},
+	{
 		// A customer node bootstrap (P-51): an unversioned main config with
 		// legacy CRI sections, importing a version 4 nvidia file and a version 3 registry file
 		name:       "unversioned main with v4 nvidia and v3 conf.d (containerd 2.3)",
@@ -398,8 +448,8 @@ func diffSnapshots(a, b map[string]string) string {
 }
 
 // The CRI runtimes of the config as containerd merges it (all imports, migrated to its own
-// config version), by name, with the binary each runs: its runc shim's BinaryName, else its
-// runtime_path
+// config version), by name, with the binary each runs: its runtime_path (the shim containerd
+// starts, whatever the options say), else its runc shim's BinaryName
 func mergedRuntimes(t *testing.T, bin, config string) map[string]string {
 	t.Helper()
 	// Only stdout is the config, containerd logs (e.g. deprecation warnings) to stderr
@@ -424,7 +474,7 @@ func mergedRuntimes(t *testing.T, bin, config string) map[string]string {
 		for name, entry := range entries {
 			fields, _ := entry.(map[string]any)
 			path, _ := fields["runtime_path"].(string)
-			if options, _ := fields["options"].(map[string]any); options != nil {
+			if options, _ := fields["options"].(map[string]any); path == "" && options != nil {
 				if binary, _ := options["BinaryName"].(string); binary != "" {
 					path = binary
 				}
