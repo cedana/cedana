@@ -96,6 +96,7 @@ setup_suite() {
         # kube-system, the same each run), which would refuse this run's new enrollment token
         helm_uninstall_cedana "$CEDANA_NAMESPACE"
         cloud_unenroll "$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')"
+        cloud_forget_stale
         helm_install_cedana "$CLUSTER_NAME" "$CEDANA_NAMESPACE"
     else
         debug_log "Skipping helm install (SKIP_HELM=1)"

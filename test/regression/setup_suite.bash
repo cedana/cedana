@@ -17,6 +17,7 @@ setup_suite() {
     check_env CEDANA_CLOUD_TOKEN_URL
     check_env CEDANA_CLOUD_CLIENT_ID
     check_env CEDANA_CLOUD_CLIENT_SECRET
+    cloud_forget_stale
     cloud_enroll "$REGRESSION_CLUSTER" || return 1
 
     if command -v nvidia-ctk &>/dev/null && [ -f /.dockerenv  ]; then

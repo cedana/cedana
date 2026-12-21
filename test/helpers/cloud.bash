@@ -55,6 +55,18 @@ cloud_enroll() {
     export CEDANA_CONNECTION_URL="$CEDANA_CLOUD_URL" CEDANA_CONNECTION_AUTH_TOKEN="$credential"
 }
 
+# Removes the enrollments that cancelled runs left (their teardown never ran): clusters named as
+# CI names them (ci-regression-<ns>, test-<provider>-<ns>) and unseen for longer than a job runs.
+# Without this they pile up in the organization the hosted UI shows.
+cloud_forget_stale() {
+    local id
+    for id in $(cloud_api GET /v1/clusters | jq -r --argjson before "$(($(date +%s) - 6 * 3600))" '
+        .clusters[]? | select(.name | test("^(ci-regression|test-[a-z0-9]+)-[0-9]{19}$"))
+        | select(((.lastSeen // .enrolledAt) | sub("\\.[0-9]+"; "") | fromdateiso8601) < $before) | .id'); do
+        cloud_api DELETE "/v1/clusters/$id" >/dev/null || error_log "Could not remove stale cluster $id from Cedana Cloud"
+    done
+}
+
 # Removes the enrollment of every cluster of this name or id
 # @param $1: The cluster's name or id
 cloud_unenroll() {
