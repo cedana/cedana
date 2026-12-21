@@ -357,7 +357,7 @@ func setDefaults() {
 // in the config type and binds an env var for it. The env var
 // is prefixed with the envVarPrefix, all uppercase.
 //
-// Example: The field `cli.wait_for_ready` will bind to env var `CEDANA_CLI_WAIT_FOR_READY`.
+// Example: The field `client.wait_for_ready` will bind to env var `CEDANA_CLIENT_WAIT_FOR_READY`.
 func bindEnvVars() {
 	viper.SetEnvPrefix(ENV_PREFIX)
 	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))

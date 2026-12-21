@@ -130,7 +130,7 @@ type (
 
 	Client struct {
 		// Wait for ready ensures client requests block if the daemon is not up yet
-		WaitForReady bool `json:"wait_for_ready" key:"wait_for_ready" yaml:"wait_for_ready" mapstructure:"wait_for_ready" env_aliases:"CEDANA_WAIT_FOR_READY"`
+		WaitForReady bool `json:"wait_for_ready" key:"wait_for_ready" yaml:"wait_for_ready" mapstructure:"wait_for_ready"`
 	}
 
 	CRIU struct {
@@ -203,9 +203,9 @@ type (
 		// BinDir is the directory where plugin binaries are stored
 		BinDir string `json:"bin_dir" key:"bin_dir" yaml:"bin_dir" mapstructure:"bin_dir"`
 		// LibDir is the directory where plugin libraries are stored
-		LibDir string `json:"lib_dir" key:"lib_dir" yaml:"lib_dir" mapstructure:"lib_dir" env_aliases:"CEDANA_PLUGINS_LIB_DIR"`
+		LibDir string `json:"lib_dir" key:"lib_dir" yaml:"lib_dir" mapstructure:"lib_dir"`
 		// Builds is the build versions to list/download for plugins (release, alpha)
-		Builds string `json:"builds" key:"builds" yaml:"builds" mapstructure:"builds" env_aliases:"CEDANA_PLUGINS_BUILD"`
+		Builds string `json:"builds" key:"builds" yaml:"builds" mapstructure:"builds"`
 		// LocalSearchPath is a colon-separated list of local directories to search for locally built plugins
 		LocalSearchPath string `json:"local_search_path" key:"local_search_path" yaml:"local_search_path" mapstructure:"local_search_path"`
 	}
