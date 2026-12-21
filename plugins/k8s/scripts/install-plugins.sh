@@ -106,7 +106,7 @@ if [ -d /proc/driver/nvidia/gpus/ ]; then
             if command -v nvidia-smi >/dev/null 2>&1; then
                 echo "Driver version is $(nvidia-smi --query-gpu=driver_version --format=csv,noheader --id=0)"
             fi
-            if /sbin/ldconfig -p | grep -q libcuda.so.1; then
+            if grep -q libcuda.so.1 <<<"$(/sbin/ldconfig -p)"; then
                 echo "CUDA driver library found!"
             else
                 echo "WARNING: CUDA driver library (libcuda.so.1) not found in ldconfig cache" >&2
