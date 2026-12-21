@@ -32,6 +32,7 @@ jobs:
       slurm_version: ${{ vars.NIGHTLY_SLURM_VERSION }}
       csx_version: ${{ vars.NIGHTLY_CSX_VERSION }}
       propagator_version: ${{ vars.NIGHTLY_PROPAGATOR_VERSION }}
+      ui_version: ${{ vars.NIGHTLY_UI_VERSION || 'main' }}
       samples_version: ${{ vars.NIGHTLY_SAMPLES_VERSION || 'main' }}
 
   test:

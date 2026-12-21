@@ -274,7 +274,7 @@ export PROVIDER=generic
 export SKIP_HELM="${SKIP_HELM:-1}"
 
 # Set to your existing Cedana namespace
-export CEDANA_NAMESPACE="${CEDANA_NAMESPACE:-cedana-systems}"
+export CEDANA_NAMESPACE="${CEDANA_NAMESPACE:-cedana-system}"
 
 # Optional: Set your cluster name (for logging purposes)
 export CLUSTER_NAME="${CLUSTER_NAME:-k8s-test-cluster-$(date +%s)}"

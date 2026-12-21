@@ -102,9 +102,6 @@ helm_install_cedana() {
     if [ -n "$CEDANA_PLUGINS_BUILDS" ]; then
         helm_cmd="$helm_cmd --set config.pluginsBuilds=$CEDANA_PLUGINS_BUILDS"
     fi
-    if [ -n "$CEDANA_PLUGINS_NATIVE_VERSION" ]; then
-        helm_cmd="$helm_cmd --set config.pluginsNativeVersion=$CEDANA_PLUGINS_NATIVE_VERSION"
-    fi
     if [ -n "$CEDANA_PLUGINS_CRIU_VERSION" ]; then
         helm_cmd="$helm_cmd --set config.pluginsCriuVersion=$CEDANA_PLUGINS_CRIU_VERSION"
     fi

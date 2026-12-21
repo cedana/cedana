@@ -52,6 +52,7 @@ jobs:
       slurm_version: main
       csx_version: main
       propagator_version: main
+      ui_version: main
 
   publish:
     name: Publish

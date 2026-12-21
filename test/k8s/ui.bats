@@ -38,7 +38,9 @@ teardown_file() {
     out=$(curl -s -o /dev/null -w "%{http_code}" "$url/v1/clusters/local/nodes")
     [ "$out" = "401" ]
 
-    node=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
+    # The spoke lists only the nodes Cedana's helper runs on
+    node=$(kubectl get pods -n "$CEDANA_NAMESPACE" -l app.kubernetes.io/component=helper -o jsonpath='{.items[0].spec.nodeName}')
+    [ -n "$node" ]
     out=$(curl -sf "$url/v1/clusters/local/nodes" -H "Authorization: Bearer $SPOKE_TOKEN")
     [[ "$out" == *"$node"* ]]
 }
