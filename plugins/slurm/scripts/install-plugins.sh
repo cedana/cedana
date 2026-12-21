@@ -94,15 +94,12 @@ fi
 # check if a storage plugin is required
 if [[ "$CEDANA_CHECKPOINT_DIR" == cedana://* ]]; then
     PLUGINS="$PLUGINS storage/cedana@$CEDANA_PLUGINS_NATIVE_VERSION"
-    PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/s3 storage/gcs"
+    PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/s3"
 elif [[ "$CEDANA_CHECKPOINT_DIR" == s3://* ]]; then
     PLUGINS="$PLUGINS storage/s3@$CEDANA_PLUGINS_NATIVE_VERSION"
-    PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/cedana storage/gcs"
-elif [[ "$CEDANA_CHECKPOINT_DIR" == gcs://* ]]; then
-    PLUGINS="$PLUGINS storage/gcs@$CEDANA_PLUGINS_NATIVE_VERSION"
-    PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/cedana storage/s3"
+    PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/cedana"
 else
-    PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/cedana storage/s3 storage/gcs"
+    PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/cedana storage/s3"
 fi
 
 # check if streamer plugin is required

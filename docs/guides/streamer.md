@@ -48,7 +48,6 @@ All compression algorithms supported for basic checkpoint/restore are supported.
 Cedana supports streaming to/from remote storage, through storage plugins. Check out the following guides for specific remote storage:
 
 - [Amazon S3](storage/s3.md)
-- [Google Cloud Storage](storage/gcs.md)
 - [Cedana Storage](storage/cedana.md)
 
 {% hint style="info" %}

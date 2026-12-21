@@ -289,8 +289,7 @@ jobs:
             oci-runtime \
             criu \
             storage/cedana \
-            storage/s3 \
-            storage/gcs
+            storage/s3
           if [ "$GPU" = "true" ]; then
             sudo -E cedana plugin install gpu
           fi

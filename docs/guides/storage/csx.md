@@ -90,5 +90,4 @@ Restart the Cedana daemon after changing its environment or configuration.
 ## See also
 
 - [Amazon S3](s3.md)
-- [Google Cloud Storage](gcs.md)
 - [Cedana Storage](cedana.md)

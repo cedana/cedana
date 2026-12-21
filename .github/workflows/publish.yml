@@ -227,7 +227,6 @@ jobs:
             "slurm"
             "storage/cedana"
             "storage/s3"
-            "storage/gcs"
             "storage/csx"
           )
 
@@ -367,7 +366,6 @@ jobs:
             "libcedana-runc.so"
             "libcedana-slurm.so"
             "libcedana-storage-cedana.so"
-            "libcedana-storage-gcs.so"
             "libcedana-storage-s3.so"
             "libcedana-storage-csx.so"
           )
@@ -412,7 +410,6 @@ jobs:
             "libcedana-runc.so"
             "libcedana-slurm.so"
             "libcedana-storage-cedana.so"
-            "libcedana-storage-gcs.so"
             "libcedana-storage-s3.so"
             "libcedana-storage-csx.so"
           )

@@ -78,11 +78,6 @@ var Registry = []Plugin{
 		Libraries: []Binary{{Name: "libcedana-storage-s3.so"}},
 	},
 	{
-		Name:      "storage/gcs",
-		Type:      SUPPORTED,
-		Libraries: []Binary{{Name: "libcedana-storage-gcs.so"}},
-	},
-	{
 		Name:      "storage/csx",
 		Type:      SUPPORTED,
 		Libraries: []Binary{{Name: "libcedana-storage-csx.so"}},
