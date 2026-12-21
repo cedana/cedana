@@ -17,6 +17,14 @@ load ../helpers/slurm
     test_slurm_job SUBMIT_DUMP_RESTORE "$sbatch_file" 15
 }
 
+# A restore that fails before the job runs starts it fresh, and the spoke hears so
+# bats test_tags=dump,restore,fallback
+@test "Dump/Restore: a checkpoint that can't be restored starts the job fresh" {
+    local sbatch_file="${SLURM_SAMPLES_DIR}/cpu/counting.sbatch"
+
+    SLURM_RESTORE_EXPECT=fallback test_slurm_job SUBMIT_DUMP_RESTORE "$sbatch_file" 15
+}
+
 # bats test_tags=dump,restore,samples
 @test "Dump/Restore: Monte Carlo Pi" {
     local sbatch_file="${SLURM_SAMPLES_DIR}/cpu/monte-carlo-pi.sbatch"

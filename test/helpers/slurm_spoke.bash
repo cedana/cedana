@@ -212,6 +212,48 @@ wait_for_slurm_operation() {
     return 1
 }
 
+# Waits for a restore to end in the wrapper's cold start: failed, as started fresh, with the
+# restore's error (as wait_for_fallback on Kubernetes).
+wait_for_slurm_fallback() {
+    local id="$1" deadline=$((SECONDS + ${2:-120})) op="" state
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        op="$(slurm_operation "$id")" || return 1
+        state="$(jq -r '.state' <<<"$op")"
+        case "$state" in
+        OPERATION_STATE_RUNNING) sleep 3 ;;
+        OPERATION_STATE_FAILED)
+            jq -e '.failureReason == "FAILURE_REASON_STARTED_FRESH" and (.message | length > 0) and any(.stages[]; .name == "restore" and (.error | length > 0))' <<<"$op" >/dev/null && return 0
+            break
+            ;;
+        *) break ;;
+        esac
+    done
+    error_log "Expected the cold-start fallback for $id, got $(jq -c '{state, failureReason, message}' <<<"${op:-null}")"
+    return 1
+}
+
+# Breaks a checkpoint's dump in the nodes' storage, keeping its manifest, so the spoke still places
+# its restore and the engine's restore of it fails.
+break_slurm_checkpoint() {
+    local id="$1" c broken=0
+    for c in $(_slurm_compute_containers); do
+        # shellcheck disable=SC2016 # expanded by the node's shell
+        docker exec -e STORAGE="$SLURM_SPOKE_STORAGE" -e ID="$id" "$c" bash -c '
+            n=0
+            for m in "$STORAGE"/*"$ID"*.manifest.json; do
+                [ -e "$m" ] || continue
+                d="${m%.manifest.json}"
+                if [ -d "$d" ]; then rm -f "$d"/inventory.img; else echo broken >"$d"; fi
+                n=$((n + 1))
+            done
+            [ "$n" -gt 0 ]' && broken=1
+    done
+    [ "$broken" = 1 ] || {
+        error_log "No dump of checkpoint $id in $SLURM_SPOKE_STORAGE on the compute nodes"
+        return 1
+    }
+}
+
 # Asks the spoke to restore a checkpoint, which it submits as a new job of the checkpointed job's
 # user; prints the restore operation.
 restore_slurm_checkpoint() {

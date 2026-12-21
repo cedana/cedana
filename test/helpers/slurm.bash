@@ -707,6 +707,14 @@ test_slurm_job() {
                 ' 2>/dev/null || true
             done
 
+            # SLURM_RESTORE_EXPECT=fallback: a restore that fails, which starts the job fresh
+            if [ "${SLURM_RESTORE_EXPECT:-}" = fallback ]; then
+                break_slurm_checkpoint "$checkpoint_id" || {
+                    error="Could not break checkpoint $checkpoint_id"
+                    break
+                }
+            fi
+
             # The spoke submits the job again, as its user: a new job, which restores once it runs
             info_log "Restoring job $old_job_id from checkpoint $checkpoint_id..."
             local restore_op restore_operation_id
@@ -749,11 +757,19 @@ test_slurm_job() {
                 }
 
             # The job's wrapper reports how its restore went, through its monitor and its node's agent
-            wait_for_slurm_operation "$restore_operation_id" 120 ||
-                {
-                    error="Restore operation $restore_operation_id of job $job_id did not succeed"
-                    break
-                }
+            if [ "${SLURM_RESTORE_EXPECT:-}" = fallback ]; then
+                wait_for_slurm_fallback "$restore_operation_id" 120 ||
+                    {
+                        error="Restore operation $restore_operation_id of job $job_id did not start it fresh"
+                        break
+                    }
+            else
+                wait_for_slurm_operation "$restore_operation_id" 120 ||
+                    {
+                        error="Restore operation $restore_operation_id of job $job_id did not succeed"
+                        break
+                    }
+            fi
             submitted=true
             ;;
 
