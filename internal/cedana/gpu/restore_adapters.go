@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -150,6 +152,9 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 			})
 		}
 
+		var hostmemSizes map[int]uint64
+		var hostmemFallback uint64
+
 		// Inherit other known GPU files as well, if any
 		utils.WalkTree(state, "OpenFiles", "Children", func(file *daemon.File) bool {
 			path := file.Path
@@ -180,29 +185,14 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 				}
 				newPath = fmt.Sprintf(CONTROLLER_HOSTMEM_FILE_FORMATTER, id, pid)
 
-				var size uint64
-
-				// Try to find matching hostmem metadata file
-				matches, err := afero.Glob(opts.DumpFs, "gpu-hostmem-metadata-*")
-				if err == nil {
-					for _, filename := range matches {
-						file, openErr := opts.DumpFs.Open(filename)
-						if openErr != nil {
-							continue
-						}
-
-						sizeBuffer := make([]byte, 8)
-						_, readErr := file.Read(sizeBuffer)
-						file.Close()
-						if readErr != nil && readErr.Error() != "EOF" {
-							continue
-						}
-
-						size = binary.LittleEndian.Uint64(sizeBuffer[0:8])
-						log.Debug().Str("file", filename).Uint64("size", size).Msg("found matching hostmem checkpoint file")
-						break
-					}
+				if hostmemSizes == nil {
+					hostmemSizes, hostmemFallback = hostmemSizesByPid(opts.DumpFs, req.GetCriu().GetStream())
 				}
+				size, ok := hostmemSizes[pid]
+				if !ok {
+					size = hostmemFallback
+				}
+				log.Debug().Int("pid", pid).Uint64("size", size).Bool("matched", ok).Msg("hostmem size from checkpoint")
 
 				// Create hostmem file in host path (not using inherit FD)
 				hostmemFile, createErr := os.OpenFile(newPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o666)
@@ -518,4 +508,46 @@ func resolveExternalMountSources(state *daemon.ProcessState) map[uint64]string {
 	})
 
 	return sources
+}
+
+// Size in the controller's hostmem dump header: size, base address, then the segment name
+const hostmemSegNameSize = 128
+
+var hostmemSegNameRegex = regexp.MustCompile(`^/hostmem-(\d+)\x00`)
+
+// hostmemSizesByPid maps each dumped hostmem segment's PID to its size. A container with several
+// GPU processes has one segment per process, each its own size, and CRIU checks each file's size.
+// The metadata file names its segment after the size; older dumps don't, so in a directory dump the
+// name is read from the segment's header instead. The fallback is the first metadata's size, which
+// is right when there's one segment.
+func hostmemSizesByPid(fs afero.Fs, stream bool) (sizes map[int]uint64, fallback uint64) {
+	sizes = map[int]uint64{}
+	metas, _ := afero.Glob(fs, "gpu-hostmem-metadata-*")
+	sort.Strings(metas)
+	for _, meta := range metas {
+		buf, err := afero.ReadFile(fs, meta)
+		if err != nil || len(buf) < 8 {
+			continue
+		}
+		size := binary.LittleEndian.Uint64(buf[:8])
+		if fallback == 0 {
+			fallback = size
+		}
+		name := buf[8:]
+		if len(name) == 0 && !stream {
+			if f, err := fs.Open(strings.Replace(meta, "-metadata", "", 1)); err == nil {
+				hdr := make([]byte, 16+hostmemSegNameSize)
+				if _, err := io.ReadFull(f, hdr); err == nil && binary.LittleEndian.Uint64(hdr[:8]) == size {
+					name = hdr[16:]
+				}
+				f.Close()
+			}
+		}
+		if m := hostmemSegNameRegex.FindSubmatch(append(name, 0)); m != nil {
+			if pid, err := strconv.Atoi(string(m[1])); err == nil {
+				sizes[pid] = size
+			}
+		}
+	}
+	return sizes, fallback
 }
