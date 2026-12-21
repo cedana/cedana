@@ -24,9 +24,10 @@ yum install -y libnet-devel protobuf-c-devel libnl3-devel libbsd-devel libcap-de
 Cedana is supported on both linux/amd64 and linux/arm64 platforms.
 {% endhint %}
 
-Using public installer:
+Using public installer, which downloads Cedana and its plugins through your connection (see [configuration](configuration.md)): set `CEDANA_CONNECTION_URL` and `CEDANA_CONNECTION_AUTH_TOKEN`, or have them in `/etc/cedana/config.json`.
 
 ```sh
+export CEDANA_CONNECTION_URL=<url> CEDANA_CONNECTION_AUTH_TOKEN=<token>
 curl -fsSL https://github.com/cedana/cedana/releases/latest/download/install-release.sh | sudo -E bash
 ```
 
