@@ -3,11 +3,14 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/flags"
 	"github.com/cedana/cedana/pkg/logging"
+	"github.com/jedib0t/go-pretty/v6/text"
+	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -90,6 +93,11 @@ var rootCmd = &cobra.Command{
 			return fmt.Errorf("failed to apply flags to config: %w", err)
 		}
 		logging.Init(logging.ConsoleWriter)
+		// Errors go to stderr: no color codes where that's a file or pipe, such as a restored
+		// container's log when the cedana runtime falls back to a cold start
+		if !isatty.IsTerminal(os.Stderr.Fd()) {
+			text.DisableColors()
+		}
 		return nil
 	},
 }
