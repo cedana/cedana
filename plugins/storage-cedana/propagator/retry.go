@@ -3,6 +3,8 @@ package propagator
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"math/rand/v2"
 	"net/http"
 	"time"
@@ -32,10 +34,14 @@ type transient struct{ error }
 
 func (t transient) Unwrap() error { return t.error }
 
-// failed is the error of a response: transient when its server was busy or failing.
+// failed is the error of a response: transient when its server was busy or failing, and
+// fs.ErrNotExist when the file is not there.
 func failed(resp *http.Response, err error) error {
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+	switch {
+	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 		return transient{err}
+	case resp.StatusCode == http.StatusNotFound:
+		return fmt.Errorf("%w: %w", fs.ErrNotExist, err)
 	}
 	return err
 }

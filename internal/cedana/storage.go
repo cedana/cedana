@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,12 +181,12 @@ func (s *Server) ReadPath(req *daemon.ReadPathReq, stream daemongrpc.Daemon_Read
 	if isTar && entry != "" {
 		file, err := storage.Open(ctx, path)
 		if err != nil {
-			return status.Errorf(codes.NotFound, "failed to open %s: %v", path, err)
+			return status.Errorf(missing(err, codes.Unavailable), "failed to open %s: %v", path, err)
 		}
 		defer file.Close()
 		reader, err = cedana_io.OpenTarEntry(file, compression, entry)
 		if err != nil {
-			return status.Errorf(codes.NotFound, "failed to open %s in %s: %v", entry, path, err)
+			return status.Errorf(missing(err, codes.Internal), "failed to open %s in %s: %v", entry, path, err)
 		}
 	} else {
 		if entry != "" {
@@ -193,7 +194,7 @@ func (s *Server) ReadPath(req *daemon.ReadPathReq, stream daemongrpc.Daemon_Read
 		}
 		file, err := storage.Open(ctx, path)
 		if err != nil {
-			return status.Errorf(codes.NotFound, "failed to open %s: %v", path, err)
+			return status.Errorf(missing(err, codes.Unavailable), "failed to open %s: %v", path, err)
 		}
 		defer file.Close()
 		reader = file
@@ -211,9 +212,18 @@ func (s *Server) ReadPath(req *daemon.ReadPathReq, stream daemongrpc.Daemon_Read
 			return nil
 		}
 		if err != nil {
-			return status.Errorf(codes.Internal, "failed to read %s: %v", path, err)
+			return status.Errorf(missing(err, codes.Internal), "failed to read %s: %v", path, err)
 		}
 	}
+}
+
+// missing is NotFound for a path that is not there, which storage says with fs.ErrNotExist (a
+// remote file may only say so once read), and otherwise code: a failed read is not a missing file.
+func missing(err error, code codes.Code) codes.Code {
+	if errors.Is(err, fs.ErrNotExist) {
+		return codes.NotFound
+	}
+	return code
 }
 
 // storageForPath returns the storage plugin for a `scheme://` path, or the

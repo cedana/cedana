@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -189,7 +190,7 @@ func OpenTarEntry(src io.Reader, compression string, name string) (io.Reader, er
 	for {
 		header, err := tarReader.Next()
 		if err == io.EOF {
-			return nil, fmt.Errorf("entry %q not found in tarball", name)
+			return nil, fmt.Errorf("entry %q in tarball: %w", name, fs.ErrNotExist)
 		}
 		if err != nil {
 			return nil, err

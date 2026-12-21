@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -227,5 +229,34 @@ func TestUploadRetried(t *testing.T) {
 	}
 	if puts != 2 || string(stored) != "checkpoint" {
 		t.Errorf("%d sends stored %q, want the whole file on the second", puts, stored)
+	}
+}
+
+// A file that is not there reads as fs.ErrNotExist, so a scan can tell it from storage failing.
+func TestMissingFileIsNotExist(t *testing.T) {
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/storage/files:download":
+			json.NewEncoder(w).Encode(map[string]string{"url": server.URL + "/blob" + r.URL.RawQuery})
+		case "/blob":
+			http.Error(w, "NoSuchKey", http.StatusNotFound)
+		default:
+			http.Error(w, "Forbidden", http.StatusForbidden)
+		}
+	}))
+	defer server.Close()
+	s := &Storage{config.Connection{URL: server.URL, AuthToken: "token"}}
+	file, err := s.Open(context.Background(), PATH_PREFIX+"dir/gone.manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(file); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("reading a missing file: %v, want fs.ErrNotExist", err)
+	}
+	s.URL += "/nowhere"
+	file, _ = s.Open(context.Background(), PATH_PREFIX+"dir/gone.manifest.json")
+	if _, err := io.ReadAll(file); err == nil || errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("reading with storage refusing: %v, want an error other than fs.ErrNotExist", err)
 	}
 }

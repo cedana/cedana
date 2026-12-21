@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 
 	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -40,7 +41,7 @@ func (c *File) Read(p []byte) (int, error) {
 		if err != nil {
 			var noKey *types.NoSuchKey
 			if errors.As(err, &noKey) {
-				return 0, fmt.Errorf("%s/%s does not exist", c.bucket, c.key)
+				return 0, fmt.Errorf("%s/%s: %w", c.bucket, c.key, fs.ErrNotExist)
 			} else {
 				return 0, fmt.Errorf("failed to get object %s/%s: %w", c.bucket, c.key, err)
 			}
