@@ -402,6 +402,7 @@ else
     TEST_FILES="-r k8s"
 fi
 
+# shellcheck disable=SC2086 # each of these holds several arguments
 bats \
     $FILTER_ARGS \
     --jobs "$PARALLELISM" \

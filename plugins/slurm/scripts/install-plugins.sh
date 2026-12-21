@@ -162,4 +162,4 @@ fi
 fuser -k -TERM "${CEDANA_PLUGINS_BIN_DIR}/cedana-slurm" || true
 sleep 5
 
-${CEDANA_PLUGINS_BIN_DIR}/cedana-slurm setup --node-role $CEDANA_SLURM_NODE_ROLE
+"${CEDANA_PLUGINS_BIN_DIR}"/cedana-slurm setup --node-role "$CEDANA_SLURM_NODE_ROLE"

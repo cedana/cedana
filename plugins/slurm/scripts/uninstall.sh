@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-${CEDANA_PLUGINS_BIN_DIR}/cedana-slurm cleanup || true
+"${CEDANA_PLUGINS_BIN_DIR}"/cedana-slurm cleanup || true
 
 # On the spoke's node: the cluster removes itself from Cedana Cloud with its enrollment token (best
 # effort, at most 10 seconds; its usage stays, and installed again with the same token it enrolls

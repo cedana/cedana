@@ -63,9 +63,8 @@ spoke_ca_saved() {
 
 teardown_spoke_access() {
     if [ -n "${SPOKE_PORT_FORWARD_PID:-}" ]; then
-        local forward
-        forward=$(pgrep -P "$SPOKE_PORT_FORWARD_PID")
-        kill "$SPOKE_PORT_FORWARD_PID" $forward 2>/dev/null || true
+        pkill -P "$SPOKE_PORT_FORWARD_PID" 2>/dev/null || true
+        kill "$SPOKE_PORT_FORWARD_PID" 2>/dev/null || true
     fi
     kubectl delete clusterrolebinding "$SPOKE_ACCOUNT" --ignore-not-found --wait=false &>/dev/null || true
 }

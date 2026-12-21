@@ -6,4 +6,4 @@ set -euo pipefail
 # Merge new config defaults without overwriting existing user config values. Not the connection to
 # the spoke's door: its token is root's alone (the node agent's door.env), and config.json is
 # readable by every user.
-env -u CEDANA_CONNECTION_URL -u CEDANA_CONNECTION_AUTH_TOKEN $APP_PATH --merge-config version
+env -u CEDANA_CONNECTION_URL -u CEDANA_CONNECTION_AUTH_TOKEN "$APP_PATH" --merge-config version

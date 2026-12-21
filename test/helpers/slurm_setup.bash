@@ -169,7 +169,7 @@ _svc_restart() {
 
     error_log "$name failed to start in $container"
     docker exec "$container" journalctl -u "$name" --no-pager -n 30 2>/dev/null || true
-    docker exec "$container" tail -30 /var/log/slurm/${name}.log 2>/dev/null || true
+    docker exec "$container" tail -30 /var/log/slurm/"${name}".log 2>/dev/null || true
     return 1
 }
 
