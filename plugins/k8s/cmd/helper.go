@@ -118,7 +118,7 @@ var setupCmd = &cobra.Command{
 
 // serveDoor serves the spoke's door on the node (see nodeagent.Door), and makes it the connection of
 // this process and of what setup installs and starts: the plugin install and the host's config
-// take it from the environment. Returns once the spoke's CA is there, as setup needs the door.
+// take it from the environment. Returns once the spoke answers through it, as setup needs the door.
 func serveDoor(ctx context.Context) (*http.Server, error) {
 	host, _, err := net.SplitHostPort(config.Global.K8s.Spoke)
 	if err != nil {
@@ -144,7 +144,7 @@ func serveDoor(ctx context.Context) (*http.Server, error) {
 	// The spoke's CA reaches a new helper's volume a minute or two after it starts
 	for {
 		if _, err := os.Stat(config.Global.K8s.SpokeCA); err == nil {
-			return door, nil
+			break
 		}
 		log.Info().Str("path", config.Global.K8s.SpokeCA).Msg("waiting for the spoke's CA certificate")
 		select {
@@ -154,6 +154,38 @@ func serveDoor(ctx context.Context) (*http.Server, error) {
 		case <-time.After(5 * time.Second):
 		}
 	}
+
+	// A spoke restarting with the helper (an install or upgrade) would leave setup without the
+	// registry, keeping the plugins the node has. Past SPOKE_WAIT, setup goes on with those.
+	for deadline := time.Now().Add(SPOKE_WAIT); !spokeAnswers(ctx) && time.Now().Before(deadline); {
+		log.Info().Msg("waiting for the spoke to answer")
+		select {
+		case <-ctx.Done():
+			door.Close()
+			return nil, ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+	}
+	return door, nil
+}
+
+// How long setup waits for the spoke before installing without its registry.
+const SPOKE_WAIT = 5 * time.Minute
+
+// spokeAnswers is whether the spoke answers a registry listing through the door; the door
+// answers 502 when it cannot reach it.
+func spokeAnswers(ctx context.Context) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, config.Global.Connection.URL+"/v1/registry/binaries", nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Authorization", "Bearer "+config.Global.Connection.AuthToken)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode != http.StatusBadGateway && resp.StatusCode != http.StatusServiceUnavailable && resp.StatusCode != http.StatusGatewayTimeout
 }
 
 // prepareHostPodIdentityEnvironment translates the projected token's
