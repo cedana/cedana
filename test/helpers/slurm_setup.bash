@@ -1230,6 +1230,7 @@ _setup_cedana_on_node() {
         -e CEDANA_SLURM_UNPRIVILEGED="${CEDANA_SLURM_UNPRIVILEGED:-0}" \
         -e CEDANA_LOG_LEVEL="${CEDANA_LOG_LEVEL:-debug}" \
         -e CEDANA_CRIU_MANAGE_CGROUPS="ignore" \
+        -e CEDANA_CHECKPOINT_COMPRESSION="${CEDANA_CHECKPOINT_COMPRESSION:-none}" \
         -e CEDANA_GPU_DEDUP_ENABLED="${CEDANA_GPU_DEDUP_ENABLED:-false}" \
         -e CEDANA_PLUGINS_LIB_DIR="/usr/local/lib" \
         -e CEDANA_PLUGINS_BIN_DIR="/usr/local/bin" \

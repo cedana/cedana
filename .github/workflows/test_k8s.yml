@@ -117,8 +117,8 @@ jobs:
           jobs=$(grep -v '^#' <<'EOF'
           # containerd 1.7: config version 2 only
           {"platform": "K3s", "compute": "CPU", "cr": "default", "storage": "storage/local", "arch": "arm64", "k3s_containerd": "external", "containerd_version": "1.7.36", "versions": "k3s v1.34.2, containerd 1.7.36"}
-          # Kubernetes 1.36
-          {"platform": "K3s", "compute": "CPU", "cr": "default", "storage": "storage/local", "arch": "arm64", "k3s_containerd": "embedded", "k3s_version": "v1.36.5+k3s1", "versions": "k3s v1.36.5, containerd 2.3.4"}
+          # Kubernetes 1.36, uncompressed as the chart's default (and for the full-directory dump test)
+          {"platform": "K3s", "compute": "CPU", "cr": "default", "storage": "storage/local", "arch": "arm64", "k3s_containerd": "embedded", "k3s_version": "v1.36.5+k3s1", "versions": "k3s v1.36.5, containerd 2.3.4", "compression": "none"}
           # containerd 2.4: config version 4
           {"platform": "K3s", "compute": "CPU", "cr": "streamer", "storage": "storage/local", "arch": "arm64", "k3s_containerd": "external", "containerd_version": "2.4.2", "versions": "k3s v1.34.2, containerd 2.4.2"}
           # GPU streamer is covered by the GPU suite's streamer jobs
@@ -134,7 +134,7 @@ jobs:
             '{include: map(select(.platform as $p | $platforms | index($p)))}' <<<"$jobs")" >>"$GITHUB_OUTPUT"
 
   k8s:
-    name: Kubernetes (${{ matrix.platform }}, ${{ matrix.compute }}, ${{ matrix.cr }}, ${{ matrix.storage }}, ${{ matrix.arch }}${{ matrix.k3s_containerd && format(', {0}', matrix.k3s_containerd) || '' }}${{ matrix.versions && format(', {0}', matrix.versions) || '' }})
+    name: Kubernetes (${{ matrix.platform }}, ${{ matrix.compute }}, ${{ matrix.cr }}, ${{ matrix.storage }}, ${{ matrix.arch }}${{ matrix.k3s_containerd && format(', {0}', matrix.k3s_containerd) || '' }}${{ matrix.versions && format(', {0}', matrix.versions) || '' }}${{ matrix.compression && format(', {0} compression', matrix.compression) || '' }})
     runs-on: ${{ format(
       'runs-on={0}/runner={1}-{2}{3}/tag={4}-{5}',
       github.run_id,
@@ -317,6 +317,7 @@ jobs:
           # From the matrix's include (empty: the defaults)
           K3S_VERSION: ${{ matrix.k3s_version || '' }}
           CONTAINERD_VERSION: ${{ matrix.containerd_version || '' }}
+          CEDANA_CHECKPOINT_COMPRESSION: ${{ matrix.compression || '' }} # empty: the suite's default
           # Soak tests run on K3s only: cloud clusters are shared
           SOAK: ${{ (inputs.soak && matrix.platform == 'K3s') && '1' || '0' }}
           GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
@@ -402,7 +403,7 @@ jobs:
 
       - name: Label report # with the job name, so the summary can link to it
         if: always()
-        run: find /tmp -maxdepth 1 -name 'report*.xml' -exec sed -i 's|<testsuites |<testsuites name="Kubernetes (${{ matrix.platform }}, ${{ matrix.compute }}, ${{ matrix.cr }}, ${{ matrix.storage }}, ${{ matrix.arch }}${{ matrix.k3s_containerd && format(', {0}', matrix.k3s_containerd) || '' }}${{ matrix.versions && format(', {0}', matrix.versions) || '' }})" |' {} +
+        run: find /tmp -maxdepth 1 -name 'report*.xml' -exec sed -i 's|<testsuites |<testsuites name="Kubernetes (${{ matrix.platform }}, ${{ matrix.compute }}, ${{ matrix.cr }}, ${{ matrix.storage }}, ${{ matrix.arch }}${{ matrix.k3s_containerd && format(', {0}', matrix.k3s_containerd) || '' }}${{ matrix.versions && format(', {0}', matrix.versions) || '' }}${{ matrix.compression && format(', {0} compression', matrix.compression) || '' }})" |' {} +
 
       - name: Set sanitized storage
         if: always()
