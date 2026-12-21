@@ -50,6 +50,13 @@ The machine's workloads are the daemon's jobs, started with `cedana run` or `ced
 
 The UI is served on the machine's loopback. Reach it with `ssh -L 3000:localhost:3000 <machine>`, open `http://localhost:3000`, and sign in with the token `cedana machine session` prints (see [authentication](authentication.md#a-single-machine)).
 
+To uninstall, stop the services and deregister the machine. Cedana Cloud keeps its usage, and the same token enrolls it again later. Pass `--cloud=$CEDANA_CLOUD_URL` if you installed with one.
+
+```sh
+sudo systemctl disable --now cedana-machine-agent cedana cedana-spoke
+sudo cedana-spoke deregister --platform=machine --enrollment-token-file=/etc/cedana/enrollment-token
+```
+
 ## Build from source
 
 Clone the [cedana repository](https://github.com/cedana/cedana) and navigate into it.
