@@ -584,7 +584,8 @@ select_event() {
 
         # Delete and restore
         kubectl delete pod "$current_name" -n "$CHAOS_NAMESPACE" --wait=true
-        restore_pod "$operation_id" || return 1
+        local restore_id
+        restore_id=$(restore_pod "$operation_id") || return 1
 
         # Wait for restored pod
         sleep 5
@@ -592,6 +593,7 @@ select_event() {
         [ -n "$current_name" ] || { error_log "No restored pod found"; return 1; }
 
         validate_pod "$current_name" 180 "$CHAOS_NAMESPACE" || return 1
+        poll_operation "$restore_id" "restore" 180 || return 1 # restored, not started fresh
         pod_name="$current_name"
     done
 

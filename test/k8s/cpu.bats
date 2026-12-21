@@ -69,9 +69,11 @@ load ../helpers/spoke
 
     kubectl delete pod "$name" -n "$NAMESPACE" --wait=true
 
-    restore_pod "$operation_id"
+    local restore_id
+    restore_id=$(restore_pod "$operation_id")
     restored=$(wait_for_cmd 60 get_restored_pod "$name")
     validate_pod "$restored" 60
+    poll_operation "$restore_id" "restore" 60 # restored, not started fresh
 
     run validate_pod_dns_and_hostname "$restored"
     echo "$output"

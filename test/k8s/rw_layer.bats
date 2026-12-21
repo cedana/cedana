@@ -47,7 +47,7 @@ EOF
     local spec
     spec=$(cmd_pod_spec "debian:stable-slim" "$script")
 
-    local name original_name operation_id restored
+    local name original_name operation_id restore_id restored
 
     kubectl apply -f "$spec"
     name=$(get_created_pod "$spec" "$NAMESPACE" 30)
@@ -60,10 +60,11 @@ EOF
     poll_operation "$operation_id" "checkpoint" 120
 
     kubectl delete pod "$name" -n "$NAMESPACE" --wait=true
-    restore_pod "$operation_id"
+    restore_id=$(restore_pod "$operation_id")
     restored=$(wait_for_cmd 60 get_restored_pod "$original_name" "$NAMESPACE")
     [ -n "$restored" ]
     validate_pod "$restored" 120
+    poll_operation "$restore_id" "restore" 120 # restored, not started fresh
 
     # A fresh exec reads the file through the merged overlay
     run kubectl exec "$restored" -n "$NAMESPACE" -- cat /etc/debian_version
