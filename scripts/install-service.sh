@@ -69,6 +69,6 @@ echo "Reloading systemd..."
 systemctl daemon-reload
 
 echo "Enabling and starting $APP_NAME service..."
-systemctl enable "$APP_NAME".service
+systemctl enable --quiet "$APP_NAME".service
 systemctl start "$APP_NAME".service
 echo "$APP_NAME service setup complete."

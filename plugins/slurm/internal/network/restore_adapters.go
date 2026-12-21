@@ -15,7 +15,7 @@ func UnlockNetworkAfterRestore(next types.Restore) types.Restore {
 			NetworkUnlockFunc: func(ctx context.Context) error {
 				// Not implemented, yet
 				// see: libcontainer/criu_linux.go -> unlockNetwork
-				log.Warn().Msg("not unlocking network - not implemented")
+				log.Debug().Msg("not unlocking network - not implemented")
 				return nil
 			},
 		}

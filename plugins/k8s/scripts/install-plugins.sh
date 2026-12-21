@@ -101,7 +101,7 @@ if [ -d /proc/driver/nvidia/gpus/ ]; then
         if [ -r /proc/driver/nvidia/version ] || command -v nvidia-smi >/dev/null 2>&1; then
             echo "Detected NVIDIA GPU! Ensuring CUDA drivers are installed..."
             if command -v nvidia-smi >/dev/null 2>&1; then
-                echo "Driver version is $(nvidia-smi --query-gpu=driver_version --format=csv,noheader)"
+                echo "Driver version is $(nvidia-smi --query-gpu=driver_version --format=csv,noheader --id=0)"
             fi
             if /sbin/ldconfig -p | grep -q libcuda.so.1; then
                 echo "CUDA driver library found!"
@@ -131,8 +131,8 @@ if [ -d /proc/driver/nvidia/gpus/ ]; then
         # This is required for the gpu-controller to work when chrooted into /run/driver/nvidia
         mount --rbind /dev/shm /run/driver/nvidia/dev/shm
         echo "Entering chroot at /run/driver/nvidia to inspect driver..."
-        chroot /run/driver/nvidia bash -c <<'END_CHROOT'
-            echo "Nvidia Driver version is $(nvidia-smi --query-gpu=driver_version --format=csv,noheader)"
+        chroot /run/driver/nvidia bash <<'END_CHROOT'
+            echo "Nvidia Driver version is $(nvidia-smi --query-gpu=driver_version --format=csv,noheader --id=0)"
             if /sbin/ldconfig -p | grep -q libcuda.so.1; then
                 echo "CUDA driver library found!"
             else

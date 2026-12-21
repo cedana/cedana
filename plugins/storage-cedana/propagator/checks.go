@@ -2,6 +2,7 @@ package propagator
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
@@ -31,17 +32,24 @@ func CheckConfig() types.Check {
 		if err == nil {
 			err = (&Storage{config.Global.Connection}).do(req, nil)
 		}
-		if err == nil {
+		switch {
+		case err == nil:
 			components = append(components, &daemon.HealthCheckComponent{
 				Name: "auth token",
 				Data: "valid",
 			})
-		} else {
-			errMsg := err.Error()
+		case errors.As(err, new(transient)):
+			// Storage did not answer, so the token was not checked
+			components = append(components, &daemon.HealthCheckComponent{
+				Name:   "auth token",
+				Data:   "unchecked",
+				Errors: []string{"storage is unreachable: " + err.Error()},
+			})
+		default:
 			components = append(components, &daemon.HealthCheckComponent{
 				Name:   "auth token",
 				Data:   "invalid",
-				Errors: []string{errMsg},
+				Errors: []string{err.Error()},
 			})
 		}
 

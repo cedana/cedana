@@ -15,7 +15,7 @@ func LockNetworkBeforeDump(next types.Dump) types.Dump {
 			NetworkLockFunc: func(ctx context.Context) error {
 				// Not implemented, yet
 				// see: libcontainer/criu_linux.go -> lockNetwork
-				log.Warn().Msg("not locking network - not implemented")
+				log.Debug().Msg("not locking network - not implemented")
 				return nil
 			},
 		}
