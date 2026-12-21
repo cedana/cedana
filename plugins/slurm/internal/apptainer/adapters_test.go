@@ -27,6 +27,22 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func setupTrustedApptainerConfig(t *testing.T, enabled bool, ownerUID uint32) {
+	t.Helper()
+	dir := t.TempDir()
+	_ = os.Chmod(dir, 0o755)
+	p := filepath.Join(dir, "config.json")
+	content := `{"slurm":{"apptainer":false,"apptainer_allow_chroot_fallback":false}}`
+	if enabled {
+		content = `{"slurm":{"apptainer":true,"apptainer_allow_chroot_fallback":true}}`
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(p, 0o644)
+	t.Cleanup(config.SetApptainerConfigForTest(p, ownerUID))
+}
+
 func setupFakeCriuBundle(t *testing.T, dir string, ownerUID uint32) string {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -83,6 +99,7 @@ func TestPrepareApptainerForDumpStopAndResumeCoordination(t *testing.T) {
 	procRoot = t.TempDir()
 	recordDir = t.TempDir()
 	starterWaitMax = 50 * time.Millisecond
+	setupTrustedApptainerConfig(t, true, uint32(os.Getuid()))
 	setupFakeCriuBundle(t, filepath.Join(t.TempDir(), "criu-bundle"), uint32(os.Getuid()))
 
 	fakeNsenter := filepath.Join(t.TempDir(), "cedana-nsenter")
@@ -278,6 +295,7 @@ func TestStartHolderForRestoreLifecycle(t *testing.T) {
 	if err := os.WriteFile(nsenterPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	setupTrustedApptainerConfig(t, true, uint32(os.Getuid()))
 	setupFakeCriuBundle(t, filepath.Join(tmp, "criu-bundle"), uint32(os.Getuid()))
 
 	// Fake apptainer binary that locates the bound ready dir from -B <dir>:/dev/shm/.cedana-holder-ready,
@@ -517,14 +535,12 @@ func TestRestoreOverlayIntoHostDir(t *testing.T) {
 // fails closed with FailedPrecondition rather than falling through to host-namespace CRIU.
 // An Apptainer checkpoint is also refused at restore rather than launching its holder.
 func TestApptainerDisabledByConfig(t *testing.T) {
-	origProc, origRec, origApptainer := procRoot, recordDir, config.Global.Slurm.Apptainer
-	defer func() { procRoot, recordDir, config.Global.Slurm.Apptainer = origProc, origRec, origApptainer }()
+	origProc, origRec := procRoot, recordDir
+	defer func() { procRoot, recordDir = origProc, origRec }()
 	procRoot = t.TempDir()
 	recordDir = t.TempDir()
-	off := false
-	config.Global.Slurm.Apptainer = &off
-
 	uid := uint32(os.Getuid())
+	setupTrustedApptainerConfig(t, false, uid)
 	// Non-Apptainer job passes through to next().
 	setupFakeProc(t, procRoot, 400, 1, "bash", uid)
 	setupFakeProc(t, procRoot, 401, 400, "python3", uid)
@@ -586,6 +602,7 @@ func TestWave1BundleStampCriuModeAndIndeterminateLookup(t *testing.T) {
 		t.Fatal(err)
 	}
 	uid := uint32(os.Getuid())
+	setupTrustedApptainerConfig(t, true, uid)
 
 	// 1. Indeterminate cedana-nsenter ancestry with no matching holder record fails closed.
 	setupFakeProc(t, procRoot, 800, 1, "cedana", uid)

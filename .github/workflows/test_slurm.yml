@@ -207,8 +207,15 @@ jobs:
           sudo -E cedana plugin install slurm
           cd slurm-bin/build
           # Exact modes: setup.sh refuses a cedana-slurm-task that group or others can write
-          chmod 0755 ./cedana-slurm ./cedana-slurm-task ./cedana-apptainer-helper
-          chmod 0644 ./spank_cedana.so ./libcedana-apptainer.so
+          chmod 0755 ./cedana-slurm ./cedana-slurm-task
+          chmod 0644 ./spank_cedana.so
+          if [ -f ./cedana-apptainer-helper ] && [ -f ./libcedana-apptainer.so ]; then
+            chmod 0755 ./cedana-apptainer-helper
+            chmod 0644 ./libcedana-apptainer.so
+          elif [ -f ./cedana-apptainer-helper ] || [ -f ./libcedana-apptainer.so ]; then
+            echo "Incomplete Apptainer helper pair in slurm-bin/build" >&2
+            exit 1
+          fi
           sudo -E cedana plugin install slurm/wlm
 
       - name: Install ansible and Docker CLI
@@ -485,9 +492,15 @@ jobs:
       - name: Install slurm binaries
         run: |
           # Exact modes: setup.sh refuses a cedana-slurm-task that group or others can write
-          chmod 0755 slurm-bin/build/cedana-slurm slurm-bin/build/cedana-slurm-task \
-            slurm-bin/build/cedana-apptainer-helper
-          chmod 0644 slurm-bin/build/spank_cedana.so slurm-bin/build/libcedana-apptainer.so
+          chmod 0755 slurm-bin/build/cedana-slurm slurm-bin/build/cedana-slurm-task
+          chmod 0644 slurm-bin/build/spank_cedana.so
+          if [ -f slurm-bin/build/cedana-apptainer-helper ] && [ -f slurm-bin/build/libcedana-apptainer.so ]; then
+            chmod 0755 slurm-bin/build/cedana-apptainer-helper
+            chmod 0644 slurm-bin/build/libcedana-apptainer.so
+          elif [ -f slurm-bin/build/cedana-apptainer-helper ] || [ -f slurm-bin/build/libcedana-apptainer.so ]; then
+            echo "Incomplete Apptainer helper pair in slurm-bin/build" >&2
+            exit 1
+          fi
           sudo -E cedana plugin install slurm
           cd slurm-bin/build
           sudo -E cedana plugin install slurm/wlm
@@ -635,12 +648,13 @@ jobs:
           CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
           SLURM_SAMPLES_DIR: ${{ github.workspace }}/cedana-samples/slurm
           CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
+          CEDANA_SLURM_UNPRIVILEGED: ${{ matrix.unprivileged }}
           GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
           LARGE: ${{ inputs.large && '1' || '0' }}
           PARALLELISM: ${{ matrix.compute == 'CUDA' && 1 || inputs.parallelism }}
           SLURM_SUBMIT_USER: cedana
         run: |
-          TAGS="slurm,!ansible,!preemption,!unprivileged,!namespace"
+          TAGS="slurm,!ansible,!preemption,!unprivileged,!namespace,!hostile"
           if [ "$GPU" = "1" ]; then
             TAGS="${TAGS},gpu"
           else
@@ -689,6 +703,7 @@ jobs:
           CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
           SLURM_SAMPLES_DIR: ${{ github.workspace }}/cedana-samples/slurm
           CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
+          CEDANA_SLURM_UNPRIVILEGED: ${{ matrix.unprivileged }}
           GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
           PARALLELISM: 1
           SLURM_SUBMIT_USER: cedana
@@ -742,6 +757,7 @@ jobs:
           CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
           SLURM_SAMPLES_DIR: ${{ github.workspace }}/cedana-samples/slurm
           CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
+          CEDANA_SLURM_UNPRIVILEGED: ${{ matrix.unprivileged }}
           GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
           PARALLELISM: 1
           SLURM_SUBMIT_USER: cedana
@@ -793,6 +809,7 @@ jobs:
           CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
           SLURM_SAMPLES_DIR: ${{ github.workspace }}/cedana-samples/slurm
           CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
+          CEDANA_SLURM_UNPRIVILEGED: ${{ matrix.unprivileged }}
           GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
           PARALLELISM: 1
           SLURM_SUBMIT_USER: cedana
