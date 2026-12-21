@@ -21,7 +21,10 @@ import (
 // the plugin, run before the check. CRIU waits for each reply before it dumps memory.
 func CheckCredentialsAfterSeize(next types.Dump) types.Dump {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (func() <-chan int, error) {
-		root := req.GetDetails().GetSlurm().GetPID()
+		root := resp.GetState().GetPID()
+		if root == 0 {
+			root = req.GetDetails().GetSlurm().GetPID()
+		}
 		checked := false
 		opts.CRIUCallback.Include(&criu_client.NotifyCallback{
 			QueryExtFilesFunc: func(context.Context) ([]string, error) {

@@ -97,6 +97,11 @@ func AddExternalNamespacesForDump(nsTypes ...configs.NamespaceType) types.Adapte
 // What was done is recorded in the dump, for InheritRecognizedNamespacesForRestore.
 func AddRecognizedExternalNamespacesForDump(next types.Dump) types.Dump {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (code func() <-chan int, err error) {
+		// Server.Freeze and Server.Unfreeze reuse pluginDumpMiddleware with no DumpFs
+		// and do not run CRIU or save namespace metadata.
+		if opts.DumpFs == nil {
+			return next(ctx, opts, resp, req)
+		}
 		pid := req.GetDetails().GetSlurm().GetPID()
 
 		recognized, err := RecognizeExternalNamespaces(pid, req.GetDetails().GetSlurm().GetJobID())

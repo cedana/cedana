@@ -56,6 +56,12 @@ func SetPIDForDump(next types.Dump) types.Dump {
 				return nil, status.Errorf(codes.NotFound, "failed to get PID from slurm details")
 			}
 			resp.State.PID = pid
+		} else if slurm := req.GetDetails().GetSlurm(); slurm != nil {
+			if reqPID := slurm.GetPID(); reqPID != 0 && reqPID != resp.State.PID {
+				return nil, status.Errorf(codes.InvalidArgument,
+					"slurm PID override %d conflicts with managed job PID %d", reqPID, resp.State.PID)
+			}
+			slurm.PID = resp.State.PID
 		}
 
 		state := resp.GetState()

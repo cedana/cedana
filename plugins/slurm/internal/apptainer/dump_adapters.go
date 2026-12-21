@@ -65,9 +65,15 @@ func jobCreds(state *daemon.ProcessState) (uid, gid uint32, groups []uint32, err
 func PrepareApptainerForDump(next types.Dump) types.Dump {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (code func() <-chan int, err error) {
 		// Server.Freeze and Server.Unfreeze reuse pluginDumpMiddleware with no DumpFs.
-		// Those operations only freeze/unfreeze the SLURM cgroup and must not write a
-		// checkpoint spec or configure a CRIU launcher.
+		// Those operations only freeze/unfreeze the SLURM cgroup and GPU controller and
+		// must not write a checkpoint spec or configure a CRIU launcher; still set
+		// GPU_ATTACHED_ANCESTOR_CONTEXT_KEY when targeting an Apptainer payload so
+		// gpu.Freeze/gpu.Unfreeze find the controller attached to the outer batch shell.
 		if opts.DumpFs == nil {
+			details := req.GetDetails().GetSlurm()
+			if rec, _, _, err := lookupLaunchForPayload(details.GetPID(), details.GetJobID()); err == nil && rec != nil {
+				ctx = context.WithValue(ctx, keys.GPU_ATTACHED_ANCESTOR_CONTEXT_KEY, true)
+			}
 			return next(ctx, opts, resp, req)
 		}
 		details := req.GetDetails().GetSlurm()
@@ -189,6 +195,11 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 					return nil
 				}
 				return credentials.RunAsJobUser(uid, gid, groups, func() error {
+					if ovSpec.KernelNoUserXattr {
+						if err := overlay.CheckKernelOverlayOpaque(ovSpec.HostUpperPath, ovSpec.skipMounts(), hasCapSysAdminFn()); err != nil {
+							return fmt.Errorf("kernel overlay opaque check after freeze: %w", err)
+						}
+					}
 					written, err := overlay.DumpUpperDir(ctx, dumpFs, ovSpec.HostUpperPath, overlay.DumpOpts{
 						SkipMounts:          ovSpec.skipMounts(),
 						MaxBytes:            maxOverlaySize(),

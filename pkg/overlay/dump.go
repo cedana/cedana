@@ -38,8 +38,9 @@ type DumpOpts struct {
 	BatchSize int
 	// ChunkSize is the file content streaming chunk size in bytes (default 1 MiB).
 	ChunkSize int
-	// RefuseTrustedOpaque fails the dump when any upperdir directory carries
-	// trusted.overlay.opaque (which an unprivileged job-UID restore cannot recreate).
+	// RefuseTrustedOpaque fails the dump when any upperdir directory exposes a visible
+	// trusted.overlay.opaque xattr (requires CAP_SYS_ADMIN to read trusted.*; pair with
+	// CheckKernelOverlayOpaque for unprivileged fail-closed checks).
 	RefuseTrustedOpaque bool
 }
 

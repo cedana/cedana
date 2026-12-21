@@ -765,13 +765,15 @@ func TestPrepareApptainerForDumpSkipsFreezeNilDumpFs(t *testing.T) {
 	}
 
 	called := false
-	mw := PrepareApptainerForDump(func(context.Context, types.Opts, *daemon.DumpResp, *daemon.DumpReq) (func() <-chan int, error) {
+	gotGPUKey := false
+	mw := PrepareApptainerForDump(func(ctx context.Context, _ types.Opts, _ *daemon.DumpResp, _ *daemon.DumpReq) (func() <-chan int, error) {
 		called = true
+		gotGPUKey, _ = ctx.Value(keys.GPU_ATTACHED_ANCESTOR_CONTEXT_KEY).(bool)
 		return nil, nil
 	})
 	if _, err := mw(context.Background(), types.Opts{DumpFs: nil}, &daemon.DumpResp{}, &daemon.DumpReq{
 		Details: &daemon.Details{Slurm: &slurmpb.Slurm{JobID: 901, PID: 502}},
-	}); err != nil || !called {
-		t.Fatalf("Freeze/Unfreeze with nil DumpFs: err=%v called=%v, want pass-through", err, called)
+	}); err != nil || !called || !gotGPUKey {
+		t.Fatalf("Freeze/Unfreeze with nil DumpFs: err=%v called=%v gotGPUKey=%v, want pass-through with GPU ancestor key", err, called, gotGPUKey)
 	}
 }
