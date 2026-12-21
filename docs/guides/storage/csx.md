@@ -67,6 +67,10 @@ All compression algorithms supported for basic checkpoint/restore are supported.
 
 Checkpoint/restore streaming is not currently supported by the **storage/csx** plugin. Leave `--streams` unset or set it to `0` when using CSX.
 
+## Listing
+
+CSX cannot list the checkpoints it holds, so `cedana` cannot read a `csx://` directory, and a cluster's spoke does not scan it: it knows CSX checkpoints from the checkpoints it took.
+
 ## Enable by default
 
 To use CSX without passing `--dir csx://` for every checkpoint, set `CEDANA_CHECKPOINT_DIR=csx://` in the Cedana daemon's environment.
