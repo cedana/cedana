@@ -34,9 +34,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// RW-layer dump file names. This is the single source of truth: the dump side
-// (plugins/runc) and every restore site (runc plugin, containerd plugin, and
-// the containerd runtime shim) reference these constants.
+// RW-layer dump file names. This is the single source of truth: the runc
+// plugin's dump and restore reference these constants.
 const (
 	DumpRWLayerManifestKey    = "rw-layer.manifest"
 	DumpRWLayerBatchFormatter = "rw-layer-%d.img"
@@ -54,19 +53,15 @@ func UpperDirFromMountOptions(options []string) (string, error) {
 }
 
 // RestoreToUpperDir reads the RW-layer batches from the dump filesystem and
-// writes them into upperDir. Returns restored=false (and no error) if the
-// dump has no readable RW-layer manifest — e.g. the checkpoint has no RW
-// layer at all, or it is a streamed dump whose RW layer lives inside stream
-// shards. Callers must only drop the restored marker when restored is true,
-// otherwise the post-mount fallback (which may have a streaming-capable dump
-// filesystem) would be skipped and the RW layer silently lost.
-func RestoreToUpperDir(ctx context.Context, dump afero.Fs, upperDir string) (restored bool, err error) {
+// writes them into upperDir. A dump without a readable RW-layer manifest (the
+// checkpoint has no RW layer) restores nothing, without error.
+func RestoreToUpperDir(ctx context.Context, dump afero.Fs, upperDir string) error {
 	manifestFile, err := dump.Open(DumpRWLayerManifestKey)
 	if err != nil {
 		log.Debug().Err(err).Msg("no RW layer manifest found, skipping restore")
-		return false, nil
+		return nil
 	}
-	return true, restoreFromManifest(ctx, dump, upperDir, manifestFile)
+	return restoreFromManifest(ctx, dump, upperDir, manifestFile)
 }
 
 // restoreFromManifest reads the RW-layer batches listed in the manifest and
