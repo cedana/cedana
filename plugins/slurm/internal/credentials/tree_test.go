@@ -42,12 +42,31 @@ func TestMain(m *testing.M) {
 func TestCheckSeizedTreeRealTaskThatIsNotDumpable(t *testing.T) {
 	uid, gid := uint32(os.Getuid()), uint32(os.Getgid())
 	asJobUser := uid == 0
+	testBin := os.Args[0]
 	if asJobUser {
 		uid, gid = 1001, 1001 // a root job has no rule: the task gets the UID of a job user
+		// Go places test binaries in a 0700 /tmp/go-build* directory owned by root, which
+		// UID 1001 cannot traverse. Copy the test binary to a world-traversable dir.
+		dir, err := os.MkdirTemp("/var/tmp", "cred-test-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.RemoveAll(dir) })
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(os.Args[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		testBin = filepath.Join(dir, "credentials.test")
+		if err := os.WriteFile(testBin, raw, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	start := func(notDumpable string) uint32 {
 		t.Helper()
-		cmd := exec.Command(os.Args[0])
+		cmd := exec.Command(testBin)
 		cmd.Env = append(os.Environ(), notDumpableEnv+"="+notDumpable)
 		if asJobUser {
 			cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: gid}}
@@ -269,6 +288,13 @@ func TestCheckSeizedTreeRealTasks(t *testing.T) {
 		{"owned user namespace", []string{"--inh-caps=+sys_admin", "--ambient-caps=+sys_admin"}, "unshare -U --map-root-user sleep 60", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "owned user namespace" {
+				if err := exec.Command("setpriv", "--reuid=1001", "--regid=1001", "--clear-groups",
+					"--inh-caps=+sys_admin", "--ambient-caps=+sys_admin",
+					"unshare", "-U", "--map-root-user", "true").Run(); err != nil {
+					t.Skipf("container lacks CAP_SYS_ADMIN / unshare -U permission: %v", err)
+				}
+			}
 			root, child := startTree(t, tc.setpriv, tc.child)
 			if tc.subtree {
 				root = child

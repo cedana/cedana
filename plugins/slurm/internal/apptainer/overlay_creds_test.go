@@ -66,6 +66,8 @@ func TestOverlayDumpUsesJobCredentials(t *testing.T) {
 	if err := os.WriteFile(nsenterPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	setupTrustedApptainerConfig(t, true, 0)
+	setupFakeCriuHost(t, filepath.Join(base, "criu-host"), 0)
 
 	uid := uint32(credsJobUID)
 	setupFakeProc(t, procRoot, 499, 1, "cedana-slurm-ta", uid)

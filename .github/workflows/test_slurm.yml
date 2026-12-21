@@ -65,6 +65,11 @@ on:
         description: "Suffix of the node image tags (cedana/cedana-slurm-node:<version><suffix>), from download.yml's output"
         required: false
         default: ""
+      wave1_manifest:
+        type: string
+        description: "Optional JSON manifest of immutable Wave 1 artifacts for T22/T23 upgrade and cross-wave restore tests"
+        required: false
+        default: ""
 
 env:
   CEDANA_URL: ${{ vars.CEDANA_URL }}
@@ -207,8 +212,15 @@ jobs:
           sudo -E cedana plugin install slurm
           cd slurm-bin/build
           # Exact modes: setup.sh refuses a cedana-slurm-task that group or others can write
-          chmod 0755 ./cedana-slurm ./cedana-slurm-task ./cedana-apptainer-helper
-          chmod 0644 ./spank_cedana.so ./libcedana-apptainer.so
+          chmod 0755 ./cedana-slurm ./cedana-slurm-task
+          chmod 0644 ./spank_cedana.so
+          if [ -f ./cedana-apptainer-helper ] && [ -f ./libcedana-apptainer.so ]; then
+            chmod 0755 ./cedana-apptainer-helper
+            chmod 0644 ./libcedana-apptainer.so
+          elif [ -f ./cedana-apptainer-helper ] || [ -f ./libcedana-apptainer.so ]; then
+            echo "Incomplete Apptainer helper pair in slurm-bin/build" >&2
+            exit 1
+          fi
           sudo -E cedana plugin install slurm/wlm
 
       - name: Install ansible and Docker CLI
@@ -459,6 +471,13 @@ jobs:
         with:
           name: gpu-amd64
 
+      - name: Download Wave 1 manifest bundle
+        if: ${{ inputs.wave1_manifest != '' && matrix.suite == 'samples' && matrix.slurm == fromJSON(inputs.slurm_versions)[0] }}
+        uses: actions/download-artifact@v7
+        with:
+          name: wave1-manifest-amd64
+          path: /tmp/wave1-manifest
+
       - name: Mark git dir as safe
         run: git config --global --add safe.directory "$(pwd)"
 
@@ -485,9 +504,15 @@ jobs:
       - name: Install slurm binaries
         run: |
           # Exact modes: setup.sh refuses a cedana-slurm-task that group or others can write
-          chmod 0755 slurm-bin/build/cedana-slurm slurm-bin/build/cedana-slurm-task \
-            slurm-bin/build/cedana-apptainer-helper
-          chmod 0644 slurm-bin/build/spank_cedana.so slurm-bin/build/libcedana-apptainer.so
+          chmod 0755 slurm-bin/build/cedana-slurm slurm-bin/build/cedana-slurm-task
+          chmod 0644 slurm-bin/build/spank_cedana.so
+          if [ -f slurm-bin/build/cedana-apptainer-helper ] && [ -f slurm-bin/build/libcedana-apptainer.so ]; then
+            chmod 0755 slurm-bin/build/cedana-apptainer-helper
+            chmod 0644 slurm-bin/build/libcedana-apptainer.so
+          elif [ -f slurm-bin/build/cedana-apptainer-helper ] || [ -f slurm-bin/build/libcedana-apptainer.so ]; then
+            echo "Incomplete Apptainer helper pair in slurm-bin/build" >&2
+            exit 1
+          fi
           sudo -E cedana plugin install slurm
           cd slurm-bin/build
           sudo -E cedana plugin install slurm/wlm
@@ -635,12 +660,13 @@ jobs:
           CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
           SLURM_SAMPLES_DIR: ${{ github.workspace }}/cedana-samples/slurm
           CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
+          CEDANA_SLURM_UNPRIVILEGED: ${{ matrix.unprivileged }}
           GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
           LARGE: ${{ inputs.large && '1' || '0' }}
           PARALLELISM: ${{ matrix.compute == 'CUDA' && 1 || inputs.parallelism }}
           SLURM_SUBMIT_USER: cedana
         run: |
-          TAGS="slurm,!ansible,!preemption,!unprivileged,!namespace"
+          TAGS="slurm,!ansible,!preemption,!unprivileged,!namespace,!upgrade"
           if [ "$GPU" = "1" ]; then
             TAGS="${TAGS},gpu"
           else
@@ -681,6 +707,50 @@ jobs:
 
           exit "$test_exit_code"
 
+      - name: Run SLURM Wave 1->2 upgrade and cross-wave restore tests
+        if: ${{ !cancelled() && steps.register.outcome == 'success' && inputs.wave1_manifest != '' && matrix.suite == 'samples' && matrix.slurm == fromJSON(inputs.slurm_versions)[0] }}
+        env:
+          CEDANA_CHECKPOINT_DIR: cedana://ci
+          CEDANA_BIN: /usr/local/bin/cedana
+          CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
+          SLURM_SAMPLES_DIR: ${{ github.workspace }}/cedana-samples/slurm
+          CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
+          CEDANA_SLURM_UNPRIVILEGED: ${{ matrix.unprivileged }}
+          GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
+          PARALLELISM: 1
+          SLURM_SUBMIT_USER: cedana
+          WAVE1_MANIFEST_PATH: /tmp/wave1-manifest/manifest.json
+        run: |
+          TAGS="slurm,apptainer,upgrade"
+          set +e
+          make test-slurm \
+            TAGS=$TAGS \
+            GPU=$GPU \
+            REPORT=report-upgrade \
+            FORMATTER=$FORMATTER \
+            DEBUG=$DEBUG \
+            PARALLELISM=1
+          test_exit_code=$?
+          set -e
+
+          if [ -f /tmp/report-upgrade.xml ]; then
+            tests=$(grep -o '<testcase[ >]' /tmp/report-upgrade.xml | wc -l | tr -d ' ')
+            failures=$(grep -o '<failure[ >]' /tmp/report-upgrade.xml | wc -l | tr -d ' ')
+            errors=$(grep -o '<error[ >]' /tmp/report-upgrade.xml | wc -l | tr -d ' ')
+            skipped=$(grep -o '<skipped[ >]' /tmp/report-upgrade.xml | wc -l | tr -d ' ')
+            passed=$((tests - failures - errors - skipped))
+            [ "$passed" -lt 0 ] && passed=0
+            summary="SLURM upgrade tests: ${passed}/${tests} passed, ${failures} failed, ${errors} errored, ${skipped} skipped"
+            echo "$summary"
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              echo "$summary" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            echo "SLURM upgrade tests: report-upgrade.xml not found"
+          fi
+
+          exit "$test_exit_code"
+
       - name: Run SLURM preemption tests
         if: ${{ !cancelled() && steps.register.outcome == 'success' && matrix.suite == 'preemption' }}
         env:
@@ -689,6 +759,7 @@ jobs:
           CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
           SLURM_SAMPLES_DIR: ${{ github.workspace }}/cedana-samples/slurm
           CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
+          CEDANA_SLURM_UNPRIVILEGED: ${{ matrix.unprivileged }}
           GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
           PARALLELISM: 1
           SLURM_SUBMIT_USER: cedana
@@ -742,6 +813,7 @@ jobs:
           CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
           SLURM_SAMPLES_DIR: ${{ github.workspace }}/cedana-samples/slurm
           CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
+          CEDANA_SLURM_UNPRIVILEGED: ${{ matrix.unprivileged }}
           GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
           PARALLELISM: 1
           SLURM_SUBMIT_USER: cedana
@@ -793,6 +865,7 @@ jobs:
           CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
           SLURM_SAMPLES_DIR: ${{ github.workspace }}/cedana-samples/slurm
           CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
+          CEDANA_SLURM_UNPRIVILEGED: ${{ matrix.unprivileged }}
           GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
           PARALLELISM: 1
           SLURM_SUBMIT_USER: cedana

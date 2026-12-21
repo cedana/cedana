@@ -240,16 +240,18 @@ func (s *nsenterSession) Command() criu_client.SwrkCommand {
 		env = append(env, fmt.Sprintf("CEDANA_NSENTER_BROKER_FD=%d", s.brokerFD))
 		extra = append(extra, s.brokerCall)
 	}
-	// The wrapper of a restore becomes the parent of the restored payload and must outlive
-	// the request context and parent thread once the host PID is reported. Setpgid places
-	// cedana-nsenter in its own process group for pre-handoff SIGKILL escalation (-pgid).
+	// Setpgid places cedana-nsenter in its own process group for pre-handoff SIGKILL
+	// escalation (-pgid). CustomCancel delegates ctx cancellation to OnStarted's
+	// SIGTERM-first terminateWrapper for DUMP, PRE_DUMP, and RESTORE so nsenter's
+	// subreaper handler cleans up CRIU cleanly before SIGKILL escalation.
 	return criu_client.SwrkCommand{
-		Bin:        bin,
-		Args:       args,
-		Env:        env,
-		ExtraFiles: extra,
-		Detached:   s.reqType == criu_proto.CriuReqType_RESTORE,
-		Setpgid:    true,
+		Bin:          bin,
+		Args:         args,
+		Env:          env,
+		ExtraFiles:   extra,
+		Detached:     s.reqType == criu_proto.CriuReqType_RESTORE,
+		CustomCancel: true,
+		Setpgid:      true,
 	}
 }
 
@@ -288,9 +290,6 @@ func terminateWrapper(p *os.Process) {
 func (s *nsenterSession) OnStarted(ctx context.Context, proc *os.Process) {
 	s.closeChildCopies()
 	s.proc = proc
-	if s.reqType != criu_proto.CriuReqType_RESTORE {
-		return
-	}
 	s.wrapState.Store(wrapRestoring)
 	s.wrapDone = make(chan struct{})
 	go func(p *os.Process, done <-chan struct{}) {

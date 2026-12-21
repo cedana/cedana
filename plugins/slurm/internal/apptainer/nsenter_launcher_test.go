@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -104,6 +105,19 @@ func fakeNsenter(mode string) int {
 	}
 	if b, err := json.Marshal(rec); err == nil {
 		_ = os.WriteFile(os.Getenv("CEDANA_TEST_RECORD"), b, 0o600)
+	}
+
+	if mode == "dump-hang" {
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, syscall.SIGTERM)
+		if ready := os.Getenv("CEDANA_TEST_READY_MARKER"); ready != "" {
+			_ = os.WriteFile(ready, []byte("ready\n"), 0o600)
+		}
+		<-sigCh
+		if marker := os.Getenv("CEDANA_TEST_TERM_MARKER"); marker != "" {
+			_ = os.WriteFile(marker, []byte("term\n"), 0o600)
+		}
+		return 0
 	}
 
 	t := req.GetType()
@@ -488,7 +502,45 @@ func TestTerminateWrapperSendsTermThenEscalatesToKillPgid(t *testing.T) {
 	terminateWrapper(cmd2.Process)
 	time.Sleep(50 * time.Millisecond)
 	if err := syscall.Kill(childPID, 0); err == nil {
-		_ = syscall.Kill(childPID, syscall.SIGKILL)
-		t.Fatalf("background child %d survived SIGKILL -pgid escalation", childPID)
+		// In unprivileged containers where PID 1 does not immediately reap, a killed
+		// process may linger briefly as a zombie ('Z') whose kill(pid, 0) still succeeds.
+		if status, rerr := os.ReadFile(fmt.Sprintf("/proc/%d/status", childPID)); rerr != nil || !strings.Contains(string(status), "State:\tZ") {
+			_ = syscall.Kill(childPID, syscall.SIGKILL)
+			t.Fatalf("background child %d survived SIGKILL -pgid escalation", childPID)
+		}
+	}
+}
+
+func TestWrappedDumpCancelSendsTermFirst(t *testing.T) {
+	origGrace := nsenterTermGrace
+	nsenterTermGrace = 2 * time.Second
+	defer func() { nsenterTermGrace = origGrace }()
+
+	readyMarker := filepath.Join(t.TempDir(), "ready")
+	termMarker := filepath.Join(t.TempDir(), "got-term")
+	t.Setenv("CEDANA_TEST_READY_MARKER", readyMarker)
+	t.Setenv("CEDANA_TEST_TERM_MARKER", termMarker)
+
+	c, ckpt, _ := fakeWrapped(t, "dump-hang")
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(readyMarker); err == nil {
+				cancel()
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		cancel()
+	}()
+	opts := &criu_proto.CriuOpts{ImagesDir: proto.String(ckpt)}
+	_, err := c.Dump(ctx, opts, nil)
+	if err == nil {
+		t.Fatal("expected cancelled Dump to fail")
+	}
+	b, rerr := os.ReadFile(termMarker)
+	if rerr != nil || strings.TrimSpace(string(b)) != "term" {
+		t.Fatalf("expected SIGTERM handler on cancelled wrapped Dump; file=%q err=%v", string(b), rerr)
 	}
 }

@@ -29,15 +29,24 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 		if spec == nil {
 			return next(ctx, opts, resp, req)
 		}
+		if spec.CriuMode != "" && spec.CriuMode != criuModeChrootFallback && spec.CriuMode != criuModeHostRoot {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"checkpoint requires unsupported CRIU mode %q", spec.CriuMode)
+		}
 		if !config.Global.Slurm.ApptainerEnabled() {
 			return nil, status.Errorf(codes.FailedPrecondition,
-				"checkpoint was taken from an Apptainer container, but the Apptainer integration is disabled on this node (slurm.apptainer=false)")
+				"checkpoint was taken from an Apptainer container, but the Apptainer integration is disabled on this node")
 		}
 
 		if _, err := os.Stat(nsenterPath); err != nil {
 			return nil, status.Errorf(codes.FailedPrecondition,
 				"Apptainer namespace helper %s is missing (run cedana-slurm setup on this node): %v",
 				nsenterPath, err)
+		}
+		if err := verifyCriuStamp(criuHostDir); err != nil {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"Apptainer host-root CRIU %s is missing or failed integrity verification (run cedana-slurm setup on this node): %v",
+				criuHostDir, err)
 		}
 
 		jobID := req.GetDetails().GetSlurm().GetJobID()

@@ -1134,6 +1134,34 @@ EOF
 
     debug_log "Running cedana slurm setup --node-role worker on compute nodes..."
     for c in "${compute_containers[@]}"; do
+        # Wave 2 requires explicit root-owned 1-key opt-in (slurm.apptainer: true) in
+        # /etc/cedana/config.json BEFORE cedana slurm setup --node-role worker installs
+        # criu-host, apptainer-helper, and libcedana-apptainer.so.
+        # Set CEDANA_SLURM_APPTAINER_OPT_IN=0 for non-opted legs.
+        if [ "${CEDANA_SLURM_APPTAINER_OPT_IN:-1}" = "1" ]; then
+            docker exec "$c" python3 -c '
+import json, os
+os.makedirs("/etc/cedana", mode=0o755, exist_ok=True)
+os.chmod("/etc/cedana", 0o755)
+p = "/etc/cedana/config.json"
+c = {}
+if os.path.isfile(p):
+    with open(p) as f:
+        c = json.load(f)
+s = c.setdefault("slurm", {})
+s["apptainer"] = True
+s.pop("apptainer_allow_chroot_fallback", None)
+tmp = p + ".tmp"
+with open(tmp, "w") as f:
+    json.dump(c, f, indent=2)
+os.chmod(tmp, 0o644)
+os.chown(tmp, 0, 0)
+os.replace(tmp, p)
+' || {
+                error_log "Failed to provision Wave 2 Apptainer opt-in config on $c"
+                return 1
+            }
+        fi
         docker exec \
             -e CEDANA_PLUGINS_BUILDS="local" \
             -e CEDANA_PLUGINS_LOCAL_SEARCH_PATH="/usr/local/lib:/usr/local/bin" \

@@ -346,6 +346,12 @@ func setDefaults() {
 	}
 }
 
+// Apptainer opt-in keys are exclusively admin-controlled via root-owned /etc/cedana/config.json
+// and must never be bound to environment variables or persisted from env during --merge-config.
+var envExcludedKeys = map[string]bool{
+	"slurm.apptainer": true,
+}
+
 // Add bindings for env vars so env vars can be used as backup
 // when a value is not found in config. Goes through all the json keys
 // in the config type and binds an env var for it. The env var
@@ -357,15 +363,22 @@ func bindEnvVars() {
 	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	for _, field := range utils.ListLeaves(Config{}) {
 		tag := utils.GetTag(Config{}, field, FILE_TYPE)
+		if envExcludedKeys[tag] {
+			continue
+		}
 		envVar := ENV_PREFIX + "_" + strings.ToUpper(strings.ReplaceAll(tag, ".", "_"))
 
 		// get env aliases from struct tag
 		aliasesStr := utils.GetTag(Config{}, field, "env_aliases")
 		aliases := []string{tag, envVar}
-		aliases = append(aliases, strings.Split(aliasesStr, ",")...)
+		if aliasesStr != "" {
+			aliases = append(aliases, strings.Split(aliasesStr, ",")...)
+		}
 
 		viper.MustBindEnv(aliases...)
 	}
 
-	viper.AutomaticEnv()
+	// Do not call viper.AutomaticEnv(): every eligible field is explicitly bound above,
+	// whereas AutomaticEnv() would also resolve envExcludedKeys from CEDANA_* env vars
+	// and leak them into Init(Merge: true) / --merge-config writes.
 }

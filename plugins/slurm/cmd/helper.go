@@ -3,10 +3,14 @@ package cmd
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/metrics"
@@ -17,6 +21,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -24,12 +29,59 @@ const (
 	slurmNodeRoleController = "controller"
 	slurmNodeRoleWorker     = "worker"
 	slurmNodeRoleLogin      = "login"
+	outerSetupLockedEnv     = "CEDANA_SETUP_LOCKED"
 )
 
 var (
-	setupNodeRole   string
-	destroyNodeRole string
+	setupNodeRole       string
+	destroyNodeRole     string
+	outerSetupLockPath  = "/run/cedana/apptainer-setup.lock"
+	outerSetupLockWait  = 30 * time.Second
 )
+
+// acquireOuterSetupLock serializes cedana slurm setup/destroy transactions against
+// concurrent cedana-slurm setup/cleanup/install-release invocations on the node.
+// Must be acquired BEFORE ResetService or any filesystem mutations; returns a release
+// closure and sets CEDANA_SETUP_LOCKED=1 for child scripts.
+func acquireOuterSetupLock() (func(), error) {
+	if os.Getenv(outerSetupLockedEnv) == "1" {
+		return func() {}, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(outerSetupLockPath), 0o755); err != nil {
+		return nil, fmt.Errorf("create setup lock directory: %w", err)
+	}
+	fd, err := syscall.Open(outerSetupLockPath, syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open setup lock %s: %w", outerSetupLockPath, err)
+	}
+	deadline := time.Now().Add(outerSetupLockWait)
+	for {
+		err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) {
+			_ = syscall.Close(fd)
+			return nil, fmt.Errorf("flock %s: %w", outerSetupLockPath, err)
+		}
+		if time.Now().After(deadline) {
+			_ = syscall.Close(fd)
+			return nil, fmt.Errorf("timed out after %s waiting for setup lock %s (another setup/destroy transaction is active)", outerSetupLockWait, outerSetupLockPath)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	prevLocked, hadPrev := os.LookupEnv(outerSetupLockedEnv)
+	_ = os.Setenv(outerSetupLockedEnv, "1")
+	return func() {
+		if hadPrev {
+			_ = os.Setenv(outerSetupLockedEnv, prevLocked)
+		} else {
+			_ = os.Unsetenv(outerSetupLockedEnv)
+		}
+		_ = unix.Flock(fd, unix.LOCK_UN)
+		_ = syscall.Close(fd)
+	}, nil
+}
 
 func init() {
 	setupCmd.Flags().StringVar(&setupNodeRole, "node-role", "",
@@ -68,6 +120,13 @@ var setupCmd = &cobra.Command{
 		if err := os.Setenv(slurmNodeRoleEnv, nodeRole); err != nil {
 			return fmt.Errorf("failed to set %s: %w", slurmNodeRoleEnv, err)
 		}
+
+		// Acquire outer transaction lock BEFORE ResetService or any mutations.
+		unlock, err := acquireOuterSetupLock()
+		if err != nil {
+			return fmt.Errorf("setup aborted before service reset: %w", err)
+		}
+		defer unlock()
 
 		if config.Global.Metrics {
 			metrics.Init(ctx, wg, "cedana-slurm", version.Version)
@@ -109,11 +168,18 @@ var destroyCmd = &cobra.Command{
 			wg.Wait()
 		}()
 
+		// Acquire outer transaction lock BEFORE ResetService or uninstall mutations.
+		unlock, err := acquireOuterSetupLock()
+		if err != nil {
+			return fmt.Errorf("destroy aborted before service reset: %w", err)
+		}
+		defer unlock()
+
 		if config.Global.Metrics {
 			metrics.Init(ctx, wg, "cedana-helper", version.Version)
 		}
 
-		err := script.Run(
+		err = script.Run(
 			log.With().Str("operation", "destroy").Logger().Level(zerolog.DebugLevel).WithContext(ctx),
 			scripts.ResetService,
 			slurmscripts.Uninstall,

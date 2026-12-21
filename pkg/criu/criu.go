@@ -364,6 +364,13 @@ func (c *Criu) doSwrkWithResp(
 		}
 	}()
 
+	if rw, ok := c.session.(SwrkReadyWaiter); ok {
+		if err := rw.WaitReady(ctx); err != nil {
+			c.failed = true
+			return nil, err
+		}
+	}
+
 	if nfy != nil {
 		err := nfy.Initialize(ctx, int32(c.swrkCmd.Process.Pid))
 		if err != nil {

@@ -56,11 +56,14 @@ setup_file() {
     done
 }
 
-# A test that changes /etc/cedana/config.json on the compute nodes leaves a backup: put it back.
+# A test that changes /etc/cedana/config.json or criu.stamp on compute nodes leaves a backup: put it back.
 teardown() {
     local node
     for node in $(_slurm_compute_containers); do
-        docker exec "$node" sh -c 'if [ -f /etc/cedana/config.json.bats-orig ]; then mv -f /etc/cedana/config.json.bats-orig /etc/cedana/config.json; fi' || true
+        docker exec "$node" sh -c '
+            if [ -f /etc/cedana/config.json.bats-orig ]; then mv -f /etc/cedana/config.json.bats-orig /etc/cedana/config.json; fi
+            if [ -f /usr/libexec/cedana/criu-host/criu.stamp.bats-orig ]; then mv -f /usr/libexec/cedana/criu-host/criu.stamp.bats-orig /usr/libexec/cedana/criu-host/criu.stamp; fi
+        ' || true
     done
 }
 
@@ -169,10 +172,12 @@ EOF
     [ "$code" = 7 ]
 }
 
-# T30: only /etc/cedana/config.json can enable the integration. A job that sets
-# CEDANA_SLURM_APPTAINER=true on a node where the configuration disables it keeps NoNewPrivs.
+# T17/T21: only root-owned 1-key /etc/cedana/config.json (slurm.apptainer=true) + valid criu.stamp
+# can enable the Wave 2 integration. A job setting CEDANA_SLURM_APPTAINER=true when slurm.apptainer
+# is false keeps NoNewPrivs: 1, and missing criu.stamp likewise keeps NoNewPrivs: 1 while ordinary
+# SLURM jobs still run cleanly.
 # bats test_tags=apptainer
-@test "Apptainer: CEDANA_SLURM_APPTAINER=true cannot enable a disabled integration" {
+@test "Apptainer: env vars, opt-out config, and missing criu.stamp keep NoNewPrivs=1" {
     [ -n "${SLURM_SUBMIT_USER:-}" ] || skip "needs a non-root submit user (SLURM_SUBMIT_USER)"
     local node
     for node in $(_slurm_compute_containers); do
@@ -181,7 +186,8 @@ import json, shutil
 p = "/etc/cedana/config.json"
 shutil.copy2(p, p + ".bats-orig")
 c = json.load(open(p))
-c.setdefault("slurm", {})["apptainer"] = False
+s = c.setdefault("slurm", {})
+s["apptainer"] = False
 json.dump(c, open(p, "w"), indent=2)
 '
     done
@@ -194,14 +200,33 @@ json.dump(c, open(p, "w"), indent=2)
     apptainer_wait_job_exit_code "$job_id" 120 >/dev/null
     host="$(_get_batch_host "$job_id")"
     out=$(docker exec "$host" cat "${SLURM_SCRIPT_WORKDIR}/apptainer-nnp-${job_id}.out")
-    info_log "Job $job_id on $host: $out"
+    info_log "Opt-out job $job_id on $host: $out"
+    grep -Eq 'NoNewPrivs:[[:space:]]+1' <<<"$out"
+
+    # Restore 1-key opt-in, remove criu.stamp -> ActiveForEnv must stay false (NoNewPrivs: 1).
+    for node in $(_slurm_compute_containers); do
+        docker exec "$node" sh -c '
+            mv -f /etc/cedana/config.json.bats-orig /etc/cedana/config.json
+            if [ -f /usr/libexec/cedana/criu-host/criu.stamp ]; then
+                mv -f /usr/libexec/cedana/criu-host/criu.stamp /usr/libexec/cedana/criu-host/criu.stamp.bats-orig
+            fi
+        '
+    done
+    job_id=$(printf '#!/bin/bash\n#SBATCH --job-name=apptainer-nostamp\n#SBATCH --output=apptainer-nostamp-%%j.out\ngrep NoNewPrivs /proc/$$/status\nsleep 5\n' |
+        slurm_submit_exec -i bash -c 'cd "$1" && exec sbatch --parsable --overcommit --cedana --cpus-per-task=1 --mem=0' _ "$SLURM_SCRIPT_WORKDIR" |
+        tail -1 | cut -d';' -f1 | tr -d '[:space:]')
+    [ -n "$job_id" ]
+    apptainer_wait_job_exit_code "$job_id" 120 >/dev/null
+    host="$(_get_batch_host "$job_id")"
+    out=$(docker exec "$host" cat "${SLURM_SCRIPT_WORKDIR}/apptainer-nostamp-${job_id}.out")
+    info_log "Missing criu.stamp job $job_id on $host: $out"
     grep -Eq 'NoNewPrivs:[[:space:]]+1' <<<"$out"
 }
 
 # T30: an image whose /etc/ld.so.preload and /usr/lib/criu name libraries of the image dumps and
 # restores, and no code of the image runs in CRIU: CRIU loads its libraries in the host root.
-# The library of /etc/ld.so.preload marks only a process that runs as CRIU (through
-# ld-linux.so as criu.real), so the job's own processes do not mark.
+# The library of /etc/ld.so.preload marks only a process that runs as CRIU,
+# so the job's own processes do not mark.
 # bats test_tags=dump,restore,apptainer
 @test "Apptainer: Dump/Restore of an image with /etc/ld.so.preload runs no code of the image in CRIU" {
     local sif="${APPTAINER_TEST_DIR}/preload.sif"
@@ -357,7 +382,7 @@ _apptainer_check_root_and_caps() {
     }
 }
 
-# T17: zero-glibc (static/musl-style) container dumps and restores cleanly without criu-bundle,
+# T21: zero-glibc (static/musl-style) container dumps and restores cleanly using host-root CRIU,
 # with restored payload confined to holder root and 0 capabilities.
 # bats test_tags=dump,restore,apptainer
 @test "Apptainer: Dump/Restore of zero-glibc static container verifies root confinement and zero caps" {
@@ -385,8 +410,8 @@ EOF
         test_slurm_job SUBMIT_DUMP_RESTORE "$sbatch_file" 10
 }
 
-# T17: under CEDANA_SLURM_UNPRIVILEGED=1, criu-host/criu has 0 file capabilities even if
-# host criu has setcap +eip, and Apptainer dump/restore succeeds with zero /dev/shm staging.
+# T21: under CEDANA_SLURM_UNPRIVILEGED=1, criu-host/criu has 0 file capabilities even if
+# host criu has setcap +eip, and Apptainer dump/restore succeeds with zero leftover /dev/shm staging.
 # bats test_tags=dump,restore,apptainer
 @test "Apptainer: unprivileged mode uses xattr-free criu-host copy when host CRIU has setcap +eip" {
     case "${CEDANA_SLURM_UNPRIVILEGED:-0}" in 1 | true) ;; *) skip "UNPRIVILEGED=1 mode only" ;; esac
@@ -420,5 +445,32 @@ for i in range(1, 300):
 EOF
 
     SLURM_JOB_SUBMIT=slurm_submit_script SLURM_JOB_CHECK=_apptainer_check_root_and_caps \
+        test_slurm_job SUBMIT_DUMP_RESTORE "$sbatch_file" 10
+}
+
+# T10: GPU Apptainer container exercises gpu-shim and --nv dump/restore on CUDA legs.
+# bats test_tags=dump,restore,apptainer,gpu
+@test "Apptainer GPU: Dump/Restore with --nv preserves container workload across GPU leg" {
+    [ "${GPU:-0}" = "1" ] || skip "GPU leg only"
+    local sbatch_file="${BATS_TEST_TMPDIR}/apptainer_gpu.sbatch"
+    cat >"$sbatch_file" <<EOF
+#!/bin/bash
+#SBATCH --job-name=apptainer-gpu
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --gres=gpu:1
+#SBATCH --time=00:05:00
+#SBATCH --output=apptainer-gpu-%j.out
+#SBATCH --error=apptainer-gpu-%j.err
+
+apptainer exec --nv "${APPTAINER_TEST_SIF}" python3 -u -c '
+import time
+for i in range(1, 300):
+    print(f"gpu_tick={i}", flush=True)
+    time.sleep(1)
+'
+EOF
+
+    SLURM_JOB_SUBMIT=slurm_submit_script \
         test_slurm_job SUBMIT_DUMP_RESTORE "$sbatch_file" 10
 }

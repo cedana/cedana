@@ -25,6 +25,7 @@ import (
 var (
 	nsenterPath        = defaultNsenterPath
 	apptainerHelperDir = defaultApptainerHelperDir
+	criuHostDir        = defaultCriuHostDir
 	starterWaitMax     = 5 * time.Second
 	signalProcessFn    = syscall.Kill
 )
@@ -63,19 +64,33 @@ func jobCreds(state *daemon.ProcessState) (uid, gid uint32, groups []uint32, err
 //   - writes apptainer_container.json to opts.DumpFs.
 func PrepareApptainerForDump(next types.Dump) types.Dump {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (code func() <-chan int, err error) {
-		if !config.Global.Slurm.ApptainerEnabled() {
-			return next(ctx, opts, resp, req)
-		}
 		details := req.GetDetails().GetSlurm()
 		pid := details.GetPID()
 		jobID := details.GetJobID()
 
+		// Identify Apptainer containers before checking ApptainerEnabled so an
+		// Apptainer job on an opted-out node fails closed instead of falling through
+		// to host-namespace CRIU.
 		rec, starterPID, shellPID, err := lookupLaunchForPayload(pid, jobID)
 		if err != nil {
 			return nil, err
 		}
 		if rec == nil {
 			return next(ctx, opts, resp, req)
+		}
+		if !config.Global.Slurm.ApptainerEnabled() {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"process %d is inside an Apptainer container, but Apptainer checkpoint/restore is disabled on this node", pid)
+		}
+		if _, err := os.Stat(nsenterPath); err != nil {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"Apptainer namespace helper %s is missing (run cedana-slurm setup on this worker node): %v",
+				nsenterPath, err)
+		}
+		if err := verifyCriuStamp(criuHostDir); err != nil {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"Apptainer host-root CRIU %s is missing or failed integrity verification (run cedana-slurm setup on this worker node): %v",
+				criuHostDir, err)
 		}
 
 		uid, gid, groups, err := jobCreds(resp.GetState())
@@ -102,13 +117,8 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 			return nil, err
 		}
 
-		if _, err := os.Stat(nsenterPath); err != nil {
-			return nil, status.Errorf(codes.FailedPrecondition,
-				"Apptainer namespace helper %s is missing (run cedana-slurm setup on this worker node): %v",
-				nsenterPath, err)
-		}
-
 		spec := specFromLaunchRecord(rec)
+		spec.CriuMode = criuModeHostRoot
 		spec.Overlay = ovSpec
 		spec.Namespaces = nsSpec
 

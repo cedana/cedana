@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -25,6 +27,66 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func setupTrustedApptainerConfig(t *testing.T, enabled bool, ownerUID uint32) {
+	t.Helper()
+	dir := t.TempDir()
+	_ = os.Chmod(dir, 0o755)
+	p := filepath.Join(dir, "config.json")
+	content := `{"slurm":{"apptainer":false}}`
+	if enabled {
+		content = `{"slurm":{"apptainer":true}}`
+	}
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(p, 0o644)
+	t.Cleanup(config.SetApptainerConfigForTest(p, ownerUID))
+}
+
+func setupFakeCriuHost(t *testing.T, dir string, ownerUID uint32) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(dir, 0o755)
+	criuPath := filepath.Join(dir, "criu")
+	if err := os.WriteFile(criuPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(criuPath, 0o755)
+	var st syscall.Stat_t
+	if err := syscall.Lstat(criuPath, &st); err != nil {
+		t.Fatal(err)
+	}
+	stamp := filepath.Join(dir, "criu.stamp")
+	if err := os.WriteFile(stamp, []byte(fmt.Sprintf("%d %d %d\n", st.Ino, st.Size, st.Mtim.Sec)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(stamp, 0o644)
+
+	helperDir := filepath.Join(filepath.Dir(dir), "apptainer-helper")
+	if err := os.MkdirAll(helperDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(helperDir, 0o755)
+	hp := filepath.Join(helperDir, "holder-pause")
+	if err := os.WriteFile(hp, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(hp, 0o755)
+
+	origHostDir, origHelperDir, origUID := criuHostDir, apptainerHelperDir, criuStampOwnerUID
+	criuHostDir = dir
+	apptainerHelperDir = helperDir
+	criuStampOwnerUID = ownerUID
+	t.Cleanup(func() {
+		criuHostDir = origHostDir
+		apptainerHelperDir = origHelperDir
+		criuStampOwnerUID = origUID
+	})
+	return dir
+}
+
 func TestPrepareApptainerForDumpStopAndResumeCoordination(t *testing.T) {
 	origProc, origRec, origNs, origSig, origWait := procRoot, recordDir, nsenterPath, signalProcessFn, starterWaitMax
 	defer func() {
@@ -34,6 +96,8 @@ func TestPrepareApptainerForDumpStopAndResumeCoordination(t *testing.T) {
 	procRoot = t.TempDir()
 	recordDir = t.TempDir()
 	starterWaitMax = 50 * time.Millisecond
+	setupTrustedApptainerConfig(t, true, uint32(os.Getuid()))
+	setupFakeCriuHost(t, filepath.Join(t.TempDir(), "criu-host"), uint32(os.Getuid()))
 
 	fakeNsenter := filepath.Join(t.TempDir(), "cedana-nsenter")
 	if err := os.WriteFile(fakeNsenter, []byte("#!/bin/sh\n"), 0o755); err != nil {
@@ -136,7 +200,7 @@ func TestPrepareApptainerForDumpStopAndResumeCoordination(t *testing.T) {
 		t.Fatalf("signals on success=%+v want %+v", gotSigs, wantSigs)
 	}
 	spec, err := loadSpecFromDump(dumpFs)
-	if err != nil || spec == nil || spec.ImagePath != sif {
+	if err != nil || spec == nil || spec.ImagePath != sif || spec.CriuMode != criuModeHostRoot {
 		t.Fatalf("saved spec=%+v err=%v", spec, err)
 	}
 
@@ -217,9 +281,9 @@ func TestRewriteHolderOverlayArgsAndStageOverlay(t *testing.T) {
 }
 
 func TestStartHolderForRestoreLifecycle(t *testing.T) {
-	origNs, origHelper, origRec := nsenterPath, apptainerHelperDir, recordDir
+	origNs, origRec := nsenterPath, recordDir
 	defer func() {
-		nsenterPath, apptainerHelperDir, recordDir = origNs, origHelper, origRec
+		nsenterPath, recordDir = origNs, origRec
 	}()
 
 	tmp := t.TempDir()
@@ -228,13 +292,8 @@ func TestStartHolderForRestoreLifecycle(t *testing.T) {
 	if err := os.WriteFile(nsenterPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	apptainerHelperDir = filepath.Join(tmp, "apptainer-helper")
-	if err := os.MkdirAll(apptainerHelperDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(apptainerHelperDir, "holder-pause"), []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	setupTrustedApptainerConfig(t, true, uint32(os.Getuid()))
+	setupFakeCriuHost(t, filepath.Join(tmp, "criu-host"), uint32(os.Getuid()))
 
 	// Fake apptainer binary that locates the bound ready dir from -B <dir>:/dev/shm/.cedana-holder-ready,
 	// writes its PID to <dir>/pid, and sleeps until SIGTERM.
@@ -468,34 +527,52 @@ func TestRestoreOverlayIntoHostDir(t *testing.T) {
 	}
 }
 
-// slurm.apptainer=false turns the integration off: a dump takes the plain path even for a
-// job below an Apptainer starter that has no launch record, and an Apptainer checkpoint is
-// refused at restore rather than launching its holder.
+// slurm.apptainer=false turns the integration off: an ordinary (non-Apptainer) job still
+// takes the plain path, while an Apptainer container (starter or cedana-nsenter ancestry)
+// fails closed with FailedPrecondition rather than falling through to host-namespace CRIU.
+// An Apptainer checkpoint is also refused at restore rather than launching its holder.
 func TestApptainerDisabledByConfig(t *testing.T) {
-	origProc, origRec, origApptainer := procRoot, recordDir, config.Global.Slurm.Apptainer
-	defer func() { procRoot, recordDir, config.Global.Slurm.Apptainer = origProc, origRec, origApptainer }()
+	origProc, origRec := procRoot, recordDir
+	defer func() { procRoot, recordDir = origProc, origRec }()
 	procRoot = t.TempDir()
 	recordDir = t.TempDir()
-	off := false
-	config.Global.Slurm.Apptainer = &off
-
 	uid := uint32(os.Getuid())
+	setupTrustedApptainerConfig(t, false, uid)
+	// Non-Apptainer job passes through to next().
+	setupFakeProc(t, procRoot, 400, 1, "bash", uid)
+	setupFakeProc(t, procRoot, 401, 400, "python3", uid)
+	var plainNext bool
+	dump := PrepareApptainerForDump(func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (func() <-chan int, error) {
+		plainNext = true
+		return nil, nil
+	})
+	plainReq := &daemon.DumpReq{Details: &daemon.Details{Slurm: &slurmpb.Slurm{JobID: 699, PID: 401}}}
+	if _, err := dump(context.Background(), types.Opts{DumpFs: afero.NewMemMapFs()}, &daemon.DumpResp{}, plainReq); err != nil || !plainNext {
+		t.Fatalf("disabled non-Apptainer dump: err=%v next=%v, want plain path", err, plainNext)
+	}
+
+	// Apptainer job with launch record fails closed when opted out (never falls through).
 	setupFakeProc(t, procRoot, 500, 1, "bash", uid)
 	setupFakeProc(t, procRoot, 501, 500, "starter-suid", uid)
 	setupFakeProc(t, procRoot, 502, 501, "python3", uid)
-
+	raw, _ := json.Marshal(launchRecord{
+		Version: 1, JobID: "700", StarterPID: 501, Binary: "/usr/bin/apptainer", Subcommand: "exec", ImagePath: "/x.sif",
+	})
+	if err := os.WriteFile(filepath.Join(recordDir, "cedana-apptainer-700-501.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var dumpNext bool
-	dump := PrepareApptainerForDump(func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (func() <-chan int, error) {
+	dump2 := PrepareApptainerForDump(func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (func() <-chan int, error) {
 		dumpNext = true
 		return nil, nil
 	})
 	dumpReq := &daemon.DumpReq{Details: &daemon.Details{Slurm: &slurmpb.Slurm{JobID: 700, PID: 502}}}
-	if _, err := dump(context.Background(), types.Opts{DumpFs: afero.NewMemMapFs()}, &daemon.DumpResp{}, dumpReq); err != nil || !dumpNext {
-		t.Fatalf("disabled dump: err=%v next=%v, want the plain path", err, dumpNext)
+	if _, err := dump2(context.Background(), types.Opts{DumpFs: afero.NewMemMapFs()}, &daemon.DumpResp{}, dumpReq); status.Code(err) != codes.FailedPrecondition || dumpNext {
+		t.Fatalf("disabled Apptainer dump: err=%v next=%v, want FailedPrecondition without fallback", err, dumpNext)
 	}
 
 	dumpFs := afero.NewMemMapFs()
-	if err := saveSpecToDump(dumpFs, &containerSpec{Version: 1, Subcommand: "exec", ImagePath: "/x.sif"}); err != nil {
+	if err := saveSpecToDump(dumpFs, &containerSpec{Version: 1, CriuMode: criuModeChrootFallback, Subcommand: "exec", ImagePath: "/x.sif"}); err != nil {
 		t.Fatal(err)
 	}
 	var restoreNext bool
@@ -506,6 +583,92 @@ func TestApptainerDisabledByConfig(t *testing.T) {
 	restoreReq := &daemon.RestoreReq{Details: &daemon.Details{Slurm: &slurmpb.Slurm{JobID: 700}}}
 	if _, err := restore(context.Background(), types.Opts{DumpFs: dumpFs}, &daemon.RestoreResp{}, restoreReq); status.Code(err) != codes.FailedPrecondition || restoreNext {
 		t.Fatalf("disabled restore of an Apptainer checkpoint: err=%v next=%v, want FailedPrecondition", err, restoreNext)
+	}
+}
+
+// T17 (engine half): criu.stamp integrity, Wave 1->Wave 2 criu_mode compatibility, unknown
+// criu_mode refusal, and indeterminate cedana-nsenter ancestry fail closed before side effects.
+func TestWave2CriuStampCriuModeAndIndeterminateLookup(t *testing.T) {
+	origProc, origRec, origNs := procRoot, recordDir, nsenterPath
+	defer func() { procRoot, recordDir, nsenterPath = origProc, origRec, origNs }()
+
+	procRoot = t.TempDir()
+	recordDir = t.TempDir()
+	nsenterPath = filepath.Join(t.TempDir(), "cedana-slurm-task")
+	if err := os.WriteFile(nsenterPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	uid := uint32(os.Getuid())
+	setupTrustedApptainerConfig(t, true, uid)
+
+	// 1. Indeterminate cedana-nsenter ancestry with no matching holder record fails closed.
+	setupFakeProc(t, procRoot, 800, 1, "cedana", uid)
+	setupFakeProc(t, procRoot, 801, 800, "cedana-nsenter", uid)
+	setupFakeProc(t, procRoot, 802, 801, "python3", uid)
+	if _, _, _, err := lookupLaunchForPayload(802, 777); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("indeterminate cedana-nsenter ancestry: err=%v, want FailedPrecondition", err)
+	}
+
+	// 2. Missing or tampered criu.stamp fails dump before touching overlay or calling next().
+	hdir := setupFakeCriuHost(t, filepath.Join(t.TempDir(), "criu-host"), uid)
+	if err := os.WriteFile(filepath.Join(hdir, "criu"), []byte("tampered-different-length"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	setupFakeProc(t, procRoot, 500, 1, "bash", uid)
+	setupFakeProc(t, procRoot, 501, 500, "starter-suid", uid)
+	setupFakeProc(t, procRoot, 502, 501, "python3", uid)
+	raw, _ := json.Marshal(launchRecord{
+		Version: 1, JobID: "701", StarterPID: 501, Binary: "/usr/bin/apptainer", Subcommand: "exec", ImagePath: "/nonexistent.sif",
+	})
+	if err := os.WriteFile(filepath.Join(recordDir, "cedana-apptainer-701-501.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var called bool
+	dump := PrepareApptainerForDump(func(context.Context, types.Opts, *daemon.DumpResp, *daemon.DumpReq) (func() <-chan int, error) {
+		called = true
+		return nil, nil
+	})
+	_, err := dump(context.Background(), types.Opts{DumpFs: afero.NewMemMapFs()}, &daemon.DumpResp{}, &daemon.DumpReq{
+		Details: &daemon.Details{Slurm: &slurmpb.Slurm{JobID: 701, PID: 502}},
+	})
+	if status.Code(err) != codes.FailedPrecondition || called || !strings.Contains(err.Error(), "host-root CRIU") {
+		t.Fatalf("tampered criu-host dump: err=%v called=%v, want FailedPrecondition mentioning host-root CRIU", err, called)
+	}
+
+	// 3. Tampered criu.stamp fails restore before staging overlay or starting holder.
+	ovDir := filepath.Join(t.TempDir(), "ovl")
+	if err := os.MkdirAll(filepath.Join(ovDir, "upper"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dumpFs := afero.NewMemMapFs()
+	if err := saveSpecToDump(dumpFs, &containerSpec{
+		Version: 1, CriuMode: criuModeChrootFallback, Subcommand: "exec", ImagePath: "/x.sif",
+		Overlay: &overlaySpec{Mode: overlayWritableDir, HostDir: ovDir},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	restore := StartHolderForRestore(func(context.Context, types.Opts, *daemon.RestoreResp, *daemon.RestoreReq) (func() <-chan int, error) {
+		t.Fatal("next must not be called when criu.stamp fails")
+		return nil, nil
+	})
+	if _, err := restore(context.Background(), types.Opts{DumpFs: dumpFs}, &daemon.RestoreResp{}, &daemon.RestoreReq{
+		Details: &daemon.Details{Slurm: &slurmpb.Slurm{JobID: 701}},
+	}); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("tampered criu-host restore: err=%v, want FailedPrecondition", err)
+	}
+
+	// 4. Wave 2 restore rejects unknown future criu_mode before side effects.
+	setupFakeCriuHost(t, filepath.Join(t.TempDir(), "criu-host-ok"), uid)
+	futureFs := afero.NewMemMapFs()
+	if err := saveSpecToDump(futureFs, &containerSpec{
+		Version: 1, CriuMode: "future-v3", Subcommand: "exec", ImagePath: "/x.sif",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restore(context.Background(), types.Opts{DumpFs: futureFs}, &daemon.RestoreResp{}, &daemon.RestoreReq{
+		Details: &daemon.Details{Slurm: &slurmpb.Slurm{JobID: 702}},
+	}); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "future-v3") {
+		t.Fatalf("future criu_mode restore: err=%v, want FailedPrecondition mentioning future-v3", err)
 	}
 }
 

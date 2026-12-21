@@ -126,7 +126,7 @@ func threadCaps(t *testing.T) map[string]string {
 }
 
 // TestLaunchHolderRealApptainer starts a real Apptainer holder when CEDANA_TEST_APPTAINER_SIF
-// names a .sif image and the criu-bundle is installed. The holder must have no capability and
+// names a .sif image and the apptainer-helper is installed. The holder must have no capability and
 // must outlive the OS thread that started it, which Apptainer's starter could otherwise
 // watch with a parent-death signal.
 func TestLaunchHolderRealApptainer(t *testing.T) {

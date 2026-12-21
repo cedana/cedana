@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -250,7 +251,11 @@ func TestSysVIPCObjectsOwnNamespace(t *testing.T) {
 		}
 		want += countSysVIPCEntries(b)
 	}
-	if got, err := sysvIPCObjects(uint32(os.Getpid())); err != nil || got != want {
+	got, err := sysvIPCObjects(uint32(os.Getpid()))
+	if errors.Is(err, syscall.EPERM) {
+		t.Skipf("needs CAP_SYS_ADMIN for setns(CLONE_NEWIPC): %v", err)
+	}
+	if err != nil || got != want {
 		t.Fatalf("sysvIPCObjects(self)=%d err=%v, want %d", got, err, want)
 	}
 }
@@ -279,5 +284,45 @@ func TestNamespaceRefPID(t *testing.T) {
 	}
 	if got := namespaceRefPID(999, 0); got != self {
 		t.Fatalf("starter gone: got %d, want the dump engine %d", got, self)
+	}
+}
+
+// T9: Wave 1 refuses --pid / --containall combined with --no-mount proc (or env form)
+// with FailedPrecondition because nsenter never calls mount("proc", ...) in Wave 1.
+func TestInspectNamespacesRefusesPidWithNoMountProc(t *testing.T) {
+	origProc := procRoot
+	defer func() { procRoot = origProc }()
+	procRoot = t.TempDir()
+
+	uid := uint32(os.Getuid())
+	shellDir := setupFakeProc(t, procRoot, 400, 1, "bash", uid)
+	payloadDir := setupFakeProc(t, procRoot, 401, 400, "python3", uid)
+	setFakeNsLinks(t, shellDir, map[string]string{"pid": "pid:[1000]"})
+	setFakeNsLinks(t, payloadDir, map[string]string{"pid": "pid:[2000]"})
+	if err := os.WriteFile(filepath.Join(payloadDir, "status"), []byte("NSpid:\t401\t2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	refusedCases := []struct {
+		name string
+		rec  *launchRecord
+	}{
+		{"flag separate", &launchRecord{ContainerArgs: []string{"--pid", "--no-mount", "proc"}}},
+		{"flag csv", &launchRecord{ContainerArgs: []string{"--containall", "--no-mount", "tmp,proc,sys"}}},
+		{"flag equals", &launchRecord{ContainerArgs: []string{"-C", "--no-mount=sys,proc"}}},
+		{"APPTAINER_NO_MOUNT", &launchRecord{ContainerArgs: []string{"--pid"}, Env: []string{"APPTAINER_NO_MOUNT=proc"}}},
+		{"SINGULARITY_NO_MOUNT", &launchRecord{ContainerArgs: []string{"--pid"}, Env: []string{"SINGULARITY_NO_MOUNT=tmp,proc"}}},
+	}
+	for _, tc := range refusedCases {
+		_, err := inspectNamespaces(401, 400, tc.rec)
+		if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "--no-mount proc") {
+			t.Errorf("%s: err=%v, want FailedPrecondition mentioning --no-mount proc", tc.name, err)
+		}
+	}
+
+	// --no-mount tmp with --pid is still accepted.
+	ns, err := inspectNamespaces(401, 400, &launchRecord{ContainerArgs: []string{"--pid", "--no-mount", "tmp"}})
+	if err != nil || ns == nil || !ns.PID {
+		t.Fatalf("--pid --no-mount tmp: ns=%+v err=%v", ns, err)
 	}
 }

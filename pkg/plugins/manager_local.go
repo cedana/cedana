@@ -17,15 +17,19 @@ import (
 var searchPath = config.Global.Plugins.LocalSearchPath
 
 type LocalManager struct {
-	searchPath string
-	srcDir     map[string]string // map of plugin name to source directory
+	searchPath   string
+	srcDir       map[string]string          // map of plugin name to source directory
+	groupPresent map[string]map[string]bool // plugin name -> optional group -> all members present
+	partialErr   map[string]error           // plugin name -> error if optional group is partially present
 }
 
 func NewLocalManager() *LocalManager {
 	wd, _ := os.Getwd()
 	return &LocalManager{
-		searchPath + ":" + wd, // add current working directory to search path
-		make(map[string]string),
+		searchPath:   searchPath + ":" + wd, // add current working directory to search path
+		srcDir:       make(map[string]string),
+		groupPresent: make(map[string]map[string]bool),
+		partialErr:   make(map[string]error),
 	}
 }
 
@@ -85,20 +89,36 @@ func (m *LocalManager) List(latest bool, filter ...string) (list []Plugin, err e
 		}
 
 		// search if plugin files available in search path
-		found := 0
+		reqTotal, reqFound := 0, 0
 		dir := ""
 		size := int64(0)
 		var plublishedAt time.Time
-		files := append(p.Libraries, p.Binaries...)
+		files := append(append([]Binary(nil), p.Libraries...), p.Binaries...)
+		groupTotal := map[string]int{}
+		groupFound := map[string]int{}
 		var totalSum strings.Builder
 		for _, file := range files {
+			if file.OptionalGroup != "" {
+				groupTotal[file.OptionalGroup]++
+			} else {
+				reqTotal++
+			}
 			for path := range strings.SplitSeq(m.searchPath, ":") {
+				if path == "" {
+					continue
+				}
 				var stat os.FileInfo
 				if stat, err = os.Stat(filepath.Join(path, file.Name)); err != nil || stat.IsDir() {
 					continue
 				}
-				dir = path
-				found += 1
+				if dir == "" || file.OptionalGroup == "" {
+					dir = path
+				}
+				if file.OptionalGroup != "" {
+					groupFound[file.OptionalGroup]++
+				} else {
+					reqFound++
+				}
 				size += stat.Size()
 				plublishedAt = stat.ModTime()
 				sum, _ := utils.FileCRC32Sum(filepath.Join(path, file.Name))
@@ -107,7 +127,24 @@ func (m *LocalManager) List(latest bool, filter ...string) (list []Plugin, err e
 			}
 		}
 
-		if found == len(files) {
+		if m.groupPresent == nil {
+			m.groupPresent = make(map[string]map[string]bool)
+		}
+		if m.partialErr == nil {
+			m.partialErr = make(map[string]error)
+		}
+		delete(m.partialErr, p.Name)
+		m.groupPresent[p.Name] = make(map[string]bool)
+		for grp, total := range groupTotal {
+			f := groupFound[grp]
+			if f == total {
+				m.groupPresent[p.Name][grp] = true
+			} else if f > 0 && f < total {
+				m.partialErr[p.Name] = fmt.Errorf("plugin %s has incomplete optional group %q (%d/%d files present in %s)", p.Name, grp, f, total, dir)
+			}
+		}
+
+		if reqFound == reqTotal && m.partialErr[p.Name] == nil {
 			m.srcDir[p.Name] = dir
 			p.AvailableVersion = "local"
 			switch p.Status {
@@ -168,6 +205,10 @@ func (m *LocalManager) Install(names []string) (chan int, chan string, chan erro
 				continue
 			}
 
+			if perr := m.partialErr[name]; perr != nil {
+				errs <- perr
+				continue
+			}
 			if plugin.Status == INSTALLED {
 				msgs <- fmt.Sprintf("Plugin %s is already installed", name)
 				continue
@@ -177,45 +218,52 @@ func (m *LocalManager) Install(names []string) (chan int, chan string, chan erro
 				msgs <- fmt.Sprintf("Updating plugin %s...", name)
 			}
 
-			// Copy the plugin files from the source directory to the installation directory
+			// Stage and atomically swap plugin files into the installation directory.
+			// Optional groups that are absent in this version (e.g. 5->3 downgrade) have
+			// any stale previously installed files removed cleanly.
 			srcDir := m.srcDir[name]
+			presentGroups := m.groupPresent[name]
 			var err error
-			for _, file := range plugin.Libraries {
-				src := filepath.Join(srcDir, file.Name)
+			installOne := func(file Binary, defaultDir string) error {
 				var dest string
 				if file.InstallDir != "" {
 					os.MkdirAll(file.InstallDir, os.ModePerm)
 					dest = filepath.Join(file.InstallDir, file.Name)
 				} else {
-					dest = filepath.Join(LibDir, file.Name)
+					dest = filepath.Join(defaultDir, file.Name)
 				}
+				if file.OptionalGroup != "" && !presentGroups[file.OptionalGroup] {
+					if rerr := os.Remove(dest); rerr != nil && !os.IsNotExist(rerr) {
+						return fmt.Errorf("Failed to remove stale optional %s: %w", file.Name, rerr)
+					}
+					return nil
+				}
+				src := filepath.Join(srcDir, file.Name)
 				if s, e := os.Stat(src); e != nil || os.IsNotExist(e) || s.IsDir() {
-					err = fmt.Errorf("No local plugin found")
-					break
+					return fmt.Errorf("No local plugin found")
 				}
-				os.Remove(dest)
-				if e := utils.CopyFile(src, dest); e != nil {
-					err = fmt.Errorf("Failed to install %s: %w", name, e)
+				tmpDest := filepath.Join(filepath.Dir(dest), fmt.Sprintf(".%s.cedana-tmp-%d", filepath.Base(dest), os.Getpid()))
+				_ = os.Remove(tmpDest)
+				if e := utils.CopyFile(src, tmpDest); e != nil {
+					_ = os.Remove(tmpDest)
+					return fmt.Errorf("Failed to install %s: %w", name, e)
+				}
+				if e := os.Rename(tmpDest, dest); e != nil {
+					_ = os.Remove(tmpDest)
+					return fmt.Errorf("Failed to swap %s: %w", name, e)
+				}
+				return nil
+			}
+			for _, file := range plugin.Libraries {
+				if err = installOne(file, LibDir); err != nil {
 					break
 				}
 			}
-			for _, file := range plugin.Binaries {
-				src := filepath.Join(srcDir, file.Name)
-				var dest string
-				if file.InstallDir != "" {
-					os.MkdirAll(file.InstallDir, os.ModePerm)
-					dest = filepath.Join(file.InstallDir, file.Name)
-				} else {
-					dest = filepath.Join(BinDir, file.Name)
-				}
-				if s, e := os.Stat(src); e != nil || os.IsNotExist(e) || s.IsDir() {
-					err = fmt.Errorf("No local plugin found")
-					break
-				}
-				os.Remove(dest)
-				if e := utils.CopyFile(src, dest); e != nil {
-					err = fmt.Errorf("Failed to install %s: %w", name, e)
-					break
+			if err == nil {
+				for _, file := range plugin.Binaries {
+					if err = installOne(file, BinDir); err != nil {
+						break
+					}
 				}
 			}
 			if err != nil {
@@ -282,21 +330,23 @@ func (m *LocalManager) Remove(names []string) (chan int, chan string, chan error
 				} else {
 					dest = filepath.Join(LibDir, file.Name)
 				}
-				if e := os.Remove(dest); e != nil {
+				if e := os.Remove(dest); e != nil && !(file.OptionalGroup != "" && os.IsNotExist(e)) {
 					err = fmt.Errorf("Failed to remove %s: %w", name, e)
 					break
 				}
 			}
-			for _, file := range plugin.Binaries {
-				var dest string
-				if file.InstallDir != "" {
-					dest = filepath.Join(file.InstallDir, file.Name)
-				} else {
-					dest = filepath.Join(BinDir, file.Name)
-				}
-				if e := os.Remove(dest); e != nil {
-					err = fmt.Errorf("Failed to remove %s: %w", name, e)
-					break
+			if err == nil {
+				for _, file := range plugin.Binaries {
+					var dest string
+					if file.InstallDir != "" {
+						dest = filepath.Join(file.InstallDir, file.Name)
+					} else {
+						dest = filepath.Join(BinDir, file.Name)
+					}
+					if e := os.Remove(dest); e != nil && !(file.OptionalGroup != "" && os.IsNotExist(e)) {
+						err = fmt.Errorf("Failed to remove %s: %w", name, e)
+						break
+					}
 				}
 			}
 			if err != nil {

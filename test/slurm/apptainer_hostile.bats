@@ -25,6 +25,7 @@ setup_file() {
     export APPTAINER_HOSTILE_DIR="/data/apptainer-hostile-bats-${BATS_RUN_TMPDIR##*/}"
     export APPTAINER_HOSTILE_BASE_SIF="${APPTAINER_HOSTILE_DIR}/base.sif"
     export APPTAINER_HOSTILE_SIF="${APPTAINER_HOSTILE_DIR}/hostile.sif"
+    export APPTAINER_FAKEPROC_SIF="${APPTAINER_HOSTILE_DIR}/fakeproc.sif"
     export APPTAINER_HOSTILE_MARKER="/tmp/cedana-hostile-bats-${BATS_RUN_TMPDIR##*/}"
 
     local fixture_script="${BATS_TEST_DIRNAME}/fixtures/apptainer/build_fixtures.sh"
@@ -50,6 +51,7 @@ setup_file() {
             fi
         "
         docker exec -i "$node" bash -s hostile "$APPTAINER_HOSTILE_SIF" "$APPTAINER_HOSTILE_BASE_SIF" "$APPTAINER_HOSTILE_MARKER" <"$fixture_script"
+        docker exec -i "$node" bash -s fakeproc "$APPTAINER_FAKEPROC_SIF" "$APPTAINER_HOSTILE_BASE_SIF" "$APPTAINER_HOSTILE_MARKER" <"$fixture_script"
     done
 }
 
@@ -129,4 +131,52 @@ EOF
     local job_id
     job_id=$(apptainer_expect_dump_refused "$sbatch_file" 10)
     cancel_slurm_job "$job_id"
+}
+
+# T21 (consideration 9): Container with writable/fake /proc/self/fd/* decoys pointing at
+# hostile /etc/criu/default.conf and /usr/lib/criu/marker.so never tricks host-root CRIU
+# into reading container /proc or executing hostile plugins.
+# bats test_tags=dump,restore,apptainer,hostile
+@test "Apptainer Hostile: writable/fake /proc fixture never executes hostile CRIU config or plugin" {
+    local sbatch_file="${BATS_TEST_TMPDIR}/apptainer_fakeproc.sbatch"
+    cat >"$sbatch_file" <<EOF
+#!/bin/bash
+#SBATCH --job-name=apptainer-fakeproc
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --time=00:05:00
+#SBATCH --output=apptainer-fakeproc-%j.out
+#SBATCH --error=apptainer-fakeproc-%j.err
+
+apptainer exec --writable-tmpfs --no-mount proc "${APPTAINER_FAKEPROC_SIF}" python3 -u -c '
+import os, time
+os.makedirs("/proc/self/fd", exist_ok=True)
+for fd in (4, 5, 6):
+    with open(f"/proc/self/fd/{fd}", "w") as f:
+        f.write("libdir /usr/lib/criu\n")
+for i in range(1, 300):
+    print(f"fakeproc_tick={i}", flush=True)
+    time.sleep(1)
+'
+EOF
+
+    case "${CEDANA_SLURM_UNPRIVILEGED:-0}" in
+    1 | true)
+        local job_id
+        job_id=$(apptainer_expect_dump_refused "$sbatch_file" 10)
+        cancel_slurm_job "$job_id"
+        ;;
+    *)
+        SLURM_JOB_SUBMIT=slurm_submit_script \
+            test_slurm_job SUBMIT_DUMP_RESTORE "$sbatch_file" 10
+        ;;
+    esac
+
+    local node
+    for node in $(_slurm_compute_containers); do
+        if docker exec "$node" test -e "${APPTAINER_HOSTILE_MARKER}.fakeproc"; then
+            error_log "Hostile fakeproc plugin executed on $node: ${APPTAINER_HOSTILE_MARKER}.fakeproc"
+            return 1
+        fi
+    done
 }

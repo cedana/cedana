@@ -21,12 +21,16 @@ const (
 	containerSpecFile         = "apptainer_container.json"
 	defaultNsenterPath        = "/usr/libexec/cedana/cedana-slurm-task"
 	defaultApptainerHelperDir = "/usr/libexec/cedana/apptainer-helper"
+	defaultCriuHostDir        = "/usr/libexec/cedana/criu-host"
 	defaultRecordDir          = "/tmp"
+	criuModeChrootFallback    = "chroot-fallback"
+	criuModeHostRoot          = "host-root"
 )
 
 var (
-	procRoot  = "/proc"
-	recordDir = defaultRecordDir
+	procRoot          = "/proc"
+	recordDir         = defaultRecordDir
+	criuStampOwnerUID = uint32(0)
 )
 
 // launchRecord is the JSON metadata written by libcedana-apptainer.so when
@@ -56,6 +60,7 @@ type launchRecord struct {
 // directory so restore can recreate the matching holder container.
 type containerSpec struct {
 	Version         int            `json:"version"`
+	CriuMode        string         `json:"criu_mode,omitempty"`
 	Binary          string         `json:"binary"`
 	Subcommand      string         `json:"subcommand"`
 	ContainerArgs   []string       `json:"container_args,omitempty"`
@@ -73,6 +78,7 @@ type containerSpec struct {
 func specFromLaunchRecord(rec *launchRecord) *containerSpec {
 	return &containerSpec{
 		Version:         1,
+		CriuMode:        criuModeChrootFallback,
 		Binary:          rec.Binary,
 		Subcommand:      rec.Subcommand,
 		ContainerArgs:   append([]string(nil), rec.ContainerArgs...),
@@ -279,12 +285,16 @@ func lookupLaunchForPayload(payloadPID, jobID uint32) (*launchRecord, uint32, ui
 	}
 
 	cur := payloadPID
+	nsenterAncestor := false
 	for hop := 0; hop < 8; hop++ {
 		ppid, ok := readProcPPID(cur)
 		if !ok || ppid <= 1 {
 			break
 		}
 		comm := readProcComm(ppid)
+		if comm == "cedana-nsenter" {
+			nsenterAncestor = true
+		}
 		if comm != "starter" && comm != "starter-suid" {
 			cur = ppid // a record for another process has no effect
 			continue
@@ -309,6 +319,11 @@ func lookupLaunchForPayload(payloadPID, jobID uint32) (*launchRecord, uint32, ui
 		if rec, starterPID, err := lookupHolderRecordByMntNs(payloadPID, jobID, ownerUID); err != nil || rec != nil {
 			return rec, starterPID, 0, err
 		}
+	}
+	if nsenterAncestor {
+		return nil, 0, 0, status.Errorf(codes.FailedPrecondition,
+			"process %d has cedana-nsenter ancestry (restored Apptainer container) but no matching live holder launch record was found; refusing non-Apptainer fallback",
+			payloadPID)
 	}
 
 	return nil, 0, 0, nil
@@ -369,6 +384,78 @@ func validateLiveContainer(rec *launchRecord) error {
 	if _, err := os.Stat(rec.ImagePath); err != nil {
 		return status.Errorf(codes.FailedPrecondition,
 			"apptainer image %q is not accessible on disk: %v", rec.ImagePath, err)
+	}
+	return nil
+}
+
+// verifyCriuStamp validates the Wave 2 criu-host directory and its reboot-stable
+// (st_ino, st_size, st_mtime) criu.stamp file against criu-host/criu before any
+// dump or restore side effects occur.
+func verifyCriuStamp(hostDir string) error {
+	return verifyCriuStampWithUID(hostDir, criuStampOwnerUID)
+}
+
+func verifyCriuStampWithUID(hostDir string, ownerUID uint32) error {
+	var dirSt syscall.Stat_t
+	if err := syscall.Lstat(hostDir, &dirSt); err != nil {
+		return fmt.Errorf("lstat %s: %w", hostDir, err)
+	}
+	if (dirSt.Mode & syscall.S_IFMT) != syscall.S_IFDIR {
+		return fmt.Errorf("%s is not a directory", hostDir)
+	}
+	if dirSt.Uid != ownerUID || (dirSt.Mode&0o022) != 0 {
+		return fmt.Errorf("%s has untrusted owner/mode (uid=%d mode=%#o)", hostDir, dirSt.Uid, dirSt.Mode&0o7777)
+	}
+
+	stampPath := filepath.Join(hostDir, "criu.stamp")
+	fd, err := syscall.Open(stampPath, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", stampPath, err)
+	}
+	f := os.NewFile(uintptr(fd), stampPath)
+	defer f.Close()
+
+	var stampSt syscall.Stat_t
+	if err := syscall.Fstat(fd, &stampSt); err != nil {
+		return fmt.Errorf("fstat %s: %w", stampPath, err)
+	}
+	if (stampSt.Mode & syscall.S_IFMT) != syscall.S_IFREG {
+		return fmt.Errorf("%s is not a regular file", stampPath)
+	}
+	if stampSt.Uid != ownerUID || (stampSt.Mode&0o022) != 0 {
+		return fmt.Errorf("%s has untrusted owner/mode (uid=%d mode=%#o)", stampPath, stampSt.Uid, stampSt.Mode&0o7777)
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(f, 4096))
+	if err != nil {
+		return fmt.Errorf("read %s: %w", stampPath, err)
+	}
+
+	fields := strings.Fields(strings.TrimSpace(string(raw)))
+	if len(fields) != 3 {
+		return fmt.Errorf("malformed criu.stamp content %q", strings.TrimSpace(string(raw)))
+	}
+	wantIno, err1 := strconv.ParseUint(fields[0], 10, 64)
+	wantSize, err2 := strconv.ParseInt(fields[1], 10, 64)
+	wantMtime, err3 := strconv.ParseInt(fields[2], 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return fmt.Errorf("invalid criu.stamp tuple %q", strings.TrimSpace(string(raw)))
+	}
+
+	target := filepath.Join(hostDir, "criu")
+	var st syscall.Stat_t
+	if err := syscall.Lstat(target, &st); err != nil {
+		return fmt.Errorf("lstat %s: %w", target, err)
+	}
+	if (st.Mode & syscall.S_IFMT) != syscall.S_IFREG {
+		return fmt.Errorf("%s is not a regular file", target)
+	}
+	if st.Uid != ownerUID || (st.Mode&0o022) != 0 {
+		return fmt.Errorf("%s has untrusted owner/mode (uid=%d mode=%#o)", target, st.Uid, st.Mode&0o7777)
+	}
+	if st.Ino != wantIno || st.Size != wantSize || st.Mtim.Sec != wantMtime {
+		return fmt.Errorf("%s metadata mismatch against criu.stamp (got %d/%d/%d, want %d/%d/%d)",
+			target, st.Ino, st.Size, st.Mtim.Sec, wantIno, wantSize, wantMtime)
 	}
 	return nil
 }

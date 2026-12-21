@@ -45,6 +45,11 @@ on:
         type: string
         description: "download.yml versions (JSON, input -> branch)"
         required: true
+      wave1_manifest:
+        type: string
+        description: "Optional JSON manifest of immutable Wave 1 artifact versions and SHA-256 checksums for T22/T23 upgrade and cross-wave restore tests"
+        required: false
+        default: ""
 
 # The most the reused workflows need: download.yml (contents: write), the test workflows (id-token,
 # pull-requests, checks, actions, packages: read)
@@ -128,6 +133,7 @@ jobs:
       slurm_version: ${{ needs.manifest.outputs.slurm_version }}
       slurm_ref: ${{ fromJSON(inputs.plan).slurm_ref }}
       samples_version: ${{ needs.manifest.outputs.samples_version || 'main' }} # main unless a cedana-samples PR is a member
+      wave1_manifest: ${{ inputs.wave1_manifest }}
 
   # The test images at cedana_ref: main's, or, where it changes their Dockerfiles, the images
   # its PR's build made (built here if it hasn't)
@@ -155,6 +161,7 @@ jobs:
       slurm: ${{ fromJSON(inputs.plan).slurm }}
       slurm_versions: ${{ needs.download.outputs.slurm_versions }}
       slurm_node_suffix: ${{ needs.download.outputs.slurm_node_suffix }}
+      wave1_manifest: ${{ inputs.wave1_manifest }}
       post_summary_slack: ""
 
   kubernetes:
@@ -207,4 +214,5 @@ jobs:
       test_image_cuda: ${{ needs.test_image.outputs.image_cuda }}
       slurm_versions: ${{ needs.download.outputs.slurm_versions }}
       slurm_node_suffix: ${{ needs.download.outputs.slurm_node_suffix }}
+      wave1_manifest: ${{ inputs.wave1_manifest }}
       post_summary: true # the summary (matrix image, failed tests) marshal posts on the PRs

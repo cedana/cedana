@@ -38,6 +38,8 @@ func TestPrepareApptainerForDumpRefusesRealUserNamespace(t *testing.T) {
 	if err := os.WriteFile(nsenterPath, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	setupTrustedApptainerConfig(t, true, uint32(os.Getuid()))
+	setupFakeCriuHost(t, filepath.Join(t.TempDir(), "criu-host"), uint32(os.Getuid()))
 	signalled := false
 	signalProcessFn = func(int, syscall.Signal) error { signalled = true; return nil }
 

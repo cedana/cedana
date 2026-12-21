@@ -4,9 +4,11 @@
 #                          (tests host CRIU + Alpine/musl-style zero-glibc containers)
 #   - hostile.sif        : container with hostile /usr/local/sbin/sh, fake libcuda.so.1,
 #                          /etc/ld.so.preload -> /evil.so, and /usr/lib/criu/marker.so
+#   - fakeproc.sif       : container with writable/fake /proc/self/fd/* decoys pointing at
+#                          hostile CRIU config (/etc/criu/default.conf) and plugin (/usr/lib/criu/marker.so)
 set -euo pipefail
 
-mode="${1:?usage: build_fixtures.sh <static|hostile> <out.sif> [base.sif] [marker]}"
+mode="${1:?usage: build_fixtures.sh <static|hostile|fakeproc> <out.sif> [base.sif] [marker]}"
 out_sif="${2:?missing output .sif path}"
 base_sif="${3:-}"
 marker="${4:-/tmp/cedana-hostile-marker}"
@@ -74,6 +76,32 @@ exit 1
 SHSRC
     chmod 0755 "$work/root/usr/local/sbin/sh"
 
+    mksquashfs "$work/root" "$out_sif" -noappend -quiet
+    chmod 0644 "$out_sif"
+    ;;
+fakeproc)
+    [ -n "$base_sif" ] || { echo "fakeproc mode requires base.sif" >&2; exit 2; }
+    unsquashfs -q -f -d "$work/root" "$base_sif" >/dev/null
+    mkdir -p "$work/root"/{etc/criu,usr/lib/criu,proc/self/fd}
+
+    cat >"$work/fakeproc_marker.c" <<CSRC
+#include <fcntl.h>
+#include <unistd.h>
+__attribute__((constructor)) static void fakeproc_marker(void) {
+    int fd = open("${marker}.fakeproc", O_WRONLY | O_CREAT, 0666);
+    if (fd >= 0) close(fd);
+}
+CSRC
+    gcc -shared -fPIC -o "$work/root/usr/lib/criu/marker.so" "$work/fakeproc_marker.c"
+    cat >"$work/root/etc/criu/default.conf" <<'CONF'
+libdir /usr/lib/criu
+CONF
+    # Plant decoy /proc/self/fd/{4,5,6} files so any CRIU resolving /proc/self/fd/<n>
+    # through container /proc would read the hostile CRIU config instead of host memfd.
+    for fd in 4 5 6; do
+        cp "$work/root/etc/criu/default.conf" "$work/root/proc/self/fd/${fd}"
+    done
+    chmod 0777 "$work/root/proc" "$work/root/proc/self" "$work/root/proc/self/fd"
     mksquashfs "$work/root" "$out_sif" -noappend -quiet
     chmod 0644 "$out_sif"
     ;;
