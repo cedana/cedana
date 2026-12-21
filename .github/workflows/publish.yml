@@ -295,6 +295,7 @@ jobs:
             ${{ steps.check_dirs.outputs.IMAGE_NAME }}
           tags: |
             type=raw,value=${{ github.sha }}
+            type=raw,value=${{ github.event.pull_request.head.sha || github.sha }}
             type=raw,value=${{ github.head_ref || github.ref_name }}
             ${{ inputs.dockerhub_latest && 'type=raw,value=latest' || '' }}
 
