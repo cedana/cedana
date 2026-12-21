@@ -68,6 +68,11 @@ type Agent struct {
 	RestoreReports string
 	// How the agent proves who it is to the spoke: its platform's identity for a node.
 	Credentials credentials.PerRPCCredentials
+	// Upgrade installs a release the spoke gives the node; nil on a platform whose nodes upgrade
+	// only with their install. Release is the picked release the node runs, empty for its
+	// install's own.
+	Upgrade func(ctx context.Context, work *apiv1.ReleaseWork) error
+	Release func() string
 
 	send           func(*apiv1.NodeMessage) error // of the stream held now, one message at a time; nil between streams
 	mu             sync.Mutex                     // guards all below but telling; not held while sending
@@ -77,6 +82,7 @@ type Agent struct {
 	seq            uint64   // of the last report
 	unacked        map[uint64]*unacked
 	restoring      map[string]bool // the restore reports sent and not yet acknowledged, by file
+	upgrading      bool            // a release is being installed
 }
 
 // A report the spoke has not acknowledged yet.
@@ -156,10 +162,7 @@ const REPORT_FOR = 10 * time.Minute
 // work that arrives, until recv fails. It does not wait for work in flight: that goes on, under
 // ctx, and reports on the stream held when it ends.
 func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, recv func() (*apiv1.Work, error)) error {
-	hello := apiv1.NodeHello_builder{
-		Node: a.Node, Versions: map[string]string{"cedana": version.Version}, Parts: a.parts(ctx), RestoreReports: true,
-	}.Build()
-	if err := send(apiv1.NodeMessage_builder{Hello: hello}.Build()); err != nil {
+	if err := send(apiv1.NodeMessage_builder{Hello: a.hello(ctx)}.Build()); err != nil {
 		return err
 	}
 	log.Info().Str("node", a.Node).Msg("connected to the spoke")
@@ -222,6 +225,14 @@ func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, 
 			a.mu.Unlock()
 		case work.HasStorage():
 			go a.storage(storageCtx, work.GetStorage(), send)
+		case work.HasRelease() && a.Upgrade != nil:
+			a.mu.Lock()
+			busy := a.upgrading
+			a.upgrading = true
+			a.mu.Unlock()
+			if !busy {
+				go a.upgrade(ctx, work.GetRelease())
+			}
 		case work.HasCheckpoint():
 			opCtx, cancel := context.WithCancelCause(ctx)
 			a.mu.Lock()
@@ -234,6 +245,44 @@ func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, 
 				delete(a.cancels, id)
 				a.mu.Unlock()
 			}()
+		}
+	}
+}
+
+// hello is what the node says of itself to the spoke.
+func (a *Agent) hello(ctx context.Context) *apiv1.NodeHello {
+	h := apiv1.NodeHello_builder{
+		Node: a.Node, Versions: map[string]string{"cedana": version.Version}, Parts: a.parts(ctx), RestoreReports: true,
+		Upgrades: a.Upgrade != nil,
+	}.Build()
+	if a.Release != nil {
+		h.SetRelease(a.Release())
+	}
+	return h
+}
+
+// upgrade installs a release the spoke gave, says how it went, and once it worked, says hello
+// again with what the node runs now.
+func (a *Agent) upgrade(ctx context.Context, work *apiv1.ReleaseWork) {
+	defer func() {
+		a.mu.Lock()
+		a.upgrading = false
+		a.mu.Unlock()
+	}()
+	log.Info().Str("release", work.GetVersion()).Msg("installing the release the spoke gave")
+	result := apiv1.ReleaseResult_builder{Version: work.GetVersion()}.Build()
+	if err := a.Upgrade(ctx, work); err != nil {
+		log.Error().Err(err).Str("release", work.GetVersion()).Msg("the release was not installed")
+		result.SetError(err.Error())
+	} else {
+		log.Info().Str("release", work.GetVersion()).Msg("release installed")
+	}
+	if err := a.sendNow(apiv1.NodeMessage_builder{Release: result}.Build()); err != nil {
+		log.Warn().Err(err).Msg("the spoke was not told how the release install went")
+	}
+	if result.GetError() == "" {
+		if err := a.sendNow(apiv1.NodeMessage_builder{Hello: a.hello(ctx)}.Build()); err != nil {
+			log.Warn().Err(err).Msg("the spoke was not told the release the node runs; it hears it on the next stream")
 		}
 	}
 }

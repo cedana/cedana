@@ -86,17 +86,35 @@ var setupCmd = &cobra.Command{
 			return fmt.Errorf("failed to set CEDANA_INSTALL_DEPS: %w", err)
 		}
 
-		err = script.Run(
-			log.With().Str("operation", "setup").Logger().Level(zerolog.DebugLevel).WithContext(ctx),
+		// The release a node was moved to stays across helper restarts; one whose cedana can't be
+		// fetched now gives way to the install's, and the spoke moves the node again later.
+		kept := keptRelease()
+		if kept != nil {
+			if err := fetchCedana(ctx, kept.GetVersion()); err != nil {
+				log.Warn().Err(err).Str("release", kept.GetVersion()).Msg("the release this node ran can't be installed now: installing the install's own")
+				kept = nil
+				if err := os.Remove(RELEASE_PATH); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+			}
+		}
+		if err := useRelease(kept); err != nil {
+			return err
+		}
+
+		steps := append([]string{
 			script.Chroot("/host", scripts.ResetService),
 			script.Chroot("/host", scripts.InstallDeps),
-			k8scripts.Install,
-			script.Chroot("/host", k8scripts.InstallPlugins),
-			script.Chroot("/host", k8scripts.ConfigureContainerd),
-			script.Chroot("/host", k8scripts.ConfigureKubelet),
-			script.Chroot("/host", k8scripts.ConfigureSysctl),
-			script.Chroot("/host", scripts.ConfigureShm),
-			script.Chroot("/host", scripts.InstallService),
+		}, installSteps()...)
+		err = script.Run(
+			log.With().Str("operation", "setup").Logger().Level(zerolog.DebugLevel).WithContext(ctx),
+			append(steps,
+				script.Chroot("/host", k8scripts.ConfigureContainerd),
+				script.Chroot("/host", k8scripts.ConfigureKubelet),
+				script.Chroot("/host", k8scripts.ConfigureSysctl),
+				script.Chroot("/host", scripts.ConfigureShm),
+				script.Chroot("/host", scripts.InstallService),
+			)...,
 		)
 		if err != nil {
 			log.Error().Err(err).Msg("failed to setup daemon")
@@ -295,6 +313,8 @@ func superviseAgent(ctx context.Context) {
 		log.Error().Err(err).Msg("this node's name is not known: it takes no checkpoint requests")
 		return
 	}
+	a.Upgrade = upgrade
+	a.Release = func() string { return keptRelease().GetVersion() }
 	go a.Restores(ctx)
 	a.Supervise(ctx, config.Global.K8s.Spoke, config.Global.K8s.SpokeCA)
 }
