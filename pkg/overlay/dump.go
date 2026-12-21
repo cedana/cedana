@@ -38,10 +38,57 @@ type DumpOpts struct {
 	BatchSize int
 	// ChunkSize is the file content streaming chunk size in bytes (default 1 MiB).
 	ChunkSize int
+	// RefuseTrustedOpaque fails the dump when any upperdir directory carries
+	// trusted.overlay.opaque (which an unprivileged job-UID restore cannot recreate).
+	RefuseTrustedOpaque bool
 }
 
 // ErrOverlayTooLarge is returned when upperDir exceeds DumpOpts.MaxBytes.
 var ErrOverlayTooLarge = errors.New("overlay upperdir exceeds maximum allowed size")
+
+// ErrTrustedOpaqueDir is returned when a kernel-overlay upperdir contains (or cannot
+// be verified free of) trusted.overlay.opaque markers that unprivileged restore cannot set.
+var ErrTrustedOpaqueDir = errors.New("kernel overlay upperdir has unverifiable or unrestorable trusted.overlay.opaque directory")
+
+// CheckKernelOverlayOpaque verifies that upperDir does not contain trusted.overlay.opaque
+// directories (which unprivileged job-UID restore cannot recreate on kernel overlayfs
+// without userxattr). When hasCapSysAdmin is false, the kernel hides trusted.* xattrs
+// from listxattr, so any non-skipped subdirectory is refused fail-closed.
+func CheckKernelOverlayOpaque(upperDir string, skipMounts []string, hasCapSysAdmin bool) error {
+	return walkUpperDir(context.Background(), upperDir, skipMounts, func(path, rel string, st *syscall.Stat_t) error {
+		if (st.Mode & syscall.S_IFMT) != syscall.S_IFDIR {
+			return nil
+		}
+		if !hasCapSysAdmin {
+			return fmt.Errorf("%w: directory %q cannot be checked without CAP_SYS_ADMIN", ErrTrustedOpaqueDir, rel)
+		}
+		if xattrs := readXattrsBase64(path); xattrs["trusted.overlay.opaque"] != "" {
+			return fmt.Errorf("%w: directory %q carries trusted.overlay.opaque", ErrTrustedOpaqueDir, rel)
+		}
+		return nil
+	})
+}
+
+// createPrivateDumpFile creates a checkpoint file with mode 0600 on local filesystems so
+// upper-layer plaintext contents are never world-readable under a 0022 umask. Streaming
+// filesystems do not implement OpenFile and fall back to Create.
+func createPrivateDumpFile(dump afero.Fs, name string) (afero.File, error) {
+	f, err := dump.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err == nil {
+		// Narrow mode in case an existing file was truncated with wider permissions.
+		_ = dump.Chmod(name, 0o600)
+		return f, nil
+	}
+	if strings.Contains(err.Error(), "not implemented") || errors.Is(err, errors.ErrUnsupported) || errors.Is(err, syscall.ENOSYS) {
+		f, cerr := dump.Create(name)
+		if cerr != nil {
+			return nil, cerr
+		}
+		_ = dump.Chmod(name, 0o600)
+		return f, nil
+	}
+	return nil, err
+}
 
 type inodeKey struct {
 	dev uint64
@@ -190,7 +237,7 @@ func DumpUpperDir(ctx context.Context, dump afero.Fs, upperDir string, opts Dump
 			return err
 		}
 		name := fmt.Sprintf(DumpRWLayerBatchFormatter, batchIdx)
-		f, err := dump.Create(name)
+		f, err := createPrivateDumpFile(dump, name)
 		if err != nil {
 			return fmt.Errorf("create %s: %w", name, err)
 		}
@@ -229,6 +276,9 @@ func DumpUpperDir(ctx context.Context, dump afero.Fs, upperDir string, opts Dump
 		}
 
 		xattrs := readXattrsBase64(path)
+		if opts.RefuseTrustedOpaque && fileType == syscall.S_IFDIR && xattrs["trusted.overlay.opaque"] != "" {
+			return fmt.Errorf("%w: directory %q carries trusted.overlay.opaque", ErrTrustedOpaqueDir, rel)
+		}
 		mtime := uint64(st.Mtim.Nano())
 		entry := &runc_proto.RWFile{
 			Path:   rel,
@@ -291,7 +341,7 @@ func DumpUpperDir(ctx context.Context, dump afero.Fs, upperDir string, opts Dump
 	if err != nil {
 		return totalBytes, err
 	}
-	mf, err := dump.Create(DumpRWLayerManifestKey)
+	mf, err := createPrivateDumpFile(dump, DumpRWLayerManifestKey)
 	if err != nil {
 		return totalBytes, fmt.Errorf("create %s: %w", DumpRWLayerManifestKey, err)
 	}

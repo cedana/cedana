@@ -87,6 +87,7 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 			return nil, status.Errorf(codes.Internal, "invalid Apptainer holder PID %d", holder.PID)
 		}
 
+		origSlurmPID := req.Details.Slurm.PID
 		req.Details.Slurm.PID = holder.PID
 
 		// The restore engine has the UID of the job in each mode.
@@ -104,9 +105,18 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 
 		innerCode, err := next(ctx, opts, resp, req)
 		if err != nil {
+			req.Details.Slurm.PID = origSlurmPID
 			holder.Stop()
 			overlayRollback()
 			return nil, err
+		}
+
+		// Replace the temporary holder PID with the restored payload PID before returning
+		// to ManageRestore, which persists req.Details for subsequent managed dumps.
+		if resp.GetPID() > 0 {
+			req.Details.Slurm.PID = resp.GetPID()
+		} else {
+			req.Details.Slurm.PID = origSlurmPID
 		}
 
 		// Keep holder alive while the restored payload runs; tear it down only after exit.

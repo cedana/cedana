@@ -22,12 +22,66 @@ const (
 	defaultOverlayMaxSize = uint64(512 << 20) // 512 MiB
 )
 
-var apptainerOverlaySkipMounts = []string{
-	"/tmp",
-	"/var/tmp",
-	"/dev/shm",
-	"/.cedana-bundle",
-	"/.cedana-ready",
+var (
+	// Always-skipped internal mountpoints injected by Cedana inside the container root.
+	apptainerOverlayAlwaysSkipMounts = []string{
+		"/.cedana-bundle",
+		"/.cedana-ready",
+	}
+	// Paths skipped from the overlay upperdir ONLY when they are separate mounts in the
+	// container's mountinfo (e.g. Apptainer's default `mount tmp = yes` bind/tmpfs mounts).
+	// Under `--no-mount tmp` or `mount tmp = no`, writes under /tmp live in upperdir and
+	// must be archived with the overlay.
+	apptainerOverlayMountCandidates = []string{
+		"/tmp",
+		"/var/tmp",
+		"/dev/shm",
+	}
+	// hasCapSysAdminFn is overridden in unit tests to exercise both privileged and
+	// unprivileged kernel-overlay opaque-marker checks.
+	hasCapSysAdminFn = hasProcessCapSysAdmin
+)
+
+// overlaySkipMountsFor builds the upperdir exclusion list for a container from its live
+// mountinfo: Cedana's internal markers are always skipped, while /tmp, /var/tmp, and
+// /dev/shm are skipped only when mounted separately (so overlay-backed /tmp is preserved).
+func overlaySkipMountsFor(payloadMounts []mountinfoEntry) []string {
+	skips := append([]string(nil), apptainerOverlayAlwaysSkipMounts...)
+	mounted := make(map[string]bool, len(payloadMounts))
+	for _, m := range payloadMounts {
+		mounted[m.Mountpoint] = true
+	}
+	for _, p := range apptainerOverlayMountCandidates {
+		if mounted[p] {
+			skips = append(skips, p)
+		}
+	}
+	return skips
+}
+
+func hasOverlayUserXattr(rootMnt mountinfoEntry) bool {
+	for _, opt := range strings.Split(rootMnt.SuperOpts, ",") {
+		if opt == "userxattr" {
+			return true
+		}
+	}
+	return false
+}
+
+// hasProcessCapSysAdmin reports whether the current process holds CAP_SYS_ADMIN (bit 21)
+// in its effective capability set, which the kernel requires to read trusted.* xattrs.
+func hasProcessCapSysAdmin() bool {
+	raw, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if val, ok := strings.CutPrefix(line, "CapEff:"); ok {
+			mask, err := strconv.ParseUint(strings.TrimSpace(val), 16, 64)
+			return err == nil && (mask&(uint64(1)<<21)) != 0
+		}
+	}
+	return false
 }
 
 type overlayMode string
@@ -54,6 +108,19 @@ type overlaySpec struct {
 
 	// HostUpperPath is the live host-accessible path to upperdir at dump time; never serialized.
 	HostUpperPath string `json:"-"`
+	// SkipMounts holds the container-relative upperdir exclusions computed from the
+	// payload's mountinfo at dump time; never serialized.
+	SkipMounts []string `json:"-"`
+	// KernelNoUserXattr records that the live root mount is kernel overlayfs without
+	// userxattr (so trusted.overlay.opaque markers cannot be restored as the job UID).
+	KernelNoUserXattr bool `json:"-"`
+}
+
+func (o *overlaySpec) skipMounts() []string {
+	if o != nil && len(o.SkipMounts) > 0 {
+		return o.SkipMounts
+	}
+	return apptainerOverlayAlwaysSkipMounts
 }
 
 // IsWritable reports whether the overlay captures mutable upper-layer state into rw-layer batches.
@@ -316,6 +383,8 @@ func inspectOverlay(payloadPID, starterPID uint32, rec *launchRecord) (*overlayS
 			"apptainer container cannot combine --writable-tmpfs with a writable --overlay directory")
 	}
 
+	skipMounts := overlaySkipMountsFor(payloadMounts)
+
 	// Writable directory overlay (--overlay <dir>)
 	if writableDirPath != "" {
 		if !filepath.IsAbs(writableDirPath) {
@@ -330,13 +399,19 @@ func inspectOverlay(payloadPID, starterPID uint32, rec *launchRecord) (*overlayS
 		if err := checkRecordedUpperDir(upperPath, starterPID, rootMnt); err != nil {
 			return nil, err
 		}
+		backend := detectOverlayBackend(rootMnt.FSType)
 		spec := &overlaySpec{
-			Mode:             overlayWritableDir,
-			Backend:          detectOverlayBackend(rootMnt.FSType),
-			OriginalArgIndex: writableArgIdx,
-			ReadOnlyPaths:    readOnlyPaths,
-			HostDir:          writableDirPath,
-			HostUpperPath:    upperPath,
+			Mode:              overlayWritableDir,
+			Backend:           backend,
+			OriginalArgIndex:  writableArgIdx,
+			ReadOnlyPaths:     readOnlyPaths,
+			HostDir:           writableDirPath,
+			HostUpperPath:     upperPath,
+			SkipMounts:        skipMounts,
+			KernelNoUserXattr: backend == "overlay" && !hasOverlayUserXattr(rootMnt),
+		}
+		if err := validateKernelOverlayOpaque(spec); err != nil {
+			return nil, err
 		}
 		if err := enforceOverlaySizeLimit(spec); err != nil {
 			return nil, err
@@ -351,10 +426,15 @@ func inspectOverlay(payloadPID, starterPID uint32, rec *launchRecord) (*overlayS
 			return nil, err
 		}
 		spec := &overlaySpec{
-			Mode:          overlayWritableTmpfs,
-			Backend:       backend,
-			ReadOnlyPaths: readOnlyPaths,
-			HostUpperPath: upperPath,
+			Mode:              overlayWritableTmpfs,
+			Backend:           backend,
+			ReadOnlyPaths:     readOnlyPaths,
+			HostUpperPath:     upperPath,
+			SkipMounts:        skipMounts,
+			KernelNoUserXattr: backend == "overlay" && !hasOverlayUserXattr(rootMnt),
+		}
+		if err := validateKernelOverlayOpaque(spec); err != nil {
+			return nil, err
 		}
 		if err := enforceOverlaySizeLimit(spec); err != nil {
 			return nil, err
@@ -599,8 +679,20 @@ func findFuseOverlayfsUpperArg(starterPID uint32) string {
 	return ""
 }
 
+func validateKernelOverlayOpaque(spec *overlaySpec) error {
+	if spec == nil || !spec.KernelNoUserXattr {
+		return nil
+	}
+	if err := overlay.CheckKernelOverlayOpaque(spec.HostUpperPath, spec.skipMounts(), hasCapSysAdminFn()); err != nil {
+		return status.Errorf(codes.FailedPrecondition,
+			"apptainer kernel overlayfs without userxattr cannot safely checkpoint opaque directories: %v (use fuse-overlayfs or userxattr)",
+			err)
+	}
+	return nil
+}
+
 func enforceOverlaySizeLimit(spec *overlaySpec) error {
-	size, err := overlay.UpperDirContentSize(spec.HostUpperPath, apptainerOverlaySkipMounts)
+	size, err := overlay.UpperDirContentSize(spec.HostUpperPath, spec.skipMounts())
 	if err != nil {
 		return fmt.Errorf("measure apptainer overlay upperdir %s: %w", spec.HostUpperPath, err)
 	}

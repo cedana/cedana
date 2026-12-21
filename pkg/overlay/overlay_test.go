@@ -372,3 +372,45 @@ func TestIsOpaqueMarker(t *testing.T) {
 		}
 	}
 }
+
+func TestDumpUpperDirCreates0600FilesOnLocalFs(t *testing.T) {
+	srcUpper := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcUpper, "secret.key"), []byte("top-secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ckptDir := t.TempDir()
+	dumpFs := afero.NewBasePathFs(afero.NewOsFs(), ckptDir)
+
+	if _, err := DumpUpperDir(context.Background(), dumpFs, srcUpper, DumpOpts{}); err != nil {
+		t.Fatalf("DumpUpperDir: %v", err)
+	}
+	for _, name := range []string{"rw-layer-0.img", DumpRWLayerManifestKey} {
+		info, err := os.Stat(filepath.Join(ckptDir, name))
+		if err != nil {
+			t.Fatalf("stat %s: %v", name, err)
+		}
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("%s mode = %#o, want 0600", name, got)
+		}
+	}
+}
+
+func TestCheckKernelOverlayOpaqueRefusesSubdirWithoutCapSysAdmin(t *testing.T) {
+	upper := t.TempDir()
+	if err := os.WriteFile(filepath.Join(upper, "plain.txt"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckKernelOverlayOpaque(upper, nil, false); err != nil {
+		t.Fatalf("flat upperdir without subdirs should pass: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(upper, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckKernelOverlayOpaque(upper, nil, false); !errors.Is(err, ErrTrustedOpaqueDir) {
+		t.Fatalf("subdir without CAP_SYS_ADMIN: got %v, want ErrTrustedOpaqueDir", err)
+	}
+	// When CAP_SYS_ADMIN is held and no trusted.overlay.opaque xattr is set, passes.
+	if err := CheckKernelOverlayOpaque(upper, nil, true); err != nil {
+		t.Fatalf("subdir with CAP_SYS_ADMIN and no opaque xattr: %v", err)
+	}
+}

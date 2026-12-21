@@ -359,6 +359,7 @@ while true; do sleep 0.05; done
 		if err := syscall.Kill(int(holderPID), 0); err != nil {
 			t.Errorf("holder pid %d not alive during restore: %v", holderPID, err)
 		}
+		resp.PID = 98765
 		return func() <-chan int { return payloadExit }, nil
 	})
 
@@ -368,6 +369,9 @@ while true; do sleep 0.05; done
 	}
 	if holderPID == 0 {
 		t.Fatal("expected non-zero holderPID")
+	}
+	if req.Details.Slurm.PID != 98765 {
+		t.Fatalf("req.Details.Slurm.PID = %d, want restored payload PID 98765 (not holder PID %d)", req.Details.Slurm.PID, holderPID)
 	}
 
 	// Holder must STILL be alive before payload exits!
@@ -739,5 +743,35 @@ func TestRollbackRemovesReadOnlyRestoredDirs(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(tree, "stage")); !os.IsNotExist(err) {
 		t.Fatalf("stage dir still there: %v", err)
+	}
+}
+
+func TestPrepareApptainerForDumpSkipsFreezeNilDumpFs(t *testing.T) {
+	origProc, origRec := procRoot, recordDir
+	defer func() { procRoot, recordDir = origProc, origRec }()
+	procRoot = t.TempDir()
+	recordDir = t.TempDir()
+
+	uid := uint32(os.Getuid())
+	setupTrustedApptainerConfig(t, true, uid)
+	setupFakeProc(t, procRoot, 500, 1, "bash", uid)
+	setupFakeProc(t, procRoot, 501, 500, "starter-suid", uid)
+	setupFakeProc(t, procRoot, 502, 501, "python3", uid)
+	raw, _ := json.Marshal(launchRecord{
+		Version: 1, JobID: "901", StarterPID: 501, Binary: "/usr/bin/apptainer", Subcommand: "exec", ImagePath: "/x.sif",
+	})
+	if err := os.WriteFile(filepath.Join(recordDir, "cedana-apptainer-901-501.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	called := false
+	mw := PrepareApptainerForDump(func(context.Context, types.Opts, *daemon.DumpResp, *daemon.DumpReq) (func() <-chan int, error) {
+		called = true
+		return nil, nil
+	})
+	if _, err := mw(context.Background(), types.Opts{DumpFs: nil}, &daemon.DumpResp{}, &daemon.DumpReq{
+		Details: &daemon.Details{Slurm: &slurmpb.Slurm{JobID: 901, PID: 502}},
+	}); err != nil || !called {
+		t.Fatalf("Freeze/Unfreeze with nil DumpFs: err=%v called=%v, want pass-through", err, called)
 	}
 }

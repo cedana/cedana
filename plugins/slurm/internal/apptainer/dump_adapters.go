@@ -64,6 +64,12 @@ func jobCreds(state *daemon.ProcessState) (uid, gid uint32, groups []uint32, err
 //   - writes apptainer_container.json to opts.DumpFs.
 func PrepareApptainerForDump(next types.Dump) types.Dump {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (code func() <-chan int, err error) {
+		// Server.Freeze and Server.Unfreeze reuse pluginDumpMiddleware with no DumpFs.
+		// Those operations only freeze/unfreeze the SLURM cgroup and must not write a
+		// checkpoint spec or configure a CRIU launcher.
+		if opts.DumpFs == nil {
+			return next(ctx, opts, resp, req)
+		}
 		details := req.GetDetails().GetSlurm()
 		pid := details.GetPID()
 		jobID := details.GetJobID()
@@ -184,8 +190,9 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 				}
 				return credentials.RunAsJobUser(uid, gid, groups, func() error {
 					written, err := overlay.DumpUpperDir(ctx, dumpFs, ovSpec.HostUpperPath, overlay.DumpOpts{
-						SkipMounts: apptainerOverlaySkipMounts,
-						MaxBytes:   maxOverlaySize(),
+						SkipMounts:          ovSpec.skipMounts(),
+						MaxBytes:            maxOverlaySize(),
+						RefuseTrustedOpaque: ovSpec.KernelNoUserXattr,
 					})
 					if err != nil {
 						return fmt.Errorf("dump apptainer writable overlay upperdir: %w", err)

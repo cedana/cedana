@@ -604,3 +604,94 @@ func TestConflictingOverlayEnvRecordsOnlyApplied(t *testing.T) {
 		}
 	}
 }
+
+func TestOverlaySkipMountsDerivedFromMountinfo(t *testing.T) {
+	origProc := procRoot
+	defer func() { procRoot = origProc }()
+	procRoot = t.TempDir()
+
+	uid := uint32(os.Getuid())
+	starterDir := setupFakeProc(t, procRoot, 300, 1, "starter-suid", uid)
+	payloadDir := setupFakeProc(t, procRoot, 301, 300, "python3", uid)
+	fuseDir := setupFakeProc(t, procRoot, 302, 300, "fuse-overlayfs", uid)
+
+	upperRel := "var/lib/apptainer/mnt/session/tmpfs/upper"
+	upperHost := filepath.Join(starterDir, "root", upperRel)
+	if err := os.MkdirAll(filepath.Join(upperHost, "tmp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(upperHost, "tmp", "payload.dat"), []byte("1234567890"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fuseDir, "cmdline"), []byte("fuse-overlayfs\x00-o\x00lowerdir=/lower,upperdir=/"+upperRel+",workdir=/work\x00/merged\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	starterMountinfo := "20 1 0:30 / / rw - tmpfs tmpfs rw\n" +
+		"22 20 0:32 / /var/lib/apptainer/mnt/session/tmpfs rw - tmpfs tmpfs rw\n"
+	if err := os.WriteFile(filepath.Join(starterDir, "mountinfo"), []byte(starterMountinfo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: --no-mount tmp (no separate /tmp mount in payload mountinfo) -> /tmp is preserved.
+	noTmpMountinfo := "1914 1730 0:115 / / rw - fuse fuse rw,user_id=1001\n"
+	if err := os.WriteFile(filepath.Join(payloadDir, "mountinfo"), []byte(noTmpMountinfo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := inspectOverlay(301, 300, &launchRecord{ContainerArgs: []string{"--writable-tmpfs"}})
+	if err != nil {
+		t.Fatalf("no-mount tmp inspectOverlay: %v", err)
+	}
+	if slices.Contains(spec.SkipMounts, "/tmp") || spec.UpperBytes != 10 {
+		t.Fatalf("expected /tmp NOT skipped and UpperBytes=10, got skips=%v bytes=%d", spec.SkipMounts, spec.UpperBytes)
+	}
+
+	// Case 2: default Apptainer (`mount tmp = yes`, separate /tmp mount) -> /tmp is skipped.
+	withTmpMountinfo := noTmpMountinfo + "1915 1914 0:116 / /tmp rw - tmpfs tmpfs rw\n"
+	if err := os.WriteFile(filepath.Join(payloadDir, "mountinfo"), []byte(withTmpMountinfo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spec, err = inspectOverlay(301, 300, &launchRecord{ContainerArgs: []string{"--writable-tmpfs"}})
+	if err != nil {
+		t.Fatalf("with-tmp inspectOverlay: %v", err)
+	}
+	if !slices.Contains(spec.SkipMounts, "/tmp") || spec.UpperBytes != 0 {
+		t.Fatalf("expected /tmp skipped and UpperBytes=0, got skips=%v bytes=%d", spec.SkipMounts, spec.UpperBytes)
+	}
+}
+
+func TestKernelOverlayWithoutUserXattrRefusesUnverifiableSubdir(t *testing.T) {
+	origProc, origCap := procRoot, hasCapSysAdminFn
+	defer func() {
+		procRoot = origProc
+		hasCapSysAdminFn = origCap
+	}()
+	procRoot = t.TempDir()
+	hasCapSysAdminFn = func() bool { return false }
+
+	uid := uint32(os.Getuid())
+	starterDir := setupFakeProc(t, procRoot, 300, 1, "starter-suid", uid)
+	payloadDir := setupFakeProc(t, procRoot, 301, 300, "python3", uid)
+	upperRel := "var/lib/apptainer/mnt/session/tmpfs/upper"
+	upperHost := filepath.Join(starterDir, "root", upperRel)
+	if err := os.MkdirAll(filepath.Join(upperHost, "etc", "conf.d"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	kernelNoUserXattr := "1914 1730 0:115 / / rw - overlay overlay rw,lowerdir=/low,upperdir=/" + upperRel + ",workdir=/work\n"
+	if err := os.WriteFile(filepath.Join(payloadDir, "mountinfo"), []byte(kernelNoUserXattr), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := inspectOverlay(301, 300, &launchRecord{ContainerArgs: []string{"--writable-tmpfs"}})
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "userxattr") {
+		t.Fatalf("kernel overlay without userxattr/CAP_SYS_ADMIN: got %v, want FailedPrecondition mentioning userxattr", err)
+	}
+
+	// With userxattr enabled, unprivileged inspection succeeds.
+	kernelWithUserXattr := "1914 1730 0:115 / / rw - overlay overlay rw,lowerdir=/low,upperdir=/" + upperRel + ",workdir=/work,userxattr\n"
+	if err := os.WriteFile(filepath.Join(payloadDir, "mountinfo"), []byte(kernelWithUserXattr), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := inspectOverlay(301, 300, &launchRecord{ContainerArgs: []string{"--writable-tmpfs"}})
+	if err != nil || spec == nil || spec.KernelNoUserXattr {
+		t.Fatalf("kernel overlay with userxattr: spec=%+v err=%v", spec, err)
+	}
+}
