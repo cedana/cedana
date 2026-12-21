@@ -72,7 +72,7 @@ type Agent struct {
 	send           func(*apiv1.NodeMessage) error // of the stream held now, one message at a time; nil between streams
 	mu             sync.Mutex                     // guards all below but telling; not held while sending
 	telling        sync.Mutex                     // the spoke hears what the node can checkpoint in order; taken before mu
-	cancels        map[string]context.CancelFunc
+	cancels        map[string]context.CancelCauseFunc
 	checkpointable []string // what the node last said it can checkpoint; nil when its platform does not say
 	seq            uint64   // of the last report
 	unacked        map[uint64]*unacked
@@ -184,7 +184,7 @@ func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, 
 	a.mu.Lock()
 	a.send = send
 	if a.cancels == nil {
-		a.cancels = map[string]context.CancelFunc{}
+		a.cancels = map[string]context.CancelCauseFunc{}
 	}
 	again := a.keptReports()
 	a.mu.Unlock()
@@ -217,18 +217,18 @@ func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, 
 		case work.GetCancel():
 			a.mu.Lock()
 			if cancel := a.cancels[id]; cancel != nil {
-				cancel()
+				cancel(errCancelled)
 			}
 			a.mu.Unlock()
 		case work.HasStorage():
 			go a.storage(storageCtx, work.GetStorage(), send)
 		case work.HasCheckpoint():
-			opCtx, cancel := context.WithCancel(ctx)
+			opCtx, cancel := context.WithCancelCause(ctx)
 			a.mu.Lock()
 			a.cancels[id] = cancel
 			a.mu.Unlock()
 			go func() {
-				defer cancel()
+				defer cancel(nil)
 				a.checkpoint(opCtx, work.GetOperation(), work.GetCheckpoint())
 				a.mu.Lock()
 				delete(a.cancels, id)
@@ -365,6 +365,10 @@ func Failed(reason apiv1.FailureReason, format string, a ...any) error {
 	return &failure{reason, fmt.Errorf(format, a...)}
 }
 
+// errCancelled is why a checkpoint's context ends when the spoke cancels its operation, as
+// against the stream it came on breaking.
+var errCancelled = errors.New("cancelled")
+
 // checkpoint dumps this node's tasks of the execution and reports the outcome.
 func (a *Agent) checkpoint(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork) {
 	dumps, stages, err := a.Dumper.Dump(ctx, op, work)
@@ -380,20 +384,22 @@ func (a *Agent) finish(ctx context.Context, op *apiv1.Operation, work *apiv1.Che
 	report.SetCheckpointId(work.GetCheckpointId())
 	report.SetStages(stages)
 	report.SetStorageMetrics(storageMetrics(dumps))
-	report.SetState(apiv1.OperationState_OPERATION_STATE_SUCCEEDED)
-	if err != nil {
+	switch {
+	case err == nil:
+		report.SetState(apiv1.OperationState_OPERATION_STATE_SUCCEEDED)
+		log.Info().Int("tasks", len(dumps)).Msg("checkpoint written")
+	case errors.Is(context.Cause(ctx), errCancelled):
+		// Asked for, so not a failure: ended like a cancelled restore, with no reason or message.
+		report.SetState(apiv1.OperationState_OPERATION_STATE_CANCELLED)
+		log.Info().Msg("checkpoint cancelled")
+	default:
 		report.SetState(apiv1.OperationState_OPERATION_STATE_FAILED)
 		report.SetFailureReason(apiv1.FailureReason_FAILURE_REASON_INTERNAL)
 		if f := (*failure)(nil); errors.As(err, &f) {
 			report.SetFailureReason(f.reason)
 		}
-		if ctx.Err() != nil {
-			report.SetState(apiv1.OperationState_OPERATION_STATE_CANCELLED)
-		}
 		report.SetMessage(err.Error())
 		log.Error().Err(err).Msg("checkpoint failed")
-	} else {
-		log.Info().Int("tasks", len(dumps)).Msg("checkpoint written")
 	}
 	if c := a.written(ctx, op, work, dumps, err != nil); c != nil {
 		a.report(apiv1.NodeMessage_builder{Checkpoint: c}.Build())

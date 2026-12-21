@@ -211,3 +211,30 @@ func TestScanStreams(t *testing.T) {
 		t.Error("missing final page")
 	}
 }
+
+// A dumper that holds until its checkpoint is cancelled.
+type heldDump struct{}
+
+func (heldDump) Dump(ctx context.Context, _ *apiv1.Operation, _ *apiv1.CheckpointWork) ([]Dumped, []*apiv1.Stage, error) {
+	<-ctx.Done()
+	return nil, nil, ctx.Err()
+}
+
+func TestCheckpointCancelled(t *testing.T) {
+	a := &Agent{Daemon: noStorage{}, Dumper: heldDump{}, Node: "c1"}
+	s, done := serve(a)
+	s.wait(t, 1)
+	op := apiv1.Operation_builder{Id: "op-1", State: apiv1.OperationState_OPERATION_STATE_RUNNING}.Build()
+	s.work <- apiv1.Work_builder{Operation: op, Checkpoint: apiv1.CheckpointWork_builder{CheckpointId: "c-1"}.Build()}.Build()
+	s.work <- apiv1.Work_builder{Operation: op, Cancel: proto.Bool(true)}.Build()
+	var got *apiv1.Operation
+	for n := 2; got == nil; n++ {
+		got = s.wait(t, n)[n-1].GetOperation()
+	}
+	if got.GetState() != apiv1.OperationState_OPERATION_STATE_CANCELLED ||
+		got.GetFailureReason() != apiv1.FailureReason_FAILURE_REASON_UNSPECIFIED || got.GetMessage() != "" {
+		t.Errorf("a cancel is not a failure: %v, %v, %q", got.GetState(), got.GetFailureReason(), got.GetMessage())
+	}
+	close(s.stop)
+	<-done
+}
