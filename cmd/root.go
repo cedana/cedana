@@ -60,7 +60,7 @@ func init() {
 	rootCmd.PersistentFlags().
 		BoolP(flags.ProfilingFlag.Full, flags.ProfilingFlag.Short, false, "enable profiling/show profiling data")
 	rootCmd.PersistentFlags().
-		StringP(flags.ProfilingPathFlag.Full, flags.ProfilingPathFlag.Short, "", "path to write profiling JSON to (if enabled)")
+		StringP(flags.ProfilingPathFlag.Full, flags.ProfilingPathFlag.Short, "", "path to write profiling JSON to")
 
 	// Bind to config
 	viper.BindPFlag("protocol", rootCmd.PersistentFlags().Lookup(flags.ProtocolFlag.Full))

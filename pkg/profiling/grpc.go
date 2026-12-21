@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/keys"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -14,13 +13,10 @@ import (
 
 const PROFILING_METADATA_KEY = "profiling-bin" // bin is required by gRPC when sending binary data
 
-// Sets the profiler data from the context as a trailer in the response.
+// Sets the profiler data from the context as a trailer in the response. Always: callers use it for
+// the operation's stages, and show it only if they profile.
 func UnaryProfiler() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if !config.Global.Profiling.Enabled {
-			return handler(ctx, req)
-		}
-
 		name := filepath.Base(strings.ToLower(info.FullMethod))
 
 		childCtx, end := StartTiming(ctx, name)

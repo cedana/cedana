@@ -37,13 +37,11 @@ func New(ctx context.Context, description ...any) (*Cedana, error) {
 			metrics.ResourceAttributes(plugins.InstalledVersionAttributes(pluginManager))...)
 	}
 
-	// After the exporter is set up, or the root span is the no-op provider's, and lost
-	if config.Global.Profiling.Enabled {
-		var end func()
-		ctx, end = profiling.StartTiming(ctx, description...)
-		stop := cancel
-		cancel = func() { end(); stop() } // the root span ends before the exporter shuts down
-	}
+	// After the exporter is set up, or the root span is the no-op provider's, and lost. Always
+	// timed, as the spans are the operation's trace; Profiling.Enabled only decides whether to show it.
+	ctx, end := profiling.StartTiming(ctx, description...)
+	stop := cancel
+	cancel = func() { end(); stop() } // the root span ends before the exporter shuts down
 
 	gpuManager, err := gpu.NewSimpleManager(ctx, wg, pluginManager)
 	if err != nil {

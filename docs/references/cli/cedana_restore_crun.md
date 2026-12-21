@@ -48,7 +48,7 @@ cedana restore crun [flags]
   -p, --path string             path of dump
       --pid-file string         file to write PID to
       --profiling               enable profiling/show profiling data
-      --profiling-path string   path to write profiling JSON to (if enabled)
+      --profiling-path string   path to write profiling JSON to
       --protocol string         protocol to use (TCP, UNIX, VSOCK)
       --result-file string      with --no-server, write the restore result (RestoreResp) as JSON to this file once restored, before the restored process exits
       --shell-job               process is not session leader (shell job)

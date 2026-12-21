@@ -31,7 +31,7 @@ cedana dump process <PID> [flags]
       --name string             name of the dump
       --no-server               run without server
       --profiling               enable profiling/show profiling data
-      --profiling-path string   path to write profiling JSON to (if enabled)
+      --profiling-path string   path to write profiling JSON to
       --protocol string         protocol to use (TCP, UNIX, VSOCK)
       --result-file string      write the dump result (DumpResp) as JSON to this file
       --shell-job               process is not session leader (shell job)

@@ -118,13 +118,13 @@ type (
 	}
 
 	Profiling struct {
-		// Enabled sets whether to enable and show profiling information
+		// Enabled sets whether to show profiling information (timings are always recorded, as the operation's spans)
 		Enabled bool `json:"enabled" key:"enabled" yaml:"enabled" mapstructure:"enabled"`
 		// Detailed sets whether to show detailed profiling information
 		Detailed bool `json:"detailed" key:"detailed" yaml:"detailed" mapstructure:"detailed"`
 		// Precision sets the time precision when printing profiling information (auto, ns, us, ms, s)
 		Precision string `json:"precision" key:"precision" yaml:"precision" mapstructure:"precision"`
-		// Path is a file to also write profiling data to as JSON (if enabled)
+		// Path is a file to also write profiling data to as JSON (whether or not Enabled)
 		Path string `json:"path" key:"path" yaml:"path" mapstructure:"path"`
 	}
 

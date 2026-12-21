@@ -48,7 +48,7 @@ cedana completion zsh [flags]
       --init-config             initialize config file with defaults and env var overrides
       --merge-config            same as --init-config but does not overwrite existing config file, only merges new values into it
       --profiling               enable profiling/show profiling data
-      --profiling-path string   path to write profiling JSON to (if enabled)
+      --profiling-path string   path to write profiling JSON to
       --protocol string         protocol to use (TCP, UNIX, VSOCK)
 ```
 

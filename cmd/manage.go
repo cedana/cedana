@@ -11,7 +11,6 @@ import (
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/flags"
 	"github.com/cedana/cedana/pkg/keys"
-	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/spf13/cobra"
 )
 
@@ -99,12 +98,7 @@ var manageCmd = &cobra.Command{
 			return err
 		}
 
-		if config.Global.Profiling.Enabled && data != nil {
-			profiling.Print(data, features.Theme())
-			if config.Global.Profiling.Path != "" {
-				profiling.WriteJSON(config.Global.Profiling.Path, data)
-			}
-		}
+		showProfiling(data)
 
 		for _, message := range resp.GetMessages() {
 			fmt.Println(message)

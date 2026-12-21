@@ -33,7 +33,9 @@ func withOCIRuntime(opts types.Opts, runtime string, annotations map[string]stri
 	ociRuntime := plugin.BinaryPaths()[0]
 
 	cfg := config.Global
-	cfg.Profiling.Enabled = false // NOTE: inner cedana shares the container's stdio, so would print profiling data into it
+	// NOTE: inner cedana shares the container's stdio, so would print profiling data into it, and
+	// would write the daemon's profiling JSON over the daemon's own
+	cfg.Profiling.Enabled, cfg.Profiling.Path = false, ""
 	configJson, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, nil, status.Errorf(codes.Internal, "failed to marshal config: %v", err)

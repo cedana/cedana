@@ -2,10 +2,6 @@ package types
 
 // Defines the types and functions used to create and manage server adapters, and middleware.
 
-import (
-	"github.com/cedana/cedana/pkg/config"
-)
-
 type (
 	// An adapter is a function that takes a Handler and returns a new Handler
 	Adapter[H any] func(H) H
@@ -14,13 +10,11 @@ type (
 	Middleware[H any] []Adapter[H]
 )
 
-// With applies the given middleware to the handler.
-// When profiling is enabled, a timing profiler is added to the middleware chain.
+// With applies the given middleware to the handler, with a timing profiler between each adapter.
+// Timings are always recorded: they are the operation's spans and stages, whether or not
+// profiling data is shown.
 func (h Handler[REQ, RESP]) With(middleware ...Adapter[Handler[REQ, RESP]]) Handler[REQ, RESP] {
-	if config.Global.Profiling.Enabled {
-		return adaptedWithProfiler(h, Timer, middleware...)
-	}
-	return adapted(h, middleware...)
+	return adaptedWithProfiler(h, Timer, middleware...)
 }
 
 //////////////////////////

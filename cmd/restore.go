@@ -19,7 +19,6 @@ import (
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/flags"
 	"github.com/cedana/cedana/pkg/keys"
-	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/style"
 	"github.com/cedana/cedana/pkg/utils"
 
@@ -229,15 +228,7 @@ var restoreCmd = &cobra.Command{
 			}
 
 			data := cedana.Finalize()
-			if config.Global.Profiling.Enabled && data != nil {
-				profiling.Print(data, features.Theme())
-				if config.Global.Profiling.Path != "" {
-					if err := profiling.WriteJSON(config.Global.Profiling.Path, data); err != nil {
-						// The restored application's exit status stands; just say the data is lost.
-						fmt.Fprintf(os.Stderr, "cedana: writing profiling data to %s failed: %v\n", config.Global.Profiling.Path, err)
-					}
-				}
-			}
+			showProfiling(data)
 
 			os.Exit(<-code)
 		} else {
@@ -253,12 +244,7 @@ var restoreCmd = &cobra.Command{
 				return err
 			}
 
-			if config.Global.Profiling.Enabled && data != nil {
-				profiling.Print(data, features.Theme())
-				if config.Global.Profiling.Path != "" {
-					profiling.WriteJSON(config.Global.Profiling.Path, data)
-				}
-			}
+			showProfiling(data)
 
 			writeChecksumFile(cmd, resp.GetChecksum())
 
