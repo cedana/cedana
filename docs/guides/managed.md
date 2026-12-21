@@ -52,7 +52,7 @@ cedana manage --upcoming <type> ...
 
 Where `<type>` can be `process`, `containerd`, `podman`, `runc`, `crun`, etc. See [features](../get-started/features.md) for all plugins that support managing upcoming jobs. The manage command will block and wait for the process/container to become available.
 
-For example, to manage an existing runc container:
+For example, to manage an upcoming runc container:
 
 ```sh
 cedana manage --upcoming runc <container-id> [args...]
@@ -60,7 +60,7 @@ cedana manage --upcoming runc <container-id> [args...]
 
 ## List managed jobs
 
-The subcommand `cedana job` has many subcommands such as `list`, `kill`,m `delete`, etc. Check the [CLI reference](../references/cli/cedana_job.md) for all available subcommands.
+The subcommand `cedana job` has many subcommands such as `list`, `kill`, `delete`, etc. Check the [CLI reference](../references/cli/cedana_job.md) for all available subcommands.
 
 ```sh
 cedana job list

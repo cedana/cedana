@@ -14,7 +14,7 @@ The design mostly follows what's illustrated below. Below is a simplified runtim
 
 ## Features
 
-Symbols that can be exported by a plugin are well-typed and are defined in `pkg/features/supported.go`. A `feature` implements a convenient method called `IfAvailable(do func(), filter ...string)`, which is the _only_ method you will ever need to access a feature exported by a plugin. An example usage:
+Symbols that can be exported by a plugin are well-typed and are defined in `pkg/features/supported.go`. A `feature` implements a convenient method called `IfAvailable(do func(pluginName string, sym T) error, filter ...string) error`, which is the _only_ method you will ever need to access a feature exported by a plugin. An example usage:
 
 {% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/3a6a8000e207f7480dbda977eb9181f09b514cc4/internal/cedana/dump.go#L98-L104" %}
 

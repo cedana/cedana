@@ -8,11 +8,10 @@ Real benefits of streaming are realized only when checkpointing and restoring to
 
 ## Prerequisites
 
-1. Create an account with Cedana, to get access to the streamer plugin. See [authentication](../get-started/authentication.md).
-2. Set the Cedana URL & authentication token in the [configuration](../get-started/configuration.md).
-3. Install the streamer plugin with `sudo cedana plugin install streamer`.
-4. Ensure the daemon is running, see [installation](../get-started/installation.md).
-5. Do a health check to ensure the plugin is ready, see [health checks](../get-started/health.md).
+1. A connection to a spoke, which released plugins come through (see [authentication](../get-started/authentication.md)): on Kubernetes the chart sets it, and on a single machine its installer.
+2. Install the streamer plugin with `sudo cedana plugin install streamer`.
+3. Ensure the daemon is running, see [installation](../get-started/installation.md).
+4. Do a health check to ensure the plugin is ready, see [health checks](../get-started/health.md).
 
 ## Checkpoint
 
@@ -56,7 +55,7 @@ The daemon simply reads/writes from the filesystem. This is also the case for st
 
 ## Enable by default
 
-To enable streaming by default, set the `Checkpoint.Stream` field in the [configuration](../get-started/configuration.md) to the desired number of parallel streams. Zero means no streaming.
+To enable streaming by default, set the `Checkpoint.Streams` field in the [configuration](../get-started/configuration.md) to the desired number of parallel streams. Zero means no streaming.
 
 {% hint style="info" %}
 For all available CLI options, see [CLI reference](../references/cli/cedana.md). Directly interacting with daemon is also possible through gRPC, see [API reference](../references/api.md).

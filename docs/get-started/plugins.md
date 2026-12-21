@@ -25,7 +25,7 @@ k8s         32 MiB  installed  v0.9.239             v0.9.239           2 hours a
 gpu         32 MiB  available                       v0.4.7             2 minutes ago
 streamer    1 MiB   available                       v0.0.6             9 days ago
 
-8 installed, 0 available
+6 installed, 2 available
 ```
 
 This will show you all the plugins that are available, installed, or outdated.
@@ -59,10 +59,10 @@ k8s         32 MiB  installed  v0.9.239             local              2 hours a
 gpu         32 MiB  available                       v0.4.7             2 minutes ago
 streamer    1 MiB   available                       v0.0.6             9 days ago
 
-8 installed, 0 available
+6 installed, 2 available
 ```
 
-Notice the `LATEST VERSION` column shows `local` for locally built plugins.
+Notice the `AVAILABLE VERSION` column shows `local` for locally built plugins.
 
 Instead of depending on current directory, you can also specify the paths to search for locally built plugins by setting the `CEDANA_PLUGINS_LOCAL_SEARCH_PATH` (paths are colon-separated just like the `PATH` env var). This is convenient for developers who are working on multiple plugins at once.
 
