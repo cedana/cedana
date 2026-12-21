@@ -8,7 +8,7 @@ If you're using Cedana on an Amazon EKS cluster, you'll likely get higher perfor
 
 ## Prerequisites
 
-1. A connection to Cedana: on Kubernetes, an enrolled cluster (see [authentication](../../get-started/authentication.md)); its nodes reach Cedana Storage through the spoke and need nothing configured.
+1. A connection to Cedana: an enrolled cluster, on Kubernetes or SLURM, or a single machine (see [authentication](../../get-started/authentication.md)); its nodes reach Cedana Storage through the spoke and need nothing configured.
 2. Elsewhere, the connection URL and token in the [configuration](../../get-started/configuration.md).
 3. Install the **storage/cedana** plugin with `sudo cedana plugin install storage/cedana`.
 4. Ensure the daemon is running, see [installation](../../get-started/installation.md).

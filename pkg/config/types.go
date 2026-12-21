@@ -47,9 +47,11 @@ type (
 	}
 
 	Slurm struct {
-		// Unprivileged uses an embedded cedana instance for dump instead of the cedana daemon.
-		// Requires CAP_SYS_PTRACE,CAP_DAC_READ_SEARCH,CAP_CHECKPOINT_RESTORE on the cedana-slurm binary.
-		// Can also be set with CEDANA_SLURM_UNPRIVILEGED=1.
+		// Unprivileged runs each job's monitor as the job's user, dumping with CAP_SYS_PTRACE and
+		// CAP_CHECKPOINT_RESTORE (which cedana-slurm-task holds as file-inheritable capabilities).
+		// When false, the monitor stays root and the checkpoint is given to the job's user, so the
+		// storage must let root write and change ownership. cedana-slurm setup writes it on the SPANK
+		// plugin's plugstack.conf line. Can also be set with CEDANA_SLURM_UNPRIVILEGED=1.
 		Unprivileged bool `json:"unprivileged" key:"unprivileged" yaml:"unprivileged" mapstructure:"unprivileged"`
 		// Spoke is the gRPC address (host:port) of the cluster's spoke, which runs on one compute node.
 		// The node agent connects to it for checkpoint requests
