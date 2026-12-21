@@ -166,19 +166,18 @@ slurm_spoke_api() {
 # its monitor has registered with its node's agent, a moment after it starts: until then the spoke
 # refuses, so this retries for a while.
 checkpoint_slurm_job() {
-    local job="$1" timeout="${2:-60}" waited=0 out
+    local job="$1" deadline=$((SECONDS + ${2:-60})) out
     while :; do
         if out="$(slurm_spoke_api POST /operations:checkpoint "{\"workload_id\": \"$job\"}" 2>&1)"; then
             jq -r '.id' <<<"$out"
             return 0
         fi
-        if [ "$waited" -ge "$timeout" ]; then
+        if [ "$SECONDS" -ge "$deadline" ]; then
             error_log "The spoke did not checkpoint job $job: $out"
             return 1
         fi
         debug_log "Checkpoint of job $job refused, retrying: $out"
         sleep 3
-        waited=$((waited + 3))
     done
 }
 
@@ -189,8 +188,9 @@ slurm_operation() {
 
 # Waits for an operation to succeed; fails as soon as it ends otherwise.
 wait_for_slurm_operation() {
-    local id="$1" timeout="${2:-300}" waited=0 op state
-    while [ "$waited" -lt "$timeout" ]; do
+    local id="$1" timeout="${2:-300}" op state
+    local deadline=$((SECONDS + timeout))
+    while [ "$SECONDS" -lt "$deadline" ]; do
         if op="$(slurm_operation "$id" 2>&1)"; then
             state="$(jq -r '.state // empty' <<<"$op")"
             case "$state" in
@@ -205,7 +205,6 @@ wait_for_slurm_operation() {
             esac
         fi
         sleep 3
-        waited=$((waited + 3))
     done
     error_log "Operation $id did not end within ${timeout}s (state ${state:-unknown})"
     [ -n "${op:-}" ] && echo "$op" >&2
