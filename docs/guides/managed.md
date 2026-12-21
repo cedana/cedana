@@ -36,7 +36,7 @@ The Cedana daemon is designed to manage the entire lifecycle of a process/contai
 
 Managed processes/containers are those that are spawned using `cedana run` ([CLI reference](../references/cli/cedana_run.md)). This command creates a managed job, which can be checkpointed and restored using `cedana dump job` and `cedana restore job` subcommands.
 
-<figure><picture><source srcset="../.gitbook/assets/daemon-jobs-dark.png" media="(prefers-color-scheme: dark)"><img src="../.gitbook/assets/daemon-jobs-light.png" alt="Output of cedana ps: five managed jobs with their type, PID, status, GPU use and log"></picture><figcaption></figcaption></figure>
+<figure><picture><source srcset="../.gitbook/assets/daemon-jobs-dark.gif" media="(prefers-color-scheme: dark)"><img src="../.gitbook/assets/daemon-jobs-light.gif" alt="Output of cedana ps: five managed jobs with their type, PID, status, GPU use and log"></picture><figcaption></figcaption></figure>
 
 By default, jobs are stored in a local DB (in `/tmp`). You may set the `db.path` in [configuration](../get-started/configuration.md) to change the path to persist it across restarts. If you're authenticated, you may set the `db.remote` to `true` in [configuration](../get-started/configuration.md) to use a remote DB at your specified Cedana endpoint instead.
 

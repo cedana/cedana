@@ -34,7 +34,7 @@ layout:
 
 The design mostly follows what's illustrated below. Below is a simplified runtime view of invoking `cedana dump runc ...`:
 
-<figure><picture><source srcset="../.gitbook/assets/daemon-architecture-dark.png" media="(prefers-color-scheme: dark)"><img src="../.gitbook/assets/daemon-architecture-light.png" alt="Cedana&#x27;s plugin architecture: cedana dump runc from the CLI through the runc plugin and the daemon to CRIU, and the adapter chain inside the daemon"></picture><figcaption><p>Cedana's plugin architecture</p></figcaption></figure>
+<figure><picture><source srcset="../.gitbook/assets/daemon-architecture-dark.gif" media="(prefers-color-scheme: dark)"><img src="../.gitbook/assets/daemon-architecture-light.gif" alt="Cedana&#x27;s plugin architecture: cedana dump runc from the CLI through the runc plugin and the daemon to CRIU, and the adapter chain inside the daemon"></picture><figcaption><p>Cedana's plugin architecture</p></figcaption></figure>
 
 1. The subcommand `cedana dump runc ...` is only available if the runc plugin is exporting the `DumpCmd` symbol (check `plugins/runc/main.go`). The runc plugin only sets the _specific_ flags it needs (such as `--id`, `--root`), while the parent cmd handles all the common flags, and sending the request to the daemon.
 2. The daemon receives the request, and runs it through a list of adapters, before finally sending it to CRIU. If the request's `type` is `runc`, it will use the `DumpMiddleware` exported by the runc plugin and plug it in the adapter chain. See `internal/cedana/dump.go`:
