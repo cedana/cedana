@@ -63,6 +63,12 @@ func fakeNsenter(mode string) int {
 	} {
 		rec.Env[k] = os.Getenv(k)
 	}
+	// Package init() claims CEDANA_NSENTER_BROKER_FD, marks it CLOEXEC, and unsets the env var.
+	if brokerCallFD >= 3 {
+		rec.Env["CEDANA_NSENTER_BROKER_FD"] = strconv.Itoa(brokerCallFD)
+	} else {
+		rec.Env["CEDANA_NSENTER_BROKER_FD"] = os.Getenv("CEDANA_NSENTER_BROKER_FD")
+	}
 	pgid, _ := unix.Getpgid(0)
 	rec.PgidEqPid = (pgid == os.Getpid())
 	conn, err := net.FileConn(os.NewFile(uintptr(swrkFD), "srv"))
@@ -166,18 +172,18 @@ func readNsenterRecord(t *testing.T, path string) nsenterRecord {
 }
 
 func TestNsenterLauncherCommandAndReqTypes(t *testing.T) {
-	l := newNsenterLauncher("/usr/libexec/cedana/cedana-nsenter", 1234, "/host/ckpt", []string{"mnt"}, nil)
+	l := newNsenterLauncher("/usr/libexec/cedana/cedana-slurm-task", 1234, "/host/ckpt", []string{"mnt"}, nil)
 	bin, args := l.swrkCommand(3)
-	if bin != "/usr/libexec/cedana/cedana-nsenter" {
+	if bin != "/usr/libexec/cedana/cedana-slurm-task" {
 		t.Fatalf("bin=%q", bin)
 	}
-	wantPhase1 := []string{"1234", "/host/ckpt", "--", "swrk", "3"}
+	wantPhase1 := []string{"nsenter", "1234", "/host/ckpt", "--", "swrk", "3"}
 	if !slices.Equal(args, wantPhase1) {
 		t.Fatalf("phase1 args=%v want %v", args, wantPhase1)
 	}
 
 	nsSpec := &namespaceSpec{PID: true, ContainerRootPID: 30, Fakeroot: true}
-	l2 := newNsenterLauncher("/usr/libexec/cedana/cedana-nsenter", 1234, "/host/ckpt", []string{"user", "net", "ipc", "uts", "pid", "mnt"}, nsSpec)
+	l2 := newNsenterLauncher("/usr/libexec/cedana/cedana-slurm-task", 1234, "/host/ckpt", []string{"user", "net", "ipc", "uts", "pid", "mnt"}, nsSpec)
 	if l2.targetPIDOverride != 30 {
 		t.Fatalf("targetPIDOverride=%d want 30", l2.targetPIDOverride)
 	}
@@ -185,7 +191,7 @@ func TestNsenterLauncherCommandAndReqTypes(t *testing.T) {
 		t.Fatal("expected launcher to report entered namespaces")
 	}
 	_, args = l2.swrkCommand(4)
-	wantPhase2 := []string{"1234", "/host/ckpt", "user,net,ipc,uts,pid,mnt", "--", "swrk", "4"}
+	wantPhase2 := []string{"nsenter", "1234", "/host/ckpt", "user,net,ipc,uts,pid,mnt", "--", "swrk", "4"}
 	if !slices.Equal(args, wantPhase2) {
 		t.Fatalf("phase2 args=%v want %v", args, wantPhase2)
 	}
@@ -194,6 +200,29 @@ func TestNsenterLauncherCommandAndReqTypes(t *testing.T) {
 	}
 	if !isWrappedReqType(criu_proto.CriuReqType_DUMP) || !isWrappedReqType(criu_proto.CriuReqType_PRE_DUMP) || !isWrappedReqType(criu_proto.CriuReqType_RESTORE) {
 		t.Fatal("DUMP, PRE_DUMP, and RESTORE must be wrapped")
+	}
+}
+
+func TestNsenterLauncherForwardsBrokerFD(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+
+	origFD := brokerCallFD
+	brokerCallFD = int(r.Fd())
+	defer func() { brokerCallFD = origFD }()
+
+	c, ckpt, record := fakeWrapped(t, "dump")
+	opts := &criu_proto.CriuOpts{ImagesDir: proto.String(ckpt)}
+	if _, err := c.Dump(context.Background(), opts, nil); err != nil {
+		t.Fatalf("Dump with broker fd: %v", err)
+	}
+	rec := readNsenterRecord(t, record)
+	if rec.Env["CEDANA_NSENTER_BROKER_FD"] != "7" {
+		t.Fatalf("CEDANA_NSENTER_BROKER_FD=%q, want 7 (env=%v)", rec.Env["CEDANA_NSENTER_BROKER_FD"], rec.Env)
 	}
 }
 

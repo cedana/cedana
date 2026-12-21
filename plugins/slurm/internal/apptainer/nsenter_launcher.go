@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -27,7 +28,35 @@ var (
 	// nsenterTermGrace is how long pre-handoff cancel waits after SIGTERM before
 	// escalating to SIGKILL on the wrapper's process group (-pgid).
 	nsenterTermGrace = 2 * time.Second
+
+	brokerOnce   sync.Once
+	brokerCallFD = -1
 )
+
+func init() {
+	// Claim CEDANA_NSENTER_BROKER_FD at package init and immediately mark it CLOEXEC
+	// (and unset the env var) so LaunchHolder / apptainer / GPU children never inherit it.
+	claimBrokerFD()
+}
+
+func claimBrokerFD() int {
+	brokerOnce.Do(func() {
+		raw := os.Getenv("CEDANA_NSENTER_BROKER_FD")
+		if raw == "" {
+			return
+		}
+		_ = os.Unsetenv("CEDANA_NSENTER_BROKER_FD")
+		fd, err := strconv.Atoi(raw)
+		if err != nil || fd < 3 {
+			return
+		}
+		if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC); err != nil {
+			return
+		}
+		brokerCallFD = fd
+	})
+	return brokerCallFD
+}
 
 // nsenterLauncher is a pkg/criu.SwrkLauncher adapter that spawns criu swrk
 // inside an Apptainer container's namespaces via cedana-nsenter.
@@ -85,6 +114,7 @@ func (l *nsenterLauncher) nsCSV() string {
 
 func (l *nsenterLauncher) swrkCommand(swrkFD int) (string, []string) {
 	args := []string{
+		"nsenter",
 		strconv.Itoa(l.targetPID),
 		l.hostCkptDir,
 	}
@@ -127,6 +157,7 @@ func (l *nsenterLauncher) Open(reqType criu_proto.CriuReqType, swrkFD int) (criu
 		confFD:   swrkFD + 2,
 		rootFD:   swrkFD + 3,
 		reportFD: -1,
+		brokerFD: -1,
 	}
 	dirFD, err := unix.Open(l.hostCkptDir, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -145,12 +176,23 @@ func (l *nsenterLauncher) Open(reqType criu_proto.CriuReqType, swrkFD int) (criu
 		return nil, fmt.Errorf("open root placeholder: %w", err)
 	}
 	s.rootPlaceholder = rootPlaceholder
+	nextFD := swrkFD + 4
 	if reqType == criu_proto.CriuReqType_RESTORE {
 		if s.reportR, s.reportW, err = os.Pipe(); err != nil {
 			s.Close()
 			return nil, err
 		}
-		s.reportFD = swrkFD + 4
+		s.reportFD = nextFD
+		nextFD++
+	}
+	if bfd := claimBrokerFD(); bfd >= 3 {
+		dupFD, err := unix.FcntlInt(uintptr(bfd), unix.F_DUPFD_CLOEXEC, 3)
+		if err != nil {
+			s.Close()
+			return nil, fmt.Errorf("dup nsenter broker fd %d: %w", bfd, err)
+		}
+		s.brokerCall = os.NewFile(uintptr(dupFD), "cedana-nsenter-broker")
+		s.brokerFD = nextFD
 	}
 	return s, nil
 }
@@ -171,9 +213,10 @@ type nsenterSession struct {
 	ckptDir                          *os.File // O_PATH of hostCkptDir; cedana-nsenter replaces with host ckpt fd
 	conf                             *os.File // memfd for CRIU configuration, sealed before RPC send
 	rootPlaceholder                  *os.File // /dev/null placeholder reserving rootFD slot for cedana-nsenter
-	reportR                          *os.File // read end of host PID pipe, RESTORE only
-	reportW                          *os.File
-	ckptFD, confFD, rootFD, reportFD int
+	reportR                                    *os.File // read end of host PID pipe, RESTORE only
+	reportW                                    *os.File
+	brokerCall                                 *os.File // dup of CEDANA_NSENTER_BROKER_FD when brokered
+	ckptFD, confFD, rootFD, reportFD, brokerFD int
 
 	proc      *os.Process
 	wrapState atomic.Int32
@@ -193,6 +236,10 @@ func (s *nsenterSession) Command() criu_client.SwrkCommand {
 		env = append(env, fmt.Sprintf("CEDANA_NSENTER_REPORT_FD=%d", s.reportFD))
 		extra = append(extra, s.reportW)
 	}
+	if s.brokerFD >= 0 && s.brokerCall != nil {
+		env = append(env, fmt.Sprintf("CEDANA_NSENTER_BROKER_FD=%d", s.brokerFD))
+		extra = append(extra, s.brokerCall)
+	}
 	// The wrapper of a restore becomes the parent of the restored payload and must outlive
 	// the request context and parent thread once the host PID is reported. Setpgid places
 	// cedana-nsenter in its own process group for pre-handoff SIGKILL escalation (-pgid).
@@ -207,7 +254,7 @@ func (s *nsenterSession) Command() criu_client.SwrkCommand {
 }
 
 func (s *nsenterSession) closeChildCopies() {
-	for _, f := range []**os.File{&s.ckptDir, &s.rootPlaceholder, &s.reportW} {
+	for _, f := range []**os.File{&s.ckptDir, &s.rootPlaceholder, &s.reportW, &s.brokerCall} {
 		if *f != nil {
 			(*f).Close()
 			*f = nil

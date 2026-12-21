@@ -134,7 +134,6 @@ var Registry = []Plugin{
 		Binaries: []Binary{
 			{Name: "cedana-slurm"},
 			{Name: "cedana-slurm-task"},
-			{Name: "cedana-nsenter"},
 			{Name: "cedana-apptainer-helper"},
 		},
 	},

@@ -19,7 +19,7 @@ import (
 
 const (
 	containerSpecFile         = "apptainer_container.json"
-	defaultNsenterPath        = "/usr/libexec/cedana/cedana-nsenter"
+	defaultNsenterPath        = "/usr/libexec/cedana/cedana-slurm-task"
 	defaultApptainerHelperDir = "/usr/libexec/cedana/apptainer-helper"
 	defaultRecordDir          = "/tmp"
 )

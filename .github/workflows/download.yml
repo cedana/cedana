@@ -823,7 +823,6 @@ jobs:
             "cedana-slurm"
             "spank_cedana.so"
             "cedana-slurm-task"
-            "cedana-nsenter"
             "cedana-apptainer-helper"
             "libcedana-apptainer.so"
           )
