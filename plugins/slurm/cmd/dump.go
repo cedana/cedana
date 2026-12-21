@@ -18,7 +18,7 @@ func init() {
 	DumpCmd.PersistentFlags().String(slurm_flags.PidFlag.Full, "", "PID of the job process to dump")
 	DumpCmd.PersistentFlags().String(slurm_flags.ScratchDirFlag.Full, "", "the job's scratch directory pattern, e.g. /scratch/slurm-%j")
 	DumpCmd.PersistentFlags().Uint64(slurm_flags.ScratchDirMaxSizeFlag.Full, 0, "the most bytes of scratch directory contents to carry (default 10 GiB)")
-	DumpCmd.PersistentFlags().Bool(slurm_flags.RequirePostSeizeCredCheckFlag.Full, false, "require post-seize credential verification (always enforced by this engine; rejected by older engines)")
+	DumpCmd.PersistentFlags().Bool(slurm_flags.RequirePostSeizeCredCheckFlag.Full, false, "require post-seize credential verification (requires --no-server; always enforced by this engine and rejected by older engines)")
 }
 
 var DumpCmd = &cobra.Command{
@@ -68,12 +68,18 @@ var DumpCmd = &cobra.Command{
 			ScratchDirMaxSize: scratchDirMaxSize,
 		}}
 
+		noServer, _ := cmd.Flags().GetBool(flags.NoServerFlag.Full)
+		requireCredCheck, _ := cmd.Flags().GetBool(slurm_flags.RequirePostSeizeCredCheckFlag.Full)
+		if requireCredCheck && !noServer {
+			return fmt.Errorf("--%s requires --%s", slurm_flags.RequirePostSeizeCredCheckFlag.Full, flags.NoServerFlag.Full)
+		}
+
 		// A dump in this process: its working files go in a directory of their own, so they can be
 		// told apart from the job's (see the private mounts, in filesystem). Mode 0711: the staging
 		// directory made inside is handed to the job's user, whose GPU controller writes there, so
 		// that user must be able to reach it. Removed when the command is done, as the dump itself
 		// runs after this, in the dump command's PersistentPostRunE.
-		if noServer, _ := cmd.Flags().GetBool(flags.NoServerFlag.Full); noServer {
+		if noServer {
 			removeTempDir, err := slurm_utils.UseOwnTempDir(0o711)
 			if err != nil {
 				return fmt.Errorf("Error creating working directory: %v", err)

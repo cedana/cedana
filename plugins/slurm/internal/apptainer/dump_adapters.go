@@ -73,15 +73,16 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 			details := req.GetDetails().GetSlurm()
 			rec, _, _, err := lookupLaunchForPayload(details.GetPID(), details.GetJobID())
 			if err != nil {
-				// lookupLaunchForPayload only returns an error after recognizing Apptainer
-				// ancestry (e.g., launch/holder record missing or unreadable). Log it and
-				// still enable GPU ancestor lookup so Freeze/Unfreeze (especially Unfreeze
-				// if /tmp was cleaned) can find the outer batch shell's GPU controller;
-				// AttachedAncestor falls back safely to the payload PID if none is attached.
+				// lookupLaunchForPayload can fail either after recognizing Apptainer
+				// ancestry (launch/holder record missing or unreadable) or if /proc/<pid>
+				// could not be read (e.g. process exited). Log it and enable GPU ancestor
+				// lookup so Freeze/Unfreeze (especially Unfreeze if /tmp was cleaned) can
+				// still locate an outer batch shell's GPU controller; AttachedAncestor falls
+				// back safely to the payload PID if no ancestor controller is attached.
 				log.Warn().Err(err).
 					Uint32("pid", details.GetPID()).
 					Uint32("job_id", details.GetJobID()).
-					Msg("Apptainer launch record lookup failed during freeze/unfreeze; enabling GPU ancestor lookup")
+					Msg("Apptainer payload lookup failed during freeze/unfreeze; enabling GPU ancestor lookup")
 				ctx = context.WithValue(ctx, keys.GPU_ATTACHED_ANCESTOR_CONTEXT_KEY, true)
 			} else if rec != nil {
 				ctx = context.WithValue(ctx, keys.GPU_ATTACHED_ANCESTOR_CONTEXT_KEY, true)
