@@ -15,4 +15,8 @@ People in your organization sign in to your Cedana UI with the account Cedana cr
 
 #### A single machine
 
-The daemon on its own needs no account. Plugins from the online registry, Cedana Storage and telemetry need a connection to a spoke, which is set in the [configuration](configuration.md) as the connection URL and token; on Kubernetes the chart sets it.
+A machine installed with an enrollment token (see [installation](installation.md#a-single-machine-as-a-cluster)) is a cluster of one node: it runs its own spoke, which enrolls it, and the daemon reaches Cedana through it.
+
+Who you are on the machine is your Unix user. `cedana machine session` asks the spoke, on its Unix socket `/run/cedana/spoke.sock`, for a session as the user the kernel says you are, and prints it: sign in to the UI with it, or send it as the bearer token to the spoke's API. It lasts 12 hours. root and the members of the groups `sudo` and `wheel` (the spoke's `--admin-groups`) are `cedana-admin`; everyone else may checkpoint, restore and set policies for their own jobs, and see the rest. No Cedana account is needed.
+
+The daemon on its own, without a spoke, needs no account. Plugins from the online registry, Cedana Storage and telemetry need a connection to a spoke, which is set in the [configuration](configuration.md) as the connection URL and token; on Kubernetes the chart sets it, and on a single machine its node agent.

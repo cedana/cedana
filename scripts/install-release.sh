@@ -2,6 +2,11 @@
 set -euo pipefail
 
 # This is a one-shot script to install the current release version of Cedana.
+#
+# With CEDANA_ENROLLMENT_TOKEN, from Cedana's UI, the machine becomes a cluster of one node: it runs
+# its own spoke, which enrolls it with Cedana Cloud and serves its UI on loopback, and Cedana and
+# its plugins install through that spoke. Otherwise Cedana installs through the connection
+# (CEDANA_CONNECTION_URL and CEDANA_CONNECTION_AUTH_TOKEN) to an existing spoke's door.
 
 export APP_NAME="cedana"
 
@@ -19,12 +24,97 @@ else
     export CEDANA_PLUGINS_BUILDS=${CEDANA_PLUGINS_BUILDS:-"release"}
 fi
 
+ARCH=$(uname -m)
+if [[ "$ARCH" == "x86_64" ]]; then
+    ARCH="amd64"
+elif [[ "$ARCH" == "aarch64" ]]; then
+    ARCH="arm64"
+else
+    echo "Error: Unsupported architecture: $ARCH" >&2
+    exit 1
+fi
+
+##################################
+# A single machine: its own spoke #
+##################################
+
+MACHINE=0
+CURL_CA=()
+if [[ -n "${CEDANA_ENROLLMENT_TOKEN:-}" || -s /etc/cedana/enrollment-token ]]; then
+    MACHINE=1
+    CEDANA_URL=${CEDANA_URL:-"https://cloud.cedana.ai"}
+    CEDANA_PROPAGATOR_VERSION=${CEDANA_PROPAGATOR_VERSION:-"latest"}
+    CEDANA_UI_VERSION=${CEDANA_UI_VERSION:-"latest"}
+    mkdir -p /etc/cedana
+    if [[ -n "${CEDANA_ENROLLMENT_TOKEN:-}" ]]; then
+        (umask 077 && printf '%s' "$CEDANA_ENROLLMENT_TOKEN" >/etc/cedana/enrollment-token)
+    fi
+    # The spoke and its UI come from Cedana Cloud for the enrollment token, which the spoke then
+    # enrolls the machine with. Only root reads the token.
+    fetch_cloud() {
+        curl -fSL -H "Authorization: Bearer $(cat /etc/cedana/enrollment-token)" \
+            "${CEDANA_URL}/v1/registry/binaries/$1/file?version=$2&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" -o "$3"
+    }
+    mkdir -p /usr/local/sbin
+    fetch_cloud cedana-spoke "$CEDANA_PROPAGATOR_VERSION" /usr/local/sbin/cedana-spoke.tmp
+    chmod 0755 /usr/local/sbin/cedana-spoke.tmp
+    mv -f /usr/local/sbin/cedana-spoke.tmp /usr/local/sbin/cedana-spoke
+    # The UI, which the spoke serves on loopback: reach it with ssh -L 3000:localhost:3000 <this
+    # machine>, then http://localhost:3000, and sign in with `cedana machine session`.
+    rm -rf /usr/local/share/cedana-ui.new
+    mkdir -p /usr/local/share/cedana-ui.new
+    fetch_cloud cedana-ui.tar.gz "$CEDANA_UI_VERSION" /usr/local/share/cedana-ui.tar.gz.tmp
+    tar -xzf /usr/local/share/cedana-ui.tar.gz.tmp -C /usr/local/share/cedana-ui.new
+    rm -rf /usr/local/share/cedana-ui /usr/local/share/cedana-ui.tar.gz.tmp
+    mv /usr/local/share/cedana-ui.new /usr/local/share/cedana-ui
+    cat <<UNIT >/etc/systemd/system/cedana-spoke.service
+[Unit]
+Description=Cedana spoke
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/sbin/cedana-spoke --platform=machine --cloud=${CEDANA_URL} --enrollment-token-file=/etc/cedana/enrollment-token --remote-control=${CEDANA_REMOTE_CONTROL:-false} --storage=${CEDANA_STORAGE:-} --ui-dir=/usr/local/share/cedana-ui
+User=root
+Restart=always
+RestartSec=5
+StandardOutput=append:/var/log/cedana-spoke.log
+StandardError=append:/var/log/cedana-spoke.log
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable --quiet cedana-spoke.service
+    systemctl restart cedana-spoke.service
+
+    # Cedana comes through the spoke's door, as root, who signs in on the spoke's socket.
+    session=""
+    for _ in $(seq 60); do
+        if [[ -s /var/lib/cedana-spoke/ca.crt ]] &&
+            session=$(curl -fsS --unix-socket /run/cedana/spoke.sock -X POST http://spoke/session |
+                python3 -c 'import json,sys; print(json.load(sys.stdin)["token"], end="")'); then
+            break
+        fi
+        echo "Waiting for the spoke..."
+        sleep 2
+    done
+    [[ -n "$session" ]] || {
+        echo "Error: the spoke doesn't answer; see /var/log/cedana-spoke.log" >&2
+        exit 1
+    }
+    export CEDANA_CONNECTION_URL="https://localhost:8443" CEDANA_CONNECTION_AUTH_TOKEN="$session"
+    CURL_CA=(--cacert /var/lib/cedana-spoke/ca.crt)
+fi
+
 ###############################
 # Download and install Cedana #
 ###############################
 
 # Try to load values from /etc/cedana/config.json if they're not set in environment
-if [[ -f "/etc/cedana/config.json" ]]; then
+if [[ "$MACHINE" == "1" ]]; then
+    : # the spoke's door, above
+elif [[ -f "/etc/cedana/config.json" ]]; then
     if command -v jq &>/dev/null; then
         # Use jq if available
         [[ -z "${CEDANA_CONNECTION_URL:-}" ]] && CEDANA_CONNECTION_URL=$(jq -r '.connection.url // empty' /etc/cedana/config.json 2>/dev/null || true)
@@ -49,20 +139,10 @@ if [[ -z "${CEDANA_CONNECTION_AUTH_TOKEN:-}" ]]; then
     exit 1
 fi
 
-ARCH=$(uname -m)
-if [[ "$ARCH" == "x86_64" ]]; then
-    ARCH="amd64"
-elif [[ "$ARCH" == "aarch64" ]]; then
-    ARCH="arm64"
-else
-    echo "Error: Unsupported architecture: $ARCH" >&2
-    exit 1
-fi
-
 fuser -k -TERM "$APP_PATH" || true
 sleep 5
 
-curl -fSL \
+curl -fSL "${CURL_CA[@]}" \
     "${CEDANA_CONNECTION_URL}/v1/registry/binaries/cedana/file?version=${VERSION}&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" \
     -H "Authorization: Bearer ${CEDANA_CONNECTION_AUTH_TOKEN}" \
     -o "$APP_PATH.tmp"
@@ -70,7 +150,7 @@ mv -f "$APP_PATH.tmp" "$APP_PATH"
 chmod +x "$APP_PATH"
 
 # Delete any existing Cedana plugin libs to avoid incompatibilities with the new version
-rm -rf ${CEDANA_PLUGINS_LIB_DIR}/libcedana-*.so
+rm -rf "${CEDANA_PLUGINS_LIB_DIR}"/libcedana-*.so
 
 # Update /etc/profile.d/cedana.sh with the new environment variables for plugins
 PROFILE_D_FILE="/etc/profile.d/cedana.sh"
@@ -85,3 +165,40 @@ fi
 
 version=$($APP_PATH --merge-config version)
 echo "Installed Cedana version $version"
+
+if [[ "$MACHINE" == "1" ]]; then
+    # The node agent first: what follows reaches the spoke through its door, with its token.
+    cat <<UNIT >/etc/systemd/system/cedana-machine-agent.service
+[Unit]
+Description=Cedana node agent
+After=cedana-spoke.service
+
+[Service]
+ExecStart=$APP_PATH machine agent
+User=root
+Restart=always
+RestartSec=5
+StandardOutput=append:/var/log/cedana-machine-agent.log
+StandardError=append:/var/log/cedana-machine-agent.log
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable --quiet cedana-machine-agent.service
+    systemctl restart cedana-machine-agent.service
+    for _ in $(seq 30); do
+        [[ -s /etc/cedana/door.env ]] && break
+        sleep 1
+    done
+    set -a
+    # shellcheck disable=SC1091
+    . /etc/cedana/door.env
+    set +a
+    # shellcheck disable=SC2086
+    $APP_PATH plugin install ${CEDANA_PLUGINS:-criu}
+    $APP_PATH machine setup
+    # It says hello again, now with the daemon's components.
+    systemctl restart cedana-machine-agent.service
+    echo "This machine is a Cedana cluster of one node. Its UI: ssh -L 3000:localhost:3000 <this machine>, then http://localhost:3000; sign in with the token of: cedana machine session"
+fi

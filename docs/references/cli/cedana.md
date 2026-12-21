@@ -51,6 +51,7 @@ v0.9.416-60-g8b431d96
 * [cedana jobs](cedana_jobs.md)	 - List all managed processes/containers (jobs) (alias of `job list`)
 * [cedana k8s](cedana_k8s.md)	 - Helper for setting up and running in Kubernetes
 * [cedana kill](cedana_kill.md)	 - Kill a managed process/container (job) (alias of `job kill <JID>...`)
+* [cedana machine](cedana_machine.md)	 - Use this machine as a cluster of one node, with its own spoke
 * [cedana manage](cedana_manage.md)	 - Manage an existing/upcoming process/container (create a job)
 * [cedana plugin](cedana_plugin.md)	 - Manage plugins
 * [cedana plugins](cedana_plugins.md)	 - List plugins (specify plugin <name>@<version> to filter) (alias of `plugin list [plugin]...`)

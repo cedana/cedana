@@ -1,8 +1,8 @@
 // Package nodeagent is a node's side of the stream to its cluster's spoke: it takes the checkpoint
 // work the spoke sends, has its platform's Dumper dump the tasks on this node, and reports how it
 // went. It also does the spoke's work in checkpoint storage, sends the restores the node's runtime
-// reports, and serves the door through which the node reaches the spoke. Kubernetes' helper and
-// SLURM's agent are its platforms.
+// reports, and serves the door through which the node reaches the spoke. Kubernetes' helper,
+// SLURM's agent and a single machine's agent (cedana machine agent) are its platforms.
 package nodeagent
 
 import (
