@@ -22,6 +22,10 @@ import (
 )
 
 var (
+	// nsenterReadyTimeout is how long a wrapped dump/pre-dump/restore waits for
+	// cedana-nsenter to forward libcedana-root.so's readiness ACK ('R') before
+	// sending the first CRIU RPC.
+	nsenterReadyTimeout = 5 * time.Second
 	// nsenterReportTimeout is how long a wrapped restore waits for the host PID
 	// after the CRIU RPC response.
 	nsenterReportTimeout = 10 * time.Second
@@ -59,11 +63,12 @@ func claimBrokerFD() int {
 }
 
 // nsenterLauncher is a pkg/criu.SwrkLauncher adapter that spawns criu swrk
-// inside an Apptainer container's namespaces via cedana-nsenter.
+// inside an Apptainer container's namespaces via cedana-slurm-task nsenter.
 type nsenterLauncher struct {
 	bin               string
 	targetPID         int
 	hostCkptDir       string
+	stageBase         string
 	namespaces        []string
 	handledNamespaces []string
 	targetPIDOverride int32
@@ -72,7 +77,7 @@ type nsenterLauncher struct {
 func newNsenterLauncher(
 	bin string,
 	targetPID int,
-	hostCkptDir string,
+	hostCkptDir, stageBase string,
 	namespaces []string,
 	nsSpec *namespaceSpec,
 ) *nsenterLauncher {
@@ -95,6 +100,7 @@ func newNsenterLauncher(
 		bin:               bin,
 		targetPID:         targetPID,
 		hostCkptDir:       hostCkptDir,
+		stageBase:         stageBase,
 		namespaces:        nsCopy,
 		handledNamespaces: handled,
 		targetPIDOverride: override,
@@ -117,6 +123,7 @@ func (l *nsenterLauncher) swrkCommand(swrkFD int) (string, []string) {
 		"nsenter",
 		strconv.Itoa(l.targetPID),
 		l.hostCkptDir,
+		l.stageBase,
 	}
 	if csv := l.nsCSV(); csv != "" && csv != "mnt" {
 		args = append(args, csv)
@@ -155,7 +162,7 @@ func (l *nsenterLauncher) Open(reqType criu_proto.CriuReqType, swrkFD int) (criu
 		swrkFD:   swrkFD,
 		ckptFD:   swrkFD + 1,
 		confFD:   swrkFD + 2,
-		rootFD:   swrkFD + 3,
+		readyFD:  swrkFD + 3,
 		reportFD: -1,
 		brokerFD: -1,
 	}
@@ -170,12 +177,10 @@ func (l *nsenterLauncher) Open(reqType criu_proto.CriuReqType, swrkFD int) (criu
 		return nil, fmt.Errorf("memfd_create: %w", err)
 	}
 	s.conf = os.NewFile(uintptr(confFD), "cedana-criu-conf")
-	rootPlaceholder, err := os.Open(os.DevNull)
-	if err != nil {
+	if s.readyR, s.readyW, err = os.Pipe(); err != nil {
 		s.Close()
-		return nil, fmt.Errorf("open root placeholder: %w", err)
+		return nil, fmt.Errorf("ready pipe: %w", err)
 	}
-	s.rootPlaceholder = rootPlaceholder
 	nextFD := swrkFD + 4
 	if reqType == criu_proto.CriuReqType_RESTORE {
 		if s.reportR, s.reportW, err = os.Pipe(); err != nil {
@@ -197,26 +202,27 @@ func (l *nsenterLauncher) Open(reqType criu_proto.CriuReqType, swrkFD int) (criu
 	return s, nil
 }
 
-// States of the wrapper of a RESTORE. The request context decides its end until the
-// restore has the host PID. After that only the payload decides it.
+// States of a wrapped cedana-nsenter invocation. The request context decides its end
+// until handoff (for RESTORE, when the host PID is received) or completion (Close).
 const (
-	wrapRestoring int32 = iota
+	wrapActive int32 = iota
 	wrapHasPayload
 	wrapKilled
 )
 
 type nsenterSession struct {
-	launcher                         *nsenterLauncher
-	reqType                          criu_proto.CriuReqType
-	op                               string
-	swrkFD                           int
-	ckptDir                          *os.File // O_PATH of hostCkptDir; cedana-nsenter replaces with host ckpt fd
-	conf                             *os.File // memfd for CRIU configuration, sealed before RPC send
-	rootPlaceholder                  *os.File // /dev/null placeholder reserving rootFD slot for cedana-nsenter
-	reportR                                    *os.File // read end of host PID pipe, RESTORE only
-	reportW                                    *os.File
-	brokerCall                                 *os.File // dup of CEDANA_NSENTER_BROKER_FD when brokered
-	ckptFD, confFD, rootFD, reportFD, brokerFD int
+	launcher                                    *nsenterLauncher
+	reqType                                     criu_proto.CriuReqType
+	op                                          string
+	swrkFD                                      int
+	ckptDir                                     *os.File // O_PATH of hostCkptDir; cedana-nsenter replaces with staged tree
+	conf                                        *os.File // memfd for CRIU configuration, sealed before RPC send
+	readyR                                      *os.File // read end of libcedana-root.so readiness ACK pipe
+	readyW                                      *os.File
+	reportR                                     *os.File // read end of host PID pipe, RESTORE only
+	reportW                                     *os.File
+	brokerCall                                  *os.File // dup of CEDANA_NSENTER_BROKER_FD when brokered
+	ckptFD, confFD, readyFD, reportFD, brokerFD int
 
 	proc      *os.Process
 	wrapState atomic.Int32
@@ -228,10 +234,10 @@ func (s *nsenterSession) Command() criu_client.SwrkCommand {
 	env := []string{
 		fmt.Sprintf("CEDANA_NSENTER_CKPT_FD=%d", s.ckptFD),
 		fmt.Sprintf("CEDANA_NSENTER_CONF_FD=%d", s.confFD),
-		fmt.Sprintf("CEDANA_NSENTER_ROOT_FD=%d", s.rootFD),
+		fmt.Sprintf("CEDANA_NSENTER_READY_FD=%d", s.readyFD),
 		fmt.Sprintf("CEDANA_NSENTER_OP=%s", s.op),
 	}
-	extra := []*os.File{s.ckptDir, s.conf, s.rootPlaceholder}
+	extra := []*os.File{s.ckptDir, s.conf, s.readyW}
 	if s.reportFD >= 0 {
 		env = append(env, fmt.Sprintf("CEDANA_NSENTER_REPORT_FD=%d", s.reportFD))
 		extra = append(extra, s.reportW)
@@ -240,21 +246,23 @@ func (s *nsenterSession) Command() criu_client.SwrkCommand {
 		env = append(env, fmt.Sprintf("CEDANA_NSENTER_BROKER_FD=%d", s.brokerFD))
 		extra = append(extra, s.brokerCall)
 	}
-	// The wrapper of a restore becomes the parent of the restored payload and must outlive
-	// the request context and parent thread once the host PID is reported. Setpgid places
-	// cedana-nsenter in its own process group for pre-handoff SIGKILL escalation (-pgid).
+	// Setpgid places cedana-nsenter in its own process group for pre-handoff SIGKILL
+	// escalation (-pgid). CustomCancel delegates ctx cancellation to OnStarted's
+	// SIGTERM-first terminateWrapper for DUMP, PRE_DUMP, and RESTORE so nsenter's
+	// subreaper handler runs unstage() before SIGKILL escalation.
 	return criu_client.SwrkCommand{
-		Bin:        bin,
-		Args:       args,
-		Env:        env,
-		ExtraFiles: extra,
-		Detached:   s.reqType == criu_proto.CriuReqType_RESTORE,
-		Setpgid:    true,
+		Bin:          bin,
+		Args:         args,
+		Env:          env,
+		ExtraFiles:   extra,
+		Detached:     s.reqType == criu_proto.CriuReqType_RESTORE,
+		CustomCancel: true,
+		Setpgid:      true,
 	}
 }
 
 func (s *nsenterSession) closeChildCopies() {
-	for _, f := range []**os.File{&s.ckptDir, &s.rootPlaceholder, &s.reportW, &s.brokerCall} {
+	for _, f := range []**os.File{&s.ckptDir, &s.readyW, &s.reportW, &s.brokerCall} {
 		if *f != nil {
 			(*f).Close()
 			*f = nil
@@ -263,8 +271,9 @@ func (s *nsenterSession) closeChildCopies() {
 }
 
 // terminateWrapper sends SIGTERM to cedana-nsenter first so its subreaper handler can
-// recursively kill CRIU and any resumed session-leader payload tree, then escalates to
-// SIGKILL on the wrapper's process group (-pgid) after nsenterTermGrace.
+// recursively kill CRIU, unstage /dev/shm/.cedana-*, and kill any resumed session-leader
+// payload tree, then escalates to SIGKILL on the wrapper's process group (-pgid) after
+// nsenterTermGrace.
 func terminateWrapper(p *os.Process) {
 	if p == nil || p.Pid <= 1 {
 		return
@@ -288,20 +297,72 @@ func terminateWrapper(p *os.Process) {
 func (s *nsenterSession) OnStarted(ctx context.Context, proc *os.Process) {
 	s.closeChildCopies()
 	s.proc = proc
-	if s.reqType != criu_proto.CriuReqType_RESTORE {
-		return
-	}
-	s.wrapState.Store(wrapRestoring)
+	s.wrapState.Store(wrapActive)
 	s.wrapDone = make(chan struct{})
 	go func(p *os.Process, done <-chan struct{}) {
 		select {
 		case <-ctx.Done():
-			if s.wrapState.CompareAndSwap(wrapRestoring, wrapKilled) {
+			if s.wrapState.CompareAndSwap(wrapActive, wrapKilled) {
 				terminateWrapper(p)
 			}
 		case <-done:
 		}
 	}(proc, s.wrapDone)
+}
+
+// WaitReady implements criu_client.SwrkReadyWaiter. It blocks until cedana-nsenter
+// forwards the 'R' readiness byte from libcedana-root.so's constructor (bounded by
+// nsenterReadyTimeout and ctx.Done()). If the pipe closes without 'R' or times out,
+// the wrapper is terminated and an error is returned before any CRIU RPC is sent.
+func (s *nsenterSession) WaitReady(ctx context.Context) error {
+	if s.readyR == nil {
+		return nil
+	}
+	defer func() {
+		if s.readyR != nil {
+			s.readyR.Close()
+			s.readyR = nil
+		}
+	}()
+
+	deadline := time.Now().Add(nsenterReadyTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = s.readyR.SetReadDeadline(deadline)
+
+	type readRes struct {
+		b   byte
+		n   int
+		err error
+	}
+	ch := make(chan readRes, 1)
+	go func(r *os.File) {
+		var buf [1]byte
+		n, err := r.Read(buf[:])
+		ch <- readRes{b: buf[0], n: n, err: err}
+	}(s.readyR)
+
+	select {
+	case <-ctx.Done():
+		_ = s.readyR.SetReadDeadline(time.Now())
+		if s.wrapState.CompareAndSwap(wrapActive, wrapKilled) {
+			terminateWrapper(s.proc)
+		}
+		<-ch
+		return fmt.Errorf("cedana-nsenter startup readiness cancelled: %w", ctx.Err())
+	case res := <-ch:
+		if res.err != nil || res.n != 1 || res.b != 'R' {
+			if s.wrapState.CompareAndSwap(wrapActive, wrapKilled) {
+				terminateWrapper(s.proc)
+			}
+			if res.err != nil {
+				return fmt.Errorf("cedana-nsenter failed startup readiness barrier (libcedana-root.so ACK): %w", res.err)
+			}
+			return fmt.Errorf("cedana-nsenter failed startup readiness barrier: unexpected byte %q", res.b)
+		}
+		return nil
+	}
 }
 
 func (s *nsenterSession) PrepareOpts(opts *criu_proto.CriuOpts) (*criu_proto.CriuOpts, error) {
@@ -310,7 +371,6 @@ func (s *nsenterSession) PrepareOpts(opts *criu_proto.CriuOpts) (*criu_proto.Cri
 	wireOpts := proto.CloneOf(opts)
 	wireOpts.ImagesDir = proto.String(fmt.Sprintf("/proc/self/fd/%d", s.ckptFD))
 	wireOpts.ImagesDirFd = proto.Int32(-1)
-	wireOpts.Root = proto.String(fmt.Sprintf("/proc/self/fd/%d", s.rootFD))
 	if s.launcher.targetPIDOverride > 0 &&
 		(s.reqType == criu_proto.CriuReqType_DUMP || s.reqType == criu_proto.CriuReqType_PRE_DUMP) {
 		wireOpts.Pid = proto.Int32(s.launcher.targetPIDOverride)
@@ -334,13 +394,13 @@ func (s *nsenterSession) OnResponse(resp *criu_proto.CriuResp) (*criu_client.Res
 	}
 	pid, perr := strconv.Atoi(strings.TrimSpace(line))
 	if err != nil || perr != nil || pid <= 1 {
-		if s.wrapState.CompareAndSwap(wrapRestoring, wrapKilled) {
+		if s.wrapState.CompareAndSwap(wrapActive, wrapKilled) {
 			terminateWrapper(s.proc)
 		}
 		return nil, fmt.Errorf("cedana-nsenter gave no host PID of the restored task in %s: %w",
 			nsenterReportTimeout, errors.Join(err, perr))
 	}
-	if !s.wrapState.CompareAndSwap(wrapRestoring, wrapHasPayload) {
+	if !s.wrapState.CompareAndSwap(wrapActive, wrapHasPayload) {
 		return nil, fmt.Errorf("the request ended before cedana-nsenter gave the host PID")
 	}
 	return &criu_client.RestoredProcess{HostPID: pid, Waiter: s.proc}, nil
@@ -369,7 +429,7 @@ func (s *nsenterSession) Close() {
 		s.wrapDone = nil
 	}
 	s.closeChildCopies()
-	for _, f := range []**os.File{&s.conf, &s.reportR} {
+	for _, f := range []**os.File{&s.conf, &s.readyR, &s.reportR} {
 		if *f != nil {
 			(*f).Close()
 			*f = nil

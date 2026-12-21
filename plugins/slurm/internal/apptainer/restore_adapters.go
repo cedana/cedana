@@ -2,12 +2,14 @@ package apptainer
 
 import (
 	"context"
+	"fmt"
 	"os"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/channel"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/types"
+	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -29,15 +31,25 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 		if spec == nil {
 			return next(ctx, opts, resp, req)
 		}
+		if spec.CriuMode == criuModeHostRoot {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"checkpoint requires %q CRIU mode, which is not supported by Wave 1 chroot-fallback restore",
+				spec.CriuMode)
+		}
 		if !config.Global.Slurm.ApptainerEnabled() {
 			return nil, status.Errorf(codes.FailedPrecondition,
-				"checkpoint was taken from an Apptainer container, but the Apptainer integration is disabled on this node (slurm.apptainer=false)")
+				"checkpoint was taken from an Apptainer container, but the Apptainer integration is disabled on this node")
 		}
 
 		if _, err := os.Stat(nsenterPath); err != nil {
 			return nil, status.Errorf(codes.FailedPrecondition,
 				"Apptainer namespace helper %s is missing (run cedana-slurm setup on this node): %v",
 				nsenterPath, err)
+		}
+		if err := verifyBundleStamp(criuBundleDir); err != nil {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"Apptainer CRIU bundle %s is missing or failed integrity verification (run cedana-slurm setup on this node): %v",
+				criuBundleDir, err)
 		}
 
 		jobID := req.GetDetails().GetSlurm().GetJobID()
@@ -78,8 +90,9 @@ func StartHolderForRestore(next types.Restore) types.Restore {
 		req.Details.Slurm.PID = holder.PID
 
 		// The restore engine has the UID of the job in each mode.
+		stageBase := fmt.Sprintf("/dev/shm/.cedana-%d-%s", jobID, uuid.NewString()[:12])
 		nsList := spec.Namespaces.MaskListFor(uint32(os.Getuid()), uint32(os.Getuid()))
-		opts.CRIU.SetLauncher(newNsenterLauncher(nsenterPath, holderPIDInt, req.GetCriu().GetImagesDir(), nsList, spec.Namespaces))
+		opts.CRIU.SetLauncher(newNsenterLauncher(nsenterPath, holderPIDInt, req.GetCriu().GetImagesDir(), stageBase, nsList, spec.Namespaces))
 
 		log.Info().
 			Uint32("holder_pid", holder.PID).

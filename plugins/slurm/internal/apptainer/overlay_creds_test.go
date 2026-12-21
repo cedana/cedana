@@ -66,6 +66,7 @@ func TestOverlayDumpUsesJobCredentials(t *testing.T) {
 	if err := os.WriteFile(nsenterPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	setupFakeCriuBundle(t, filepath.Join(base, "criu-bundle"), 0)
 
 	uid := uint32(credsJobUID)
 	setupFakeProc(t, procRoot, 499, 1, "cedana-slurm-ta", uid)

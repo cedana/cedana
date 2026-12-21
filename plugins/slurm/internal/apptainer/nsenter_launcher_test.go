@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -57,7 +58,7 @@ func fakeNsenter(mode string) int {
 	for _, k := range []string{
 		"CEDANA_NSENTER_CKPT_FD",
 		"CEDANA_NSENTER_CONF_FD",
-		"CEDANA_NSENTER_ROOT_FD",
+		"CEDANA_NSENTER_READY_FD",
 		"CEDANA_NSENTER_OP",
 		"CEDANA_NSENTER_REPORT_FD",
 	} {
@@ -71,6 +72,56 @@ func fakeNsenter(mode string) int {
 	}
 	pgid, _ := unix.Getpgid(0)
 	rec.PgidEqPid = (pgid == os.Getpid())
+
+	if rfdStr := os.Getenv("CEDANA_NSENTER_READY_FD"); rfdStr != "" {
+		rfd, _ := strconv.Atoi(rfdStr)
+		rf := os.NewFile(uintptr(rfd), "ready")
+		if mode == "no-ack" {
+			// Simulate unloadable libcedana-root.so: close ready pipe without writing 'R',
+			// then verify no CRIU RPC arrives on swrkFD before exiting.
+			rf.Close()
+			conn, err := net.FileConn(os.NewFile(uintptr(swrkFD), "srv"))
+			if err == nil {
+				_ = conn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+				buf := make([]byte, 64)
+				if n, _, _, _, rerr := conn.(*net.UnixConn).ReadMsgUnix(buf, nil); rerr == nil && n > 0 {
+					_ = os.WriteFile(os.Getenv("CEDANA_TEST_RPC_MARKER"), []byte("rpc"), 0o600)
+				}
+				conn.Close()
+			}
+			return 1
+		}
+		if mode == "slow-ack" {
+			time.Sleep(2 * time.Second)
+			rf.Close()
+			return 1
+		}
+		_, _ = rf.Write([]byte{'R'})
+		rf.Close()
+	}
+
+	if mode == "slow-dump" {
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, syscall.SIGTERM)
+		conn, err := net.FileConn(os.NewFile(uintptr(swrkFD), "srv"))
+		if err != nil {
+			return 3
+		}
+		buf := make([]byte, 1<<20)
+		_, _, _, _, _ = conn.(*net.UnixConn).ReadMsgUnix(buf, nil)
+		select {
+		case <-sigCh:
+			if m := os.Getenv("CEDANA_TEST_TERM_MARKER"); m != "" {
+				_ = os.WriteFile(m, []byte("term\n"), 0o600)
+			}
+			conn.Close()
+			return 0
+		case <-time.After(5 * time.Second):
+			conn.Close()
+			return 9
+		}
+	}
+
 	conn, err := net.FileConn(os.NewFile(uintptr(swrkFD), "srv"))
 	if err != nil {
 		return 3
@@ -98,9 +149,6 @@ func fakeNsenter(mode string) int {
 	if ck := os.Getenv("CEDANA_NSENTER_CKPT_FD"); ck != "" {
 		rec.CkptFDPath, _ = os.Readlink("/proc/self/fd/" + ck)
 		rec.ExtraConfig, _ = filepath.Glob(filepath.Join(rec.CkptFDPath, "cedana-criu-external-*.conf"))
-	}
-	if rt := os.Getenv("CEDANA_NSENTER_ROOT_FD"); rt != "" {
-		rec.RootFDPath, _ = os.Readlink("/proc/self/fd/" + rt)
 	}
 	if b, err := json.Marshal(rec); err == nil {
 		_ = os.WriteFile(os.Getenv("CEDANA_TEST_RECORD"), b, 0o600)
@@ -154,7 +202,7 @@ func fakeWrapped(t *testing.T, mode string, namespaces ...string) (*criu_client.
 	if len(namespaces) == 0 {
 		namespaces = []string{"mnt"}
 	}
-	c.SetLauncher(newNsenterLauncher(os.Args[0], 1234, ckpt, namespaces, nil))
+	c.SetLauncher(newNsenterLauncher(os.Args[0], 1234, ckpt, "/dev/shm/.cedana-700-teststage", namespaces, nil))
 	return c, ckpt, record
 }
 
@@ -172,18 +220,18 @@ func readNsenterRecord(t *testing.T, path string) nsenterRecord {
 }
 
 func TestNsenterLauncherCommandAndReqTypes(t *testing.T) {
-	l := newNsenterLauncher("/usr/libexec/cedana/cedana-slurm-task", 1234, "/host/ckpt", []string{"mnt"}, nil)
+	l := newNsenterLauncher("/usr/libexec/cedana/cedana-slurm-task", 1234, "/host/ckpt", "/dev/shm/.cedana-7-abc", []string{"mnt"}, nil)
 	bin, args := l.swrkCommand(3)
 	if bin != "/usr/libexec/cedana/cedana-slurm-task" {
 		t.Fatalf("bin=%q", bin)
 	}
-	wantPhase1 := []string{"nsenter", "1234", "/host/ckpt", "--", "swrk", "3"}
+	wantPhase1 := []string{"nsenter", "1234", "/host/ckpt", "/dev/shm/.cedana-7-abc", "--", "swrk", "3"}
 	if !slices.Equal(args, wantPhase1) {
 		t.Fatalf("phase1 args=%v want %v", args, wantPhase1)
 	}
 
 	nsSpec := &namespaceSpec{PID: true, ContainerRootPID: 30, Fakeroot: true}
-	l2 := newNsenterLauncher("/usr/libexec/cedana/cedana-slurm-task", 1234, "/host/ckpt", []string{"user", "net", "ipc", "uts", "pid", "mnt"}, nsSpec)
+	l2 := newNsenterLauncher("/usr/libexec/cedana/cedana-slurm-task", 1234, "/host/ckpt", "/dev/shm/.cedana-7-abc", []string{"user", "net", "ipc", "uts", "pid", "mnt"}, nsSpec)
 	if l2.targetPIDOverride != 30 {
 		t.Fatalf("targetPIDOverride=%d want 30", l2.targetPIDOverride)
 	}
@@ -191,7 +239,7 @@ func TestNsenterLauncherCommandAndReqTypes(t *testing.T) {
 		t.Fatal("expected launcher to report entered namespaces")
 	}
 	_, args = l2.swrkCommand(4)
-	wantPhase2 := []string{"nsenter", "1234", "/host/ckpt", "user,net,ipc,uts,pid,mnt", "--", "swrk", "4"}
+	wantPhase2 := []string{"nsenter", "1234", "/host/ckpt", "/dev/shm/.cedana-7-abc", "user,net,ipc,uts,pid,mnt", "--", "swrk", "4"}
 	if !slices.Equal(args, wantPhase2) {
 		t.Fatalf("phase2 args=%v want %v", args, wantPhase2)
 	}
@@ -238,16 +286,13 @@ func TestWrappedDumpUsesDescriptors(t *testing.T) {
 	r := readNsenterRecord(t, record)
 	if r.Env["CEDANA_NSENTER_CKPT_FD"] != "4" ||
 		r.Env["CEDANA_NSENTER_CONF_FD"] != "5" ||
-		r.Env["CEDANA_NSENTER_ROOT_FD"] != "6" ||
+		r.Env["CEDANA_NSENTER_READY_FD"] != "6" ||
 		r.Env["CEDANA_NSENTER_OP"] != "dump" ||
 		r.Env["CEDANA_NSENTER_REPORT_FD"] != "" {
 		t.Fatalf("env %v", r.Env)
 	}
-	if r.ImagesDir != "/proc/self/fd/4" || r.ConfigFile != "/proc/self/fd/5" || r.Root != "/proc/self/fd/6" {
+	if r.ImagesDir != "/proc/self/fd/4" || r.ConfigFile != "/proc/self/fd/5" || r.Root != "" {
 		t.Fatalf("ImagesDir=%q ConfigFile=%q Root=%q", r.ImagesDir, r.ConfigFile, r.Root)
-	}
-	if r.RootFDPath != os.DevNull {
-		t.Fatalf("root placeholder fd 6 is %q, want %q", r.RootFDPath, os.DevNull)
 	}
 	if !r.PgidEqPid {
 		t.Fatalf("expected cedana-nsenter to run with Setpgid=true (pgid == pid)")
@@ -283,10 +328,10 @@ func TestWrappedRestoreReturnsThePayload(t *testing.T) {
 		t.Fatalf("Restore: %v", err)
 	}
 	r := readNsenterRecord(t, record)
-	if r.Env["CEDANA_NSENTER_ROOT_FD"] != "6" ||
+	if r.Env["CEDANA_NSENTER_READY_FD"] != "6" ||
 		r.Env["CEDANA_NSENTER_OP"] != "restore" ||
 		r.Env["CEDANA_NSENTER_REPORT_FD"] != "7" ||
-		r.Root != "/proc/self/fd/6" ||
+		r.Root != "" ||
 		!r.RstSibling || !r.PgidEqPid {
 		t.Fatalf("env %v Root=%q RstSibling=%v PgidEqPid=%v", r.Env, r.Root, r.RstSibling, r.PgidEqPid)
 	}
@@ -490,5 +535,53 @@ func TestTerminateWrapperSendsTermThenEscalatesToKillPgid(t *testing.T) {
 	if err := syscall.Kill(childPID, 0); err == nil {
 		_ = syscall.Kill(childPID, syscall.SIGKILL)
 		t.Fatalf("background child %d survived SIGKILL -pgid escalation", childPID)
+	}
+}
+
+// T8: If libcedana-root.so fails to load and CEDANA_NSENTER_READY_FD closes without 'R'
+// (or times out), Dump fails before any CRIU RPC is sent.
+func TestWrappedDumpReadyBarrierBlocksRPCs(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "rpc-marker")
+	t.Setenv("CEDANA_TEST_RPC_MARKER", marker)
+	c, ckpt, _ := fakeWrapped(t, "no-ack")
+	opts := &criu_proto.CriuOpts{ImagesDir: proto.String(ckpt)}
+	_, err := c.Dump(context.Background(), opts, nil)
+	if err == nil || !strings.Contains(err.Error(), "startup readiness barrier") {
+		t.Fatalf("expected startup readiness barrier error, got %v", err)
+	}
+	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+		t.Fatalf("CRIU RPC reached child despite missing ACK (marker %s exists)", marker)
+	}
+
+	origTimeout := nsenterReadyTimeout
+	nsenterReadyTimeout = 150 * time.Millisecond
+	defer func() { nsenterReadyTimeout = origTimeout }()
+	c2, ckpt2, _ := fakeWrapped(t, "slow-ack")
+	start := time.Now()
+	_, err = c2.Dump(context.Background(), &criu_proto.CriuOpts{ImagesDir: proto.String(ckpt2)}, nil)
+	if err == nil || !strings.Contains(err.Error(), "startup readiness barrier") {
+		t.Fatalf("expected readiness timeout error, got %v", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("readiness timeout took too long: %s", time.Since(start))
+	}
+}
+
+// T8: Cancelling a wrapped DUMP sends SIGTERM first (so cedana-nsenter can run unstage())
+// rather than immediate SIGKILL from exec.CommandContext.
+func TestWrappedDumpCancelSendsTermFirst(t *testing.T) {
+	termMarker := filepath.Join(t.TempDir(), "dump-got-term")
+	t.Setenv("CEDANA_TEST_TERM_MARKER", termMarker)
+	c, ckpt, _ := fakeWrapped(t, "slow-dump")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	time.AfterFunc(120*time.Millisecond, cancel)
+	_, err := c.Dump(ctx, &criu_proto.CriuOpts{ImagesDir: proto.String(ckpt)}, nil)
+	if err == nil {
+		t.Fatal("expected cancelled slow dump to return error")
+	}
+	b, rerr := os.ReadFile(termMarker)
+	if rerr != nil || strings.TrimSpace(string(b)) != "term" {
+		t.Fatalf("expected wrapped dump cancel to deliver SIGTERM first; file=%q err=%v", string(b), rerr)
 	}
 }

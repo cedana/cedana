@@ -17,16 +17,17 @@ import (
 	"github.com/cedana/cedana/pkg/overlay"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/plugins/slurm/internal/credentials"
+	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
 var (
-	nsenterPath        = defaultNsenterPath
-	apptainerHelperDir = defaultApptainerHelperDir
-	starterWaitMax     = 5 * time.Second
-	signalProcessFn    = syscall.Kill
+	nsenterPath     = defaultNsenterPath
+	criuBundleDir   = defaultCriuBundleDir
+	starterWaitMax  = 5 * time.Second
+	signalProcessFn = syscall.Kill
 )
 
 func waitProcExit(pid uint32, timeout time.Duration) {
@@ -63,19 +64,33 @@ func jobCreds(state *daemon.ProcessState) (uid, gid uint32, groups []uint32, err
 //   - writes apptainer_container.json to opts.DumpFs.
 func PrepareApptainerForDump(next types.Dump) types.Dump {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (code func() <-chan int, err error) {
-		if !config.Global.Slurm.ApptainerEnabled() {
-			return next(ctx, opts, resp, req)
-		}
 		details := req.GetDetails().GetSlurm()
 		pid := details.GetPID()
 		jobID := details.GetJobID()
 
+		// Identify Apptainer containers before checking ApptainerEnabled so an
+		// Apptainer job on an opted-out node fails closed instead of falling through
+		// to host-namespace CRIU.
 		rec, starterPID, shellPID, err := lookupLaunchForPayload(pid, jobID)
 		if err != nil {
 			return nil, err
 		}
 		if rec == nil {
 			return next(ctx, opts, resp, req)
+		}
+		if !config.Global.Slurm.ApptainerEnabled() {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"process %d is inside an Apptainer container, but Apptainer checkpoint/restore is disabled on this node", pid)
+		}
+		if _, err := os.Stat(nsenterPath); err != nil {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"Apptainer namespace helper %s is missing (run cedana-slurm setup on this worker node): %v",
+				nsenterPath, err)
+		}
+		if err := verifyBundleStamp(criuBundleDir); err != nil {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"Apptainer CRIU bundle %s is missing or failed integrity verification (run cedana-slurm setup on this worker node): %v",
+				criuBundleDir, err)
 		}
 
 		uid, gid, groups, err := jobCreds(resp.GetState())
@@ -102,13 +117,8 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 			return nil, err
 		}
 
-		if _, err := os.Stat(nsenterPath); err != nil {
-			return nil, status.Errorf(codes.FailedPrecondition,
-				"Apptainer namespace helper %s is missing (run cedana-slurm setup on this worker node): %v",
-				nsenterPath, err)
-		}
-
 		spec := specFromLaunchRecord(rec)
+		spec.CriuMode = criuModeChrootFallback
 		spec.Overlay = ovSpec
 		spec.Namespaces = nsSpec
 
@@ -125,6 +135,7 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 			return nil, status.Errorf(codes.InvalidArgument, "invalid Apptainer payload PID %d", pid)
 		}
 
+		stageBase := fmt.Sprintf("/dev/shm/.cedana-%d-%s", jobID, uuid.NewString()[:12])
 		hostCkptDir := req.GetCriu().GetImagesDir()
 		ownerUID, err := readProcRealUID(pid)
 		if err != nil {
@@ -136,7 +147,7 @@ func PrepareApptainerForDump(next types.Dump) types.Dump {
 			return nil, err
 		}
 
-		opts.CRIU.SetLauncher(newNsenterLauncher(nsenterPath, targetPID, hostCkptDir, nsList, nsSpec))
+		opts.CRIU.SetLauncher(newNsenterLauncher(nsenterPath, targetPID, hostCkptDir, stageBase, nsList, nsSpec))
 
 		log.Info().
 			Uint32("payload_pid", pid).

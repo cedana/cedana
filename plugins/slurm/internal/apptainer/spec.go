@@ -18,15 +18,18 @@ import (
 )
 
 const (
-	containerSpecFile         = "apptainer_container.json"
-	defaultNsenterPath        = "/usr/libexec/cedana/cedana-slurm-task"
-	defaultApptainerHelperDir = "/usr/libexec/cedana/apptainer-helper"
-	defaultRecordDir          = "/tmp"
+	containerSpecFile     = "apptainer_container.json"
+	defaultNsenterPath    = "/usr/libexec/cedana/cedana-slurm-task"
+	defaultCriuBundleDir  = "/usr/libexec/cedana/criu-bundle"
+	defaultRecordDir      = "/tmp"
+	criuModeChrootFallback = "chroot-fallback"
+	criuModeHostRoot      = "host-root"
 )
 
 var (
-	procRoot  = "/proc"
-	recordDir = defaultRecordDir
+	procRoot            = "/proc"
+	recordDir           = defaultRecordDir
+	bundleStampOwnerUID = uint32(0)
 )
 
 // launchRecord is the JSON metadata written by libcedana-apptainer.so when
@@ -56,6 +59,7 @@ type launchRecord struct {
 // directory so restore can recreate the matching holder container.
 type containerSpec struct {
 	Version         int            `json:"version"`
+	CriuMode        string         `json:"criu_mode,omitempty"`
 	Binary          string         `json:"binary"`
 	Subcommand      string         `json:"subcommand"`
 	ContainerArgs   []string       `json:"container_args,omitempty"`
@@ -73,6 +77,7 @@ type containerSpec struct {
 func specFromLaunchRecord(rec *launchRecord) *containerSpec {
 	return &containerSpec{
 		Version:         1,
+		CriuMode:        criuModeChrootFallback,
 		Binary:          rec.Binary,
 		Subcommand:      rec.Subcommand,
 		ContainerArgs:   append([]string(nil), rec.ContainerArgs...),
@@ -279,12 +284,16 @@ func lookupLaunchForPayload(payloadPID, jobID uint32) (*launchRecord, uint32, ui
 	}
 
 	cur := payloadPID
+	nsenterAncestor := false
 	for hop := 0; hop < 8; hop++ {
 		ppid, ok := readProcPPID(cur)
 		if !ok || ppid <= 1 {
 			break
 		}
 		comm := readProcComm(ppid)
+		if comm == "cedana-nsenter" {
+			nsenterAncestor = true
+		}
 		if comm != "starter" && comm != "starter-suid" {
 			cur = ppid // a record for another process has no effect
 			continue
@@ -309,6 +318,11 @@ func lookupLaunchForPayload(payloadPID, jobID uint32) (*launchRecord, uint32, ui
 		if rec, starterPID, err := lookupHolderRecordByMntNs(payloadPID, jobID, ownerUID); err != nil || rec != nil {
 			return rec, starterPID, 0, err
 		}
+	}
+	if nsenterAncestor {
+		return nil, 0, 0, status.Errorf(codes.FailedPrecondition,
+			"process %d has cedana-nsenter ancestry (restored Apptainer container) but no matching live holder launch record was found; refusing non-Apptainer fallback",
+			payloadPID)
 	}
 
 	return nil, 0, 0, nil
@@ -369,6 +383,102 @@ func validateLiveContainer(rec *launchRecord) error {
 	if _, err := os.Stat(rec.ImagePath); err != nil {
 		return status.Errorf(codes.FailedPrecondition,
 			"apptainer image %q is not accessible on disk: %v", rec.ImagePath, err)
+	}
+	return nil
+}
+
+// verifyBundleStamp validates the Wave 1 criu-bundle directory and its reboot-stable
+// (st_ino, st_size, st_mtime) bundle.stamp file against criu.real, libcedana-root.so,
+// and cedana-apptainer-shim before any dump or restore side effects occur.
+func verifyBundleStamp(bundleDir string) error {
+	return verifyBundleStampWithUID(bundleDir, bundleStampOwnerUID)
+}
+
+func verifyBundleStampWithUID(bundleDir string, ownerUID uint32) error {
+	var dirSt syscall.Stat_t
+	if err := syscall.Lstat(bundleDir, &dirSt); err != nil {
+		return fmt.Errorf("lstat %s: %w", bundleDir, err)
+	}
+	if (dirSt.Mode & syscall.S_IFMT) != syscall.S_IFDIR {
+		return fmt.Errorf("%s is not a directory", bundleDir)
+	}
+	if dirSt.Uid != ownerUID || (dirSt.Mode&0o022) != 0 {
+		return fmt.Errorf("%s has untrusted owner/mode (uid=%d mode=%#o)", bundleDir, dirSt.Uid, dirSt.Mode&0o7777)
+	}
+
+	stampPath := filepath.Join(bundleDir, "bundle.stamp")
+	fd, err := syscall.Open(stampPath, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", stampPath, err)
+	}
+	f := os.NewFile(uintptr(fd), stampPath)
+	defer f.Close()
+
+	var stampSt syscall.Stat_t
+	if err := syscall.Fstat(fd, &stampSt); err != nil {
+		return fmt.Errorf("fstat %s: %w", stampPath, err)
+	}
+	if (stampSt.Mode & syscall.S_IFMT) != syscall.S_IFREG {
+		return fmt.Errorf("%s is not a regular file", stampPath)
+	}
+	if stampSt.Uid != ownerUID || (stampSt.Mode&0o022) != 0 {
+		return fmt.Errorf("%s has untrusted owner/mode (uid=%d mode=%#o)", stampPath, stampSt.Uid, stampSt.Mode&0o7777)
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(f, 4096))
+	if err != nil {
+		return fmt.Errorf("read %s: %w", stampPath, err)
+	}
+
+	keyToFile := map[string]string{
+		"criu_real":      "criu.real",
+		"root_shim":      "libcedana-root.so",
+		"apptainer_shim": "cedana-apptainer-shim",
+	}
+	seen := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 4 {
+			return fmt.Errorf("malformed bundle.stamp line %q", line)
+		}
+		key := fields[0]
+		fname, ok := keyToFile[key]
+		if !ok {
+			return fmt.Errorf("unexpected bundle.stamp key %q", key)
+		}
+		if seen[key] {
+			return fmt.Errorf("duplicate bundle.stamp key %q", key)
+		}
+		wantIno, err1 := strconv.ParseUint(fields[1], 10, 64)
+		wantSize, err2 := strconv.ParseInt(fields[2], 10, 64)
+		wantMtime, err3 := strconv.ParseInt(fields[3], 10, 64)
+		if err1 != nil || err2 != nil || err3 != nil {
+			return fmt.Errorf("invalid bundle.stamp tuple for %s", key)
+		}
+
+		target := filepath.Join(bundleDir, fname)
+		var st syscall.Stat_t
+		if err := syscall.Lstat(target, &st); err != nil {
+			return fmt.Errorf("lstat %s: %w", target, err)
+		}
+		if (st.Mode & syscall.S_IFMT) != syscall.S_IFREG {
+			return fmt.Errorf("%s is not a regular file", target)
+		}
+		if st.Uid != ownerUID || (st.Mode&0o022) != 0 {
+			return fmt.Errorf("%s has untrusted owner/mode (uid=%d mode=%#o)", target, st.Uid, st.Mode&0o7777)
+		}
+		if st.Ino != wantIno || st.Size != wantSize || st.Mtim.Sec != wantMtime {
+			return fmt.Errorf("%s metadata mismatch against bundle.stamp (got %d/%d/%d, want %d/%d/%d)",
+				target, st.Ino, st.Size, st.Mtim.Sec, wantIno, wantSize, wantMtime)
+		}
+		seen[key] = true
+	}
+	if len(seen) != len(keyToFile) {
+		return fmt.Errorf("bundle.stamp incomplete: got %d entries, want %d", len(seen), len(keyToFile))
 	}
 	return nil
 }

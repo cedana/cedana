@@ -385,17 +385,17 @@ EOF
         test_slurm_job SUBMIT_DUMP_RESTORE "$sbatch_file" 10
 }
 
-# T17: under CEDANA_SLURM_UNPRIVILEGED=1, criu-host/criu has 0 file capabilities even if
-# host criu has setcap +eip, and Apptainer dump/restore succeeds with zero /dev/shm staging.
+# T17: under CEDANA_SLURM_UNPRIVILEGED=1, criu-bundle/criu.real has 0 file capabilities even if
+# host criu has setcap +eip, and Apptainer dump/restore succeeds with zero leftover /dev/shm staging.
 # bats test_tags=dump,restore,apptainer
-@test "Apptainer: unprivileged mode uses xattr-free criu-host copy when host CRIU has setcap +eip" {
+@test "Apptainer: unprivileged mode uses xattr-free criu-bundle copy when host CRIU has setcap +eip" {
     case "${CEDANA_SLURM_UNPRIVILEGED:-0}" in 1 | true) ;; *) skip "UNPRIVILEGED=1 mode only" ;; esac
     local node caps
     for node in $(_slurm_compute_containers); do
-        docker exec "$node" test -x /usr/libexec/cedana/criu-host/criu
-        caps=$(docker exec "$node" getcap /usr/libexec/cedana/criu-host/criu 2>/dev/null || true)
+        docker exec "$node" test -x /usr/libexec/cedana/criu-bundle/criu.real
+        caps=$(docker exec "$node" getcap /usr/libexec/cedana/criu-bundle/criu.real 2>/dev/null || true)
         [ -z "$caps" ] || {
-            error_log "/usr/libexec/cedana/criu-host/criu on $node has file caps: $caps"
+            error_log "/usr/libexec/cedana/criu-bundle/criu.real on $node has file caps: $caps"
             return 1
         }
     done

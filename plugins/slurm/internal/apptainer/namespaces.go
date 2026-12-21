@@ -260,6 +260,39 @@ func isFakerootUIDMap(pid uint32) (isFakeroot bool, err error) {
 	return false, nil
 }
 
+func hasNoMountProc(rec *launchRecord) bool {
+	if rec == nil {
+		return false
+	}
+	containsProc := func(val string) bool {
+		for _, tok := range strings.Split(val, ",") {
+			if strings.TrimSpace(tok) == "proc" {
+				return true
+			}
+		}
+		return false
+	}
+	for i := 0; i < len(rec.ContainerArgs); i++ {
+		arg := rec.ContainerArgs[i]
+		if arg == "--no-mount" && i+1 < len(rec.ContainerArgs) {
+			if containsProc(rec.ContainerArgs[i+1]) {
+				return true
+			}
+			i++
+		} else if v, ok := strings.CutPrefix(arg, "--no-mount="); ok {
+			if containsProc(v) {
+				return true
+			}
+		}
+	}
+	for _, envKey := range []string{"APPTAINER_NO_MOUNT", "SINGULARITY_NO_MOUNT"} {
+		if v, ok := firstEnvValue(rec.Env, envKey); ok && containsProc(v) {
+			return true
+		}
+	}
+	return false
+}
+
 func extractHostnameArg(args []string) string {
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--hostname" && i+1 < len(args) {
@@ -301,6 +334,10 @@ func inspectNamespaces(payloadPID, refPID uint32, rec *launchRecord) (*namespace
 
 	if ref := readNsLink(refPID, "pid"); ref != "" {
 		if cur := readNsLink(payloadPID, "pid"); cur != "" && cur != ref {
+			if hasNoMountProc(rec) {
+				return nil, status.Errorf(codes.FailedPrecondition,
+					"apptainer --pid/--containall with --no-mount proc is not supported in Wave 1: container must have procfs mounted at /proc")
+			}
 			innerPID, err := readInnerNSpid(payloadPID)
 			if err != nil {
 				return nil, fmt.Errorf("read container NSpid for pid %d: %w", payloadPID, err)

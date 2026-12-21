@@ -14,12 +14,13 @@ import (
 
 // SwrkCommand describes the process invocation returned by a SwrkSession.
 type SwrkCommand struct {
-	Bin        string
-	Args       []string
-	Env        []string
-	ExtraFiles []*os.File
-	Detached   bool
-	Setpgid    bool
+	Bin          string
+	Args         []string
+	Env          []string
+	ExtraFiles   []*os.File
+	Detached     bool
+	CustomCancel bool
+	Setpgid      bool
 }
 
 // SwrkLauncher customizes how Criu spawns and communicates with criu swrk
@@ -57,6 +58,12 @@ type SwrkSession interface {
 // notify messages are in that namespace; HostPID gives the host PID of the same task.
 type SwrkPIDTranslator interface {
 	HostPID(pid int32) (int32, error)
+}
+
+// SwrkReadyWaiter is optionally implemented by a SwrkSession that must confirm child
+// startup readiness (e.g., Wave 1 libcedana-root.so ACK) before any CRIU RPC is sent.
+type SwrkReadyWaiter interface {
+	WaitReady(ctx context.Context) error
 }
 
 // RestoredProcess identifies the restored root task when a SwrkLauncher reports
@@ -163,7 +170,7 @@ func (c *Criu) buildSwrkCmd(
 		}
 	}
 	var cmd *exec.Cmd
-	if spec.Detached {
+	if spec.Detached || spec.CustomCancel {
 		cmd = exec.Command(spec.Bin, spec.Args...)
 	} else {
 		cmd = exec.CommandContext(ctx, spec.Bin, spec.Args...)
