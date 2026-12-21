@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/cedana/cedana/pkg/config"
+	"github.com/mattn/go-isatty"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/rs/zerolog/pkgerrors"
@@ -27,6 +28,8 @@ var (
 		Out:          os.Stdout,
 		TimeFormat:   LOG_TIME_FORMAT,
 		TimeLocation: time.Local,
+		// No color codes where the logs go to a file or pipe, such as kubectl logs
+		NoColor: !isatty.IsTerminal(os.Stdout.Fd()),
 	}
 )
 
