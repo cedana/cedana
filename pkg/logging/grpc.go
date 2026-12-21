@@ -8,6 +8,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/status"
 )
 
 func StreamLogger() grpc.StreamServerInterceptor {
@@ -17,7 +18,8 @@ func StreamLogger() grpc.StreamServerInterceptor {
 		err := handler(srv, ss)
 
 		if err != nil {
-			log.Error().Str("method", info.FullMethod).Err(err).Msg("gRPC stream failed")
+			err = cancelled(ss.Context(), err)
+			logFailed(ss.Context(), "gRPC stream", info.FullMethod, err)
 		} else {
 			log.Trace().Str("method", info.FullMethod).Msg("gRPC stream succeeded")
 		}
@@ -32,13 +34,40 @@ func UnaryLogger() grpc.UnaryServerInterceptor {
 		resp, err := handler(ctx, req)
 
 		if err != nil {
-			log.Error().Str("method", info.FullMethod).Interface("request", RedactEnv(req)).Interface("response", RedactEnv(resp)).Err(err).Msg("gRPC request failed")
-		} else {
-			log.Trace().Str("method", info.FullMethod).Interface("response", RedactEnv(resp)).Msg("gRPC request succeeded")
+			err = cancelled(ctx, err)
+			logFailed(ctx, "gRPC request", info.FullMethod, err)
+			// The payload (a request can carry a whole pod spec) only at debug, never on the line above
+			if e := log.Debug(); e.Enabled() {
+				e.Str("method", info.FullMethod).Interface("request", RedactEnv(req)).Interface("response", RedactEnv(resp)).Msg("failed gRPC request's payload")
+			}
+		} else if e := log.Trace(); e.Enabled() {
+			e.Str("method", info.FullMethod).Interface("response", RedactEnv(resp)).Msg("gRPC request succeeded")
 		}
 
 		return resp, err
 	}
+}
+
+// cancelled is a request's error as its caller sees it: Canceled (or DeadlineExceeded) once the
+// caller has gone, whatever the handler made of its context ending (e.g. CRIU killed, Internal).
+func cancelled(ctx context.Context, err error) error {
+	if ctx.Err() == nil {
+		return err
+	}
+	code := status.FromContextError(ctx.Err()).Code()
+	if status.Code(err) == code {
+		return err
+	}
+	return status.Error(code, status.Convert(err).Message())
+}
+
+// logFailed logs a failed request: an error, unless its caller cancelled it.
+func logFailed(ctx context.Context, what, method string, err error) {
+	if ctx.Err() != nil {
+		log.Info().Str("method", method).Err(err).Msg(what + " cancelled")
+		return
+	}
+	log.Error().Str("method", method).Err(err).Msg(what + " failed")
 }
 
 // RedactEnv recursively removes Env fields for logging
