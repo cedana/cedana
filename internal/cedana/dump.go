@@ -230,6 +230,9 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 			return manifest.Write(ctx, storage, manifest.New(req, resp, resp.Paths[paths], stored.Size, installed))
 		}
 
+		// An async dump returns before storage is done, so it reports no storage metrics: the
+		// operation has ended by then, and the scan that later finds the manifest updates only
+		// the checkpoint.
 		if stored.Done != nil {
 			manifestCtx := context.WithoutCancel(ctx)
 			opts.WG.Go(func() {

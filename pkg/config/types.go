@@ -108,7 +108,7 @@ type (
 		// StreamMemoryLimit is how much memory (in MB) the streamer may use
 		StreamMemoryLimit uint64 `json:"stream_memory_limit" key:"stream_memory_limit" yaml:"stream_memory_limit" mapstructure:"stream_memory_limit"`
 		// Async defers checkpoint compression and upload (in case of remote dir) to the background, and causes
-		// checkpoint request to return early.
+		// checkpoint request to return early, without storage metrics.
 		Async bool `json:"async" key:"async" yaml:"async" mapstructure:"async"`
 	}
 
