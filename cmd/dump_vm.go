@@ -26,18 +26,6 @@ func init() {
 	features.DumpVMCmd.IfAvailable(
 		func(name string, pluginCmd *cobra.Command) error {
 			dumpVMCmd.AddCommand(pluginCmd)
-
-			// TODO: Uncomment below once jobDumpVMCmd is defined
-
-			// Apply all the flags from the plugin command to job subcommand (as optional flags),
-			// since the job subcommand can be used to dump any managed entity (even from plugins, like runc),
-			// thus it could have specific CLI overrides from plugins.
-
-			// (*pluginCmd).Flags().VisitAll(func(f *pflag.Flag) {
-			// 	newFlag := *f
-			// 	jobDumpVMCmd.Flags().AddFlag(&newFlag)
-			// 	newFlag.Usage = fmt.Sprintf("(%s) %s", name, f.Usage) // Add plugin name to usage
-			// })
 			return nil
 		},
 	)
