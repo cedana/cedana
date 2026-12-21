@@ -56,7 +56,9 @@ func Write(dir string, r Report) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	name := r.Operation + "." + strings.NewReplacer("/", "_").Replace(r.Task) + ".json"
+	// One file per run of the restore: a container restarted in a restored pod restores again under
+	// the same operation, and its report must not replace the first before the spoke has it.
+	name := fmt.Sprintf("%s.%s.%d.json", r.Operation, strings.ReplaceAll(r.Task, "/", "_"), r.StartedAt.UnixNano())
 	return os.Rename(tmp.Name(), filepath.Join(dir, filepath.Base(name)))
 }
 

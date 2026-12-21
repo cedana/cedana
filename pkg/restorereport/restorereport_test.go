@@ -26,4 +26,13 @@ func TestWriteRead(t *testing.T) {
 	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
 		t.Errorf("dir holds %v", entries)
 	}
+	// A second run of the restore (a restarted container) keeps the first's report.
+	again := r
+	again.StartedAt = r.StartedAt.Add(time.Minute)
+	if err := Write(dir, again); err != nil {
+		t.Fatal(err)
+	}
+	if files, _ := Pending(dir); len(files) != 2 {
+		t.Errorf("after a second run: %v", files)
+	}
 }
