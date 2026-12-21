@@ -8,7 +8,7 @@ source "${BATS_TEST_DIRNAME}"/../helpers/containerd.bash
 source "${BATS_TEST_DIRNAME}"/../helpers/cloud.bash
 
 # The daemons here talk to Cedana Cloud themselves (plugins, cedana:// checkpoints), as a cluster
-# the suite enrolls and removes when done
+# the suite enrolls and deregisters when done
 REGRESSION_CLUSTER="ci-regression-$(unix_nano)"
 export REGRESSION_CLUSTER
 
@@ -33,7 +33,7 @@ setup_suite() {
 teardown_suite() {
     stop_containerd
 
-    cloud_unenroll "$REGRESSION_CLUSTER"
+    cloud_deregister "$REGRESSION_CLUSTER"
 
     check_gpu_shm_leaks
 }

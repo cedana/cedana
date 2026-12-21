@@ -4,8 +4,9 @@
 ### Cedana Cloud Enrollment ###
 ###############################
 #
-# Tests enroll a throwaway cluster with Cedana Cloud and remove it when done. They sign in as the
-# CI's machine user, which may make enrollment tokens for its organization:
+# Tests enroll a throwaway cluster with Cedana Cloud and deregister it when done, as an uninstall
+# does: Cedana Cloud then lists it as removed, its usage kept. They sign in as the CI's machine
+# user, which may make enrollment tokens for its organization:
 #   CEDANA_CLOUD_URL                                     - Cedana Cloud
 #   CEDANA_CLOUD_TOKEN_URL                               - the sign-in's OAuth token endpoint
 #   CEDANA_CLOUD_CLIENT_ID, CEDANA_CLOUD_CLIENT_SECRET   - the machine user
@@ -40,11 +41,13 @@ cloud_enrollment_token() {
 }
 
 # Enrolls a cluster of no spoke, for a daemon that talks to Cedana Cloud itself, and exports
-# CEDANA_CONNECTION_URL and CEDANA_CONNECTION_AUTH_TOKEN for it.
+# CEDANA_CONNECTION_URL and CEDANA_CONNECTION_AUTH_TOKEN for it, and CEDANA_CLOUD_ENROLLMENT_TOKEN
+# to deregister it with.
 # @param $1: The cluster's id
 cloud_enroll() {
     local id="$1" enrollment credential
     enrollment=$(cloud_enrollment_token) || return 1
+    export CEDANA_CLOUD_ENROLLMENT_TOKEN="$enrollment"
     credential=$(curl -sf --max-time 30 -X POST "$CEDANA_CLOUD_URL/v1/clusters:enroll" \
         -H "Content-Type: application/json" \
         -d "$(jq -nc --arg t "$enrollment" --arg id "$id" \
@@ -55,9 +58,18 @@ cloud_enroll() {
     export CEDANA_CONNECTION_URL="$CEDANA_CLOUD_URL" CEDANA_CONNECTION_AUTH_TOKEN="$credential"
 }
 
-# Removes the enrollments that cancelled runs left (their teardown never ran): clusters named as
-# CI names them (ci-regression-<ns>, test-<provider>-<ns>) and unseen for longer than a job runs.
-# Without this they pile up in the organization the hosted UI shows.
+# Deregisters a cluster cloud_enroll enrolled, as uninstalling Cedana from it would
+# @param $1: The cluster's id
+cloud_deregister() {
+    curl -sf --max-time 30 -X POST "$CEDANA_CLOUD_URL/v1/clusters:deregister" \
+        -H "Content-Type: application/json" \
+        -d "$(jq -nc --arg t "$CEDANA_CLOUD_ENROLLMENT_TOKEN" --arg id "$1" '{enrollmentToken: $t, clusterId: $id}')" >/dev/null ||
+        error_log "Could not deregister cluster $1 from Cedana Cloud"
+}
+
+# Removes the clusters that cancelled runs left (their teardown never ran): clusters named as CI
+# names them (ci-regression-<ns>, test-<provider>-<ns>) and unseen for longer than a job runs.
+# Without this each shows as offline in the hosted UI for a week, until it is inactive.
 cloud_forget_stale() {
     local id
     for id in $(cloud_api GET /v1/clusters | jq -r --argjson before "$(($(date +%s) - 6 * 3600))" '
@@ -67,7 +79,7 @@ cloud_forget_stale() {
     done
 }
 
-# Removes the enrollment of every cluster of this name or id
+# Removes every enrolled cluster of this name or id, as a person would one that is gone
 # @param $1: The cluster's name or id
 cloud_unenroll() {
     local name="$1" id

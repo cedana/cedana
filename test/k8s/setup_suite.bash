@@ -139,6 +139,7 @@ teardown_suite() {
 
     # Uninstall helm chart unless skipped
     if [ "${SKIP_HELM:-0}" != "1" ]; then
+        # The chart's pre-delete hook deregisters the cluster; this removes it if the hook could not
         helm_uninstall_cedana "$CEDANA_NAMESPACE"
         cloud_unenroll "$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')"
     else
