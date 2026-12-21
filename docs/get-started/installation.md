@@ -44,7 +44,7 @@ export CEDANA_ENROLLMENT_TOKEN=<token>
 curl -fsSL https://github.com/cedana/cedana/releases/latest/download/install-release.sh | sudo -E bash
 ```
 
-The installer runs the machine's spoke (`cedana-spoke --platform=machine`), which enrolls the machine with Cedana Cloud, then installs Cedana and its plugins (`CEDANA_PLUGINS`, `criu` by default) through it, the node agent (`cedana machine agent`) and the daemon, each as a systemd service. Checkpoints go to the daemon's checkpoint directory, or to `CEDANA_STORAGE` (such as `cedana://`); `CEDANA_REMOTE_CONTROL=true` lets your organization reach the machine through its gateway.
+The installer runs the machine's spoke (`cedana-spoke --platform=machine`), which enrolls the machine with Cedana Cloud (`https://cloud.cedana.ai`, or `CEDANA_CLOUD_URL`), then installs Cedana and its plugins (`CEDANA_PLUGINS`, `criu` by default) through it, the node agent (`cedana machine agent`) and the daemon, each as a systemd service. Checkpoints go to the daemon's checkpoint directory, or to `CEDANA_STORAGE` (such as `cedana://`); `CEDANA_REMOTE_CONTROL=true` lets your organization reach the machine through its gateway.
 
 The machine's workloads are the daemon's jobs, started with `cedana run` or `cedana manage` (see [managed process/container](../guides/managed.md)); each belongs to the user its process runs as. Through the spoke you checkpoint a running job and restore a stopped one in place, and checkpoint policies act on them as on any cluster.
 

@@ -42,7 +42,7 @@ MACHINE=0
 CURL_CA=()
 if [[ -n "${CEDANA_ENROLLMENT_TOKEN:-}" || -s /etc/cedana/enrollment-token ]]; then
     MACHINE=1
-    CEDANA_URL=${CEDANA_URL:-"https://cloud.cedana.ai"}
+    CEDANA_CLOUD_URL=${CEDANA_CLOUD_URL:-"https://cloud.cedana.ai"}
     CEDANA_PROPAGATOR_VERSION=${CEDANA_PROPAGATOR_VERSION:-"latest"}
     CEDANA_UI_VERSION=${CEDANA_UI_VERSION:-"latest"}
     mkdir -p /etc/cedana
@@ -53,7 +53,7 @@ if [[ -n "${CEDANA_ENROLLMENT_TOKEN:-}" || -s /etc/cedana/enrollment-token ]]; t
     # enrolls the machine with. Only root reads the token.
     fetch_cloud() {
         curl -fSL -H "Authorization: Bearer $(cat /etc/cedana/enrollment-token)" \
-            "${CEDANA_URL}/v1/registry/binaries/$1/file?version=$2&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" -o "$3"
+            "${CEDANA_CLOUD_URL}/v1/registry/binaries/$1/file?version=$2&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" -o "$3"
     }
     mkdir -p /usr/local/sbin
     fetch_cloud cedana-spoke "$CEDANA_PROPAGATOR_VERSION" /usr/local/sbin/cedana-spoke.tmp
@@ -74,7 +74,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/sbin/cedana-spoke --platform=machine --cloud=${CEDANA_URL} --enrollment-token-file=/etc/cedana/enrollment-token --remote-control=${CEDANA_REMOTE_CONTROL:-false} --storage=${CEDANA_STORAGE:-} --ui-dir=/usr/local/share/cedana-ui
+ExecStart=/usr/local/sbin/cedana-spoke --platform=machine --cloud=${CEDANA_CLOUD_URL} --enrollment-token-file=/etc/cedana/enrollment-token --remote-control=${CEDANA_REMOTE_CONTROL:-false} --storage=${CEDANA_STORAGE:-} --ui-dir=/usr/local/share/cedana-ui
 User=root
 Restart=always
 RestartSec=5
