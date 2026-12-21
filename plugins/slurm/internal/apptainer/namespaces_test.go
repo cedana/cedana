@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"google.golang.org/grpc/codes"
@@ -250,7 +251,11 @@ func TestSysVIPCObjectsOwnNamespace(t *testing.T) {
 		}
 		want += countSysVIPCEntries(b)
 	}
-	if got, err := sysvIPCObjects(uint32(os.Getpid())); err != nil || got != want {
+	got, err := sysvIPCObjects(uint32(os.Getpid()))
+	if errors.Is(err, syscall.EPERM) {
+		t.Skipf("needs CAP_SYS_ADMIN for setns(CLONE_NEWIPC): %v", err)
+	}
+	if err != nil || got != want {
 		t.Fatalf("sysvIPCObjects(self)=%d err=%v, want %d", got, err, want)
 	}
 }

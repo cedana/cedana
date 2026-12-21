@@ -531,8 +531,27 @@ func TestTerminateWrapperSendsTermThenEscalatesToKillPgid(t *testing.T) {
 		t.Fatal("background child did not record PID")
 	}
 	terminateWrapper(cmd2.Process)
-	time.Sleep(50 * time.Millisecond)
-	if err := syscall.Kill(childPID, 0); err == nil {
+	// In container CI jobs PID 1 may not reap orphaned children, so a SIGKILL'd child can
+	// remain as a zombie ('Z') for which kill(pid, 0) still returns 0. Treat ESRCH or zombie
+	// state as terminated.
+	childDead := func(pid int) bool {
+		if err := syscall.Kill(pid, 0); err != nil {
+			return true
+		}
+		if st, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid)); err == nil {
+			for line := range strings.SplitSeq(string(st), "\n") {
+				if strings.HasPrefix(line, "State:") && strings.Contains(line, "Z") {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	deadDeadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadDeadline) && !childDead(childPID) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !childDead(childPID) {
 		_ = syscall.Kill(childPID, syscall.SIGKILL)
 		t.Fatalf("background child %d survived SIGKILL -pgid escalation", childPID)
 	}

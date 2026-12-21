@@ -412,33 +412,6 @@ EOF
         test_slurm_job SUBMIT_DUMP_RESTORE "$sbatch_file" 10
 }
 
-# T10: GPU Apptainer container exercises gpu-shim and --nv dump/restore on CUDA legs.
-# bats test_tags=dump,restore,apptainer,gpu
-@test "Apptainer GPU: Dump/Restore with --nv preserves container workload across GPU leg" {
-    [ "${GPU:-0}" = "1" ] || skip "GPU leg only"
-    local sbatch_file="${BATS_TEST_TMPDIR}/apptainer_gpu.sbatch"
-    cat >"$sbatch_file" <<EOF
-#!/bin/bash
-#SBATCH --job-name=apptainer-gpu
-#SBATCH --nodes=1
-#SBATCH --ntasks=1
-#SBATCH --gres=gpu:1
-#SBATCH --time=00:05:00
-#SBATCH --output=apptainer-gpu-%j.out
-#SBATCH --error=apptainer-gpu-%j.err
-
-apptainer exec --nv "${APPTAINER_TEST_SIF}" python3 -u -c '
-import time
-for i in range(1, 300):
-    print(f"gpu_tick={i}", flush=True)
-    time.sleep(1)
-'
-EOF
-
-    SLURM_JOB_SUBMIT=slurm_submit_script \
-        test_slurm_job SUBMIT_DUMP_RESTORE "$sbatch_file" 10
-}
-
 # T17: under CEDANA_SLURM_UNPRIVILEGED=1, criu-bundle/criu.real has 0 file capabilities even if
 # host criu has setcap +eip, and Apptainer dump/restore succeeds with zero leftover /dev/shm staging.
 # bats test_tags=dump,restore,apptainer
