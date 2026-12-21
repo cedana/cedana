@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -332,8 +334,10 @@ func (p *pool) Spawn(ctx context.Context, binary string, env ...string) (c *cont
 		cmd.Stderr = c.ErrBuf
 	}
 
+	// Not the connection to the spoke (its token): the controller never calls it.
+	environ := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "CEDANA_CONNECTION_") })
 	cmd.Env = append(
-		os.Environ(),
+		environ,
 		"CEDANA_GPU_SHM_SIZE="+fmt.Sprintf("%v", config.Global.GPU.ShmSize),
 		"CEDANA_GPU_SHM_COMMIT="+fmt.Sprintf("%v", config.Global.GPU.ShmCommit),
 		// Read as 0/1, not true/false
