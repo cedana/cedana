@@ -40,7 +40,7 @@ cloud_enrollment_token() {
     cloud_api POST /v1/enrollment-tokens '{}' | jq -er .token
 }
 
-# Enrolls a cluster of no spoke, for a daemon that talks to Cedana Cloud itself, and exports
+# Enrolls a machine with no spoke, for a daemon that talks to Cedana Cloud itself, and exports
 # CEDANA_CONNECTION_URL and CEDANA_CONNECTION_AUTH_TOKEN for it, and CEDANA_CLOUD_ENROLLMENT_TOKEN
 # to deregister it with.
 # @param $1: The cluster's id
@@ -51,7 +51,7 @@ cloud_enroll() {
     credential=$(curl -sf --max-time 30 -X POST "$CEDANA_CLOUD_URL/v1/clusters:enroll" \
         -H "Content-Type: application/json" \
         -d "$(jq -nc --arg t "$enrollment" --arg id "$id" \
-            '{enrollmentToken: $t, clusterId: $id, name: $id, kind: "standalone"}')" | jq -er .token) || {
+            '{enrollmentToken: $t, clusterId: $id, name: $id, kind: "machine"}')" | jq -er .token) || {
         error_log "Could not enroll cluster $id with Cedana Cloud"
         return 1
     }
