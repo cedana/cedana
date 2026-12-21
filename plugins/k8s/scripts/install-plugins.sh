@@ -94,9 +94,8 @@ fi
 echo "Plugins to install:$PLUGINS"
 echo "Plugins to remove: $PLUGINS_TO_REMOVE"
 
-# If gpu driver present then add gpu plugin
-# NOTE: This is no longer used to conditionally add the gpu plugin, but we still
-# log the driver version here for informational purposes.
+# On an NVIDIA GPU node, log the driver version and make sure the CUDA driver library can be found
+# (the GPU plugin is installed whether or not the node has a GPU, see above)
 echo "Checking for NVIDIA GPU presence..."
 if [ -d /proc/driver/nvidia/gpus/ ]; then
     if [ ! -d /run/driver/nvidia ]; then
