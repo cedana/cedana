@@ -85,6 +85,13 @@ func (a *Agent) storage(ctx context.Context, work *apiv1.StorageWork, send func(
 func (a *Agent) scan(ctx context.Context, result *apiv1.StorageResult, answer func(*apiv1.StorageResult) error) error {
 	dir := result.GetDirectory()
 	list, err := a.Daemon.ListPath(ctx, &daemon.ListPathReq{Path: dir})
+	if status.Code(err) == codes.Unimplemented {
+		// Still an error too, for a spoke that does not know unlisted: an empty scan would
+		// read as every checkpoint there gone.
+		result.SetUnlisted(true)
+		result.SetError(err.Error())
+		return nil
+	}
 	if err != nil {
 		return err
 	}

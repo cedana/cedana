@@ -17,6 +17,8 @@ import (
 	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
 	"github.com/cedana/cedana/pkg/manifest"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
@@ -165,6 +167,28 @@ func TestScanPaged(t *testing.T) {
 		if r.GetId() != "scan-1" || r.GetDirectory() != "/dir" || len(r.GetCheckpoints()) != want || r.GetMore() != (i < 2) {
 			t.Fatalf("page %d: id %q, %d checkpoints, more %v", i, r.GetId(), len(r.GetCheckpoints()), r.GetMore())
 		}
+	}
+	close(s.stop)
+	<-done
+}
+
+// A daemon whose storage cannot list what it holds, as CSX.
+type unlistable struct{ noStorage }
+
+func (unlistable) ListPath(context.Context, *daemon.ListPathReq, ...grpc.CallOption) (*daemon.ListPathResp, error) {
+	return nil, status.Error(codes.Unimplemented, "cannot list")
+}
+
+// A storage that cannot be listed is answered unlisted, and still as an error for a spoke that
+// does not know unlisted, never as an empty directory.
+func TestScanUnlisted(t *testing.T) {
+	a := &Agent{Daemon: unlistable{}, Node: "c1"}
+	s, done := serve(a)
+	s.wait(t, 1)
+	s.work <- apiv1.Work_builder{Storage: apiv1.StorageWork_builder{Id: "scan-1", Scan: proto.String("csx://")}.Build()}.Build()
+	r := s.wait(t, 2)[1].GetStorage()
+	if !r.GetUnlisted() || r.GetError() == "" || r.GetMore() {
+		t.Fatalf("unlisted %v, error %q, more %v", r.GetUnlisted(), r.GetError(), r.GetMore())
 	}
 	close(s.stop)
 	<-done

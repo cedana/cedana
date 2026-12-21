@@ -2,6 +2,7 @@ package cedana
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -135,6 +136,9 @@ func (s *Server) ListPath(ctx context.Context, req *daemon.ListPathReq) (*daemon
 	}
 
 	names, err := storage.ReadDir(ctx, path)
+	if errors.Is(err, errors.ErrUnsupported) {
+		return nil, status.Errorf(codes.Unimplemented, "failed to read %s: %v", path, err)
+	}
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to read %s: %v", path, err)
 	}

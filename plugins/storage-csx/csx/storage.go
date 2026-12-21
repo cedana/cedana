@@ -92,7 +92,7 @@ func (s *Storage) IsDir(ctx context.Context, path string) (bool, error) {
 }
 
 func (s *Storage) ReadDir(ctx context.Context, path string) ([]string, error) {
-	return nil, fmt.Errorf("CSX does not support reading from dir")
+	return nil, fmt.Errorf("CSX cannot list its objects: %w", errors.ErrUnsupported)
 }
 
 func (s *Storage) IsRemote() bool {
