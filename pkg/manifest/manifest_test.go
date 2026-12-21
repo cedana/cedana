@@ -24,7 +24,7 @@ func TestWriteThenRead(t *testing.T) {
 	installed := []plugins.Plugin{
 		{Name: "runc", Version: "v1.2.3", Format: 2, Status: plugins.INSTALLED},
 		{Name: "criu", Version: "v4.1", Status: plugins.INSTALLED},
-		{Name: "gpu", Version: "v9", Status: plugins.INSTALLED},
+		{Name: "gpu", Version: "v9", Format: 1, Facts: map[string]string{FactGPUDriver: "580.159.04", FactCUDA: "13.0"}, Status: plugins.INSTALLED},
 		{Name: "storage/s3", Version: "v1", Status: plugins.INSTALLED}, // on the machine, no part of this dump
 		{Name: "crun", Version: "v1", Status: plugins.AVAILABLE},
 	}
@@ -43,7 +43,8 @@ func TestWriteThenRead(t *testing.T) {
 		t.Errorf("labels = %v", m.Labels)
 	}
 	if len(m.Parts) != 4 || m.Parts["runc"].GetVersion() != "v1.2.3" || m.Parts[PartCedana].GetFacts()[FactArch] == nil ||
-		m.Parts[PartCedana].GetFormat() != Format || m.Parts["runc"].GetFormat() != 2 {
+		m.Parts[PartCedana].GetFormat() != Format || m.Parts["runc"].GetFormat() != 2 ||
+		m.Parts[PartGPU].GetFacts()[FactCUDA].GetValues()[0] != "13.0" || m.Parts[PartGPU].GetFacts()[FactGPUDriver] == nil {
 		t.Errorf("parts = %v, want cedana, criu, gpu and the plugin of the dump's type", m.Parts)
 	}
 	if blocks, warnings := Check(m, Machine(installed)); len(blocks)+len(warnings) != 0 {
@@ -59,7 +60,7 @@ func TestCheck(t *testing.T) {
 	machine := map[string]*daemon.Part{
 		PartCedana: part(6, "v1.0.0", map[string]*daemon.Fact{FactArch: fact("amd64"), FactKernel: fact("6.8.0-1018-aws")}),
 		PartCRIU:   part(6, "v4.1.2", nil),
-		PartGPU:    part(6, "v0.6.1", map[string]*daemon.Fact{FactGPUDriver: fact("570.86.15"), FactCUDA: fact("12.8", "13.2")}),
+		PartGPU:    part(6, "v0.6.1", map[string]*daemon.Fact{FactGPUDriver: fact("570.86.15"), FactCUDA: fact("13.0")}),
 		"runc":     part(0, "v1.0.0", nil), // does not say its format
 	}
 	dump := func(name string, format uint32, release string, facts map[string]*daemon.Fact) map[string]*daemon.Part {
@@ -85,8 +86,9 @@ func TestCheck(t *testing.T) {
 		{"newer kernel warns", dump(PartCedana, 6, "v1.0.0", map[string]*daemon.Fact{FactKernel: fact("6.11.0")}), 0, 1},
 		{"older kernel is fine", dump(PartCedana, 6, "v1.0.0", map[string]*daemon.Fact{FactKernel: fact("5.15.0")}), 0, 0},
 		{"another GPU driver branch warns", dump(PartGPU, 6, "v0.6.1", map[string]*daemon.Fact{FactGPUDriver: fact("580.10")}), 0, 1},
-		{"a CUDA version the machine lacks warns", dump(PartGPU, 6, "v0.6.1", map[string]*daemon.Fact{FactCUDA: fact("12.8", "11.8")}), 0, 1},
-		{"one of the machine's CUDA versions is fine", dump(PartGPU, 6, "v0.6.1", map[string]*daemon.Fact{FactCUDA: fact("13.2")}), 0, 0},
+		{"the same GPU driver branch is fine", dump(PartGPU, 6, "v0.6.1", map[string]*daemon.Fact{FactGPUDriver: fact("570.211.01")}), 0, 0},
+		{"a newer CUDA than the machine's driver supports warns", dump(PartGPU, 6, "v0.6.1", map[string]*daemon.Fact{FactCUDA: fact("13.2")}), 0, 1},
+		{"an older CUDA is fine", dump(PartGPU, 6, "v0.6.1", map[string]*daemon.Fact{FactCUDA: fact("12.8")}), 0, 0},
 		{"a fact the machine does not report is not compared", dump(PartGPU, 6, "v0.6.1", map[string]*daemon.Fact{"model": fact("H100"), FactGPUChecksum: fact("sha256:abc")}), 0, 0},
 	}
 	for _, c := range cases {

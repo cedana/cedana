@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -18,17 +19,21 @@ func TestBinaryFormat(t *testing.T) {
 	cases := []struct {
 		name, script string
 		want         uint32
+		facts        map[string]string
 	}{
-		{"answers", `[ "$1" = --checkpoint-format ] && echo 3`, 3},
-		{"does not know the flag", "echo unknown option >&2; exit 1", 0},
-		{"prints something else", "echo v1.2.3", 0},
+		{"answers", `[ "$1" = --checkpoint-format ] && echo 3`, 3, nil},
+		{"answers with facts", `printf '1\ndriver.version=580.159.04\nnot a fact\ncuda.version=13.0\n'`, 1,
+			map[string]string{"driver.version": "580.159.04", "cuda.version": "13.0"}},
+		{"does not know the flag", "echo unknown option >&2; exit 1", 0, nil},
+		{"prints something else", "echo v1.2.3", 0, nil},
 	}
 	for _, c := range cases {
-		if got := BinaryFormat(binary(c.name, c.script)); got != c.want {
-			t.Errorf("%s: format %d, want %d", c.name, got, c.want)
+		got, facts := BinaryFormat(binary(c.name, c.script))
+		if got != c.want || !maps.Equal(facts, c.facts) {
+			t.Errorf("%s: format %d with %v, want %d with %v", c.name, got, facts, c.want, c.facts)
 		}
 	}
-	if got := BinaryFormat(filepath.Join(dir, "missing")); got != 0 {
+	if got, _ := BinaryFormat(filepath.Join(dir, "missing")); got != 0 {
 		t.Errorf("missing binary: format %d, want 0", got)
 	}
 }

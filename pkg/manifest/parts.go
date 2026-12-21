@@ -29,7 +29,7 @@ const (
 	FactArch        = "cpu.arch"       // cedana
 	FactKernel      = "kernel.release" // cedana
 	FactGPUDriver   = "driver.version" // gpu
-	FactCUDA        = "cuda.versions"  // gpu: every CUDA runtime the processes had loaded, or a machine offers
+	FactCUDA        = "cuda.version"   // gpu: the CUDA version the driver supports
 	FactGPUChecksum = "checksum"       // gpu: of the state, checked after a restore
 	FactGPUParent   = "parent"         // gpu: the dump a delta was taken against
 )
@@ -66,17 +66,14 @@ func Machine(installed []plugins.Plugin) map[string]*daemon.Part {
 		if !p.IsInstalled() {
 			continue
 		}
-		var facts map[string]string
-		if p.Name == PartGPU {
-			facts = map[string]string{FactGPUDriver: gpuDriver()}
-		}
-		parts[p.Name] = part(p.Name, p.Version, p.Format, facts)
+		parts[p.Name] = part(p.Name, p.Version, p.Format, p.Facts)
 	}
 	// CRIU also runs from a configured path or the PATH, with no plugin installed.
 	if parts[PartCRIU] == nil {
 		binary := cmp.Or(config.Global.CRIU.BinaryPath, "criu")
 		if _, err := exec.LookPath(binary); err == nil {
-			parts[PartCRIU] = part(PartCRIU, "", plugins.BinaryFormat(binary), nil)
+			format, facts := plugins.BinaryFormat(binary)
+			parts[PartCRIU] = part(PartCRIU, "", format, facts)
 		}
 	}
 	return parts
@@ -130,7 +127,7 @@ var rules = []rule{
 	{PartCedana, FactArch, same, true, "a dump restores only on the CPU architecture it was taken on"},
 	{PartCedana, FactKernel, notNewer, false, "the dump was taken on a newer kernel"},
 	{PartGPU, FactGPUDriver, sameMajor, false, "the GPU driver differs from the one the dump was taken with"},
-	{PartGPU, FactCUDA, subset, false, "the dump used a CUDA version this machine does not have"},
+	{PartGPU, FactCUDA, notNewer, false, "the dump was taken under a newer CUDA than this machine's driver supports, which its processes' CUDA runtime may need"},
 }
 
 // Check compares a dump with the components of this machine. A restore must not go ahead with any
@@ -177,11 +174,6 @@ func Check(m *daemon.Manifest, machine map[string]*daemon.Part) (blocks, warning
 }
 
 func same(dump, machine []string) bool { return slices.Equal(dump, machine) }
-
-// subset holds when the machine has every value the dump has.
-func subset(dump, machine []string) bool {
-	return !slices.ContainsFunc(dump, func(v string) bool { return !slices.Contains(machine, v) })
-}
 
 // notNewer holds unless the dump's version is known to be after the machine's.
 func notNewer(dump, machine []string) bool { return !older(machine[0], dump[0]) }

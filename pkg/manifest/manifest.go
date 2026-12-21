@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
@@ -119,17 +118,4 @@ func kernel() string {
 		return ""
 	}
 	return unix.ByteSliceToString(uts.Release[:])
-}
-
-var nvidiaModule = regexp.MustCompile(`Kernel Module(?: for \S+)?\s+(\d+(?:\.\d+)+)`)
-
-func gpuDriver() string {
-	data, err := os.ReadFile("/proc/driver/nvidia/version")
-	if err != nil {
-		return ""
-	}
-	if match := nvidiaModule.FindSubmatch(data); match != nil {
-		return string(match[1])
-	}
-	return ""
 }
