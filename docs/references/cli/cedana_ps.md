@@ -13,8 +13,7 @@ cedana ps  [flags]
 ### Options
 
 ```
-  -a, --all    include jobs from remote hosts
-  -h, --help   help for list
+  -h, --help   help for ps
 ```
 
 ### Options inherited from parent commands

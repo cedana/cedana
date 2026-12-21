@@ -8,7 +8,7 @@ Since each adapter to a request (see [architecture](architecture.md)) is a well-
 
 Above, you can see complete flow of the request before it reaches CRIU's dump function, including _which_ plugin (2nd column) the adapter belongs to. For `containerd`, you can see that the request is largely handled by the low-level runtime `runc`'s plugin. The second table above shows a compressed view of the same data, with only the total time spent in each plugin/category. Note that some components run concurrently, e.g. the streamer's parallel streams, so the time you see for them in the (flattened) data is only the time spent _waiting_ for them to finish.
 
-In many cases, we may need to add more context to this data, or add more components to it. Helpers defined in `pkg/profiling/timing.go` can be used. A good example is adding a new component to the `compression` category in `internal/cedana/filesystem/dump_adapters.go` as seen above:
+In many cases, we may need to add more context to this data, or add more components to it. Helpers defined in `pkg/profiling/timing.go` can be used. A good example is adding a new component to the `storage` category in `internal/cedana/filesystem/dump_adapters.go` as seen above:
 
 {% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/9fa628d372cd71ba3bfea3437c9e3e4dc0a0bbe5/internal/cedana/filesystem/dump_adapters.go#L113-L115" %}
 

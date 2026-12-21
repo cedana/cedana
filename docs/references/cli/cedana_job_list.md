@@ -9,7 +9,6 @@ cedana job list [flags]
 ### Options
 
 ```
-  -a, --all    include jobs from remote hosts
   -h, --help   help for list
 ```
 

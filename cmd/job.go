@@ -37,7 +37,6 @@ func init() {
 	jobCheckpointCmd.AddCommand(inspectJobCheckpointCmd)
 
 	// Add subcommand flags
-	listJobCmd.Flags().BoolP(flags.AllFlag.Full, flags.AllFlag.Short, false, "include jobs from remote hosts")
 	deleteJobCmd.Flags().BoolP(flags.AllFlag.Full, flags.AllFlag.Short, false, "delete all jobs")
 	killJobCmd.Flags().BoolP(flags.AllFlag.Full, flags.AllFlag.Short, false, "kill all jobs")
 	inspectJobCheckpointCmd.Flags().StringP(flags.TypeFlag.Full, flags.TypeFlag.Short, "", "specify image file {ps|fd|mem|rss|sk|gpu}")
@@ -91,14 +90,7 @@ var listJobCmd = &cobra.Command{
 			return fmt.Errorf("invalid client in context")
 		}
 
-		req := &daemon.ListReq{}
-
-		all, _ := cmd.Flags().GetBool(flags.AllFlag.Full)
-		if all {
-			req.Remote = true
-		}
-
-		resp, err := client.List(cmd.Context(), req)
+		resp, err := client.List(cmd.Context(), &daemon.ListReq{})
 		if err != nil {
 			return err
 		}
