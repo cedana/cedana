@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -256,5 +258,31 @@ func TestPoolSyncLogsCapturedStderr(t *testing.T) {
 				t.Fatal("the stderr log does not carry the captured stderr")
 			}
 		})
+	}
+}
+
+// An installed GPU plugin whose binary is not there
+type installedGPU struct{ plugins.Manager }
+
+func (installedGPU) Get(string) *plugins.Plugin {
+	return &plugins.Plugin{Status: plugins.INSTALLED, Binaries: []plugins.Binary{{Name: "nonexistent", InstallDir: "/nonexistent"}}}
+}
+
+// A node without a GPU passes the GPU check: the helper installs the plugin on every node.
+func TestChecksWithoutGPU(t *testing.T) {
+	saved := NVIDIA_GPUS
+	t.Cleanup(func() { NVIDIA_GPUS = saved })
+	m := &ManagerSimple{plugins: installedGPU{}}
+
+	NVIDIA_GPUS = t.TempDir()
+	if c := m.Checks().List[0](t.Context())[0]; len(c.Errors) > 0 || c.Data != "no NVIDIA GPU on this node" {
+		t.Errorf("no GPU: %q %v", c.Data, c.Errors)
+	}
+
+	if err := os.Mkdir(filepath.Join(NVIDIA_GPUS, "0000:00:1e.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if c := m.Checks().List[0](t.Context())[0]; len(c.Errors) == 0 {
+		t.Errorf("a GPU node with no controller binary passed: %q", c.Data)
 	}
 }

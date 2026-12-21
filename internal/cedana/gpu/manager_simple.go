@@ -157,6 +157,9 @@ func (m *ManagerSimple) Sync(ctx context.Context) error {
 	return m.controllers.Sync(ctx)
 }
 
+// Where the NVIDIA driver lists the node's GPUs, one entry each
+var NVIDIA_GPUS = "/proc/driver/nvidia/gpus"
+
 func (m *ManagerSimple) Checks() types.Checks {
 	check := func(ctx context.Context) []*daemon.HealthCheckComponent {
 		statusComponent := &daemon.HealthCheckComponent{Name: "status"}
@@ -166,6 +169,11 @@ func (m *ManagerSimple) Checks() types.Checks {
 		if gpuPlugin = m.plugins.Get("gpu"); !gpuPlugin.IsInstalled() {
 			statusComponent.Data = "missing"
 			statusComponent.Errors = append(statusComponent.Errors, "Please install the GPU plugin to use GPU support.")
+			return []*daemon.HealthCheckComponent{statusComponent}
+		}
+		// The helper installs the plugin on every node, GPU or not
+		if gpus, _ := os.ReadDir(NVIDIA_GPUS); len(gpus) == 0 {
+			statusComponent.Data = "no NVIDIA GPU on this node"
 			return []*daemon.HealthCheckComponent{statusComponent}
 		}
 		binary := gpuPlugin.BinaryPaths()[0]
