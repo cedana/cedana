@@ -115,15 +115,15 @@ Try `make help` to see all available targets.
 {% step %}
 ## Install CRIU
 
+{% hint style="info" icon="key" %}
+To install a plugin from the online registry, you need to be [authenticated](authentication.md). See [plugins](plugins.md) for more information.
+{% endhint %}
+
 A modified version of CRIU is shipped as a plugin for Cedana, so you don't need to install it separately. You can simply do:
 
 ```sh
 sudo cedana plugin install criu
 ```
-
-{% hint style="info" icon="key" %}
-To install a plugin from the online registry, you need to be [authenticated](authentication.md). See [plugins](plugins.md) for more information.
-{% endhint %}
 
 This version of CRIU is not a requirement for Cedana, but it is recommended for certain features, such as [checkpoint/restore streamer](../guides/streamer.md).
 
