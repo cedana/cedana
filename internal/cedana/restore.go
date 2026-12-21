@@ -70,8 +70,7 @@ func (s *Server) Restore(ctx context.Context, req *daemon.RestoreReq) (*daemon.R
 
 	_, err := restore(ctx, opts, resp, req)
 	if err != nil {
-		log.Error().Err(err).Str("type", req.Type).Msg("restore failed")
-		return nil, err
+		return nil, err // the gRPC logger logs it
 	}
 
 	log.Info().Uint32("PID", resp.PID).Str("type", req.Type).Msg("restore successful")

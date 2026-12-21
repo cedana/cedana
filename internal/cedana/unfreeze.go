@@ -54,8 +54,7 @@ func (s *Server) Unfreeze(ctx context.Context, req *daemon.DumpReq) (*daemon.Dum
 
 	_, err := unfreeze(ctx, opts, resp, req)
 	if err != nil {
-		log.Error().Err(err).Str("type", req.Type).Msg("unfreeze failed")
-		return nil, err
+		return nil, err // the gRPC logger logs it
 	}
 
 	log.Info().Str("type", req.Type).Msg("unfreeze successful")

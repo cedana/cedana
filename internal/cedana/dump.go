@@ -69,8 +69,7 @@ func (s *Server) Dump(ctx context.Context, req *daemon.DumpReq) (*daemon.DumpRes
 
 	_, err := dump(ctx, opts, resp, req)
 	if err != nil {
-		log.Error().Err(err).Str("type", req.Type).Msg("dump failed")
-		return nil, err
+		return nil, err // the gRPC logger logs it
 	}
 
 	log.Info().Strs("paths", resp.Paths).Str("type", req.Type).Msg("dump successful")
