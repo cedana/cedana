@@ -9,10 +9,12 @@ load ../helpers/slurm
 # SLURM doesn't say how much memory a GPU has, and it is what the cluster is billed by: the node says it
 # bats test_tags=dump,samples
 @test "Nodes: the spoke knows the memory of every GPU" {
-    run slurm_spoke_api GET /nodes
-    assert_success
-    run jq -e '[.nodes[]?.gpus[]?] | length > 0 and all((.memoryBytes // "0" | tonumber) > 0)' <<<"$output"
-    assert_success
+    local nodes
+    nodes="$(slurm_spoke_api GET /nodes)"
+    jq -e '[.nodes[]?.gpus[]?] | length > 0 and all((.memoryBytes // "0" | tonumber) > 0)' <<<"$nodes" || {
+        error_log "$nodes"
+        return 1
+    }
 }
 
 ##################
