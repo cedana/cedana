@@ -98,11 +98,11 @@ func (fakeDaemon) Query(_ context.Context, req *daemon.QueryReq, _ ...grpc.CallO
 }
 
 func (d fakeDaemon) Dump(_ context.Context, req *daemon.DumpReq, _ ...grpc.CallOption) (*daemon.DumpResp, *profiling.Data, error) {
-	data := &profiling.Data{Name: "dump", Components: []*profiling.Data{
-		{Name: "pkg.Validate.func1", Duration: 1e9}, {Name: "pkg.Setup.func1", Duration: 1e9},
-		{Name: "criu"}, {Name: "criu:pkg.(*Criu).Dump-fm", Duration: 4e9}, {Name: "criu:external-files:pkg.Query", Duration: 1e9},
-		{Name: "storage"}, {Name: "storage:pkg.Tar (lz4)", Duration: 1e9, IO: 40},
-		{Name: "storage:shard-0", Duration: 1e9, IO: 30, Parallel: true}, {Name: "storage:shard-1", Duration: 5e8, IO: 30, Parallel: true},
+	began := time.Now()
+	data := &profiling.Data{Name: "dump", Exported: true, Start: began, Steps: []profiling.Step{
+		{Name: profiling.STEP_PREPARE, Start: began, Duration: 2e9},
+		{Name: "process dump", Start: began.Add(2 * time.Second), Duration: 5e9, IO: 40},
+		{Name: "storage write", Start: began.Add(7 * time.Second), Duration: 1e9, IO: 100},
 	}}
 	if req.GetDetails().GetContainerd().GetID() == d.failDump {
 		return nil, data, errors.New("criu failed")
@@ -127,7 +127,7 @@ func (d fakeDaemon) Dump(_ context.Context, req *daemon.DumpReq, _ ...grpc.CallO
 		resp.StorageMetrics = nil // known once it is stored
 		return resp, data, nil
 	}
-	m, _ := protojson.Marshal(manifest.New(req, resp, resp.Paths[0], 10, []plugins.Plugin{{Name: "gpu", Version: "v1", Status: plugins.INSTALLED}}))
+	m, _ := protojson.Marshal(manifest.New(req, resp, resp.Paths[0], 10, []plugins.Plugin{{Name: "gpu", Type: plugins.EXTERNAL, Version: "v1", Status: plugins.INSTALLED}}))
 	d.files.Store(manifest.Path(resp.Paths[0]), m)
 	return resp, data, nil
 }
@@ -218,11 +218,19 @@ func TestCheckpoint(t *testing.T) {
 		name    string
 		seconds float64
 		bytes   int64
-	}{{nodeagent.PREPARE_STAGE, 2, 0}, {"criu", 5, 0}, {"storage", 2, 100}}
+	}{{profiling.STEP_PREPARE, 2, 0}, {"process dump", 5, 40}, {"storage write", 1, 100}}
+	ended := time.Time{}
 	for i, w := range want {
-		if s := end.GetStages()[i]; s.GetName() != w.name || s.GetDuration().AsDuration().Seconds() != w.seconds || s.GetBytes() != w.bytes || s.GetTaskId() == "" {
+		s := end.GetStages()[i]
+		took := s.GetDuration().AsDuration()
+		// The first begins when the agent took the operation up, just before the daemon did
+		if s.GetName() != w.name || took.Round(time.Second).Seconds() != w.seconds || s.GetBytes() != w.bytes || s.GetTaskId() == "" {
 			t.Errorf("stage %d: %v, want %v", i, s, w)
 		}
+		if start := s.GetStartedAt().AsTime(); i > 0 && start.Sub(ended).Abs() > time.Millisecond {
+			t.Errorf("stage %d starts at %s, not where the one before ends, %s", i, start, ended)
+		}
+		ended = s.GetStartedAt().AsTime().Add(took)
 	}
 	if manifest.GetId() != "ckpt-1" || manifest.GetName() != "web" || len(manifest.GetTasks()) != 2 {
 		t.Fatalf("manifest: %v", manifest)
@@ -407,7 +415,9 @@ func TestRestoreReports(t *testing.T) {
 	now := time.Now().UTC()
 	for _, r := range []restorereport.Report{
 		{Operation: "op-1", Task: "uid/main", Outcome: restorereport.Restored, StartedAt: now, DurationMs: 1200, Bytes: 9},
-		{Operation: "op-2", Task: "uid/main", Outcome: restorereport.StartedFresh, Error: "criu: no", StartedAt: now},
+		{Operation: "op-2", Task: "uid/main", Outcome: restorereport.StartedFresh, Error: "criu: no", StartedAt: now, Profile: &profiling.Data{
+			Steps: []profiling.Step{{Name: profiling.STEP_PREPARE, Start: now.Add(time.Second), Duration: 1e9}, {Name: "storage read", Start: now.Add(2 * time.Second), Duration: 1e9}},
+		}},
 		{Operation: "op-3", Task: "uid/main", Outcome: restorereport.Restored, StartedAt: now.Add(-48 * time.Hour)}, // given up
 	} {
 		if err := restorereport.Write(dir, r); err != nil {
@@ -454,7 +464,8 @@ func TestRestoreReports(t *testing.T) {
 		t.Errorf("restored: %v", ok)
 	}
 	if fresh.GetState() != apiv1.OperationState_OPERATION_STATE_FAILED || fresh.GetFailureReason() != apiv1.FailureReason_FAILURE_REASON_STARTED_FRESH ||
-		fresh.GetMessage() != "main: the restore failed, so it started fresh: criu: no" {
+		fresh.GetMessage() != "main: the restore failed, so it started fresh: criu: no" ||
+		len(fresh.GetStages()) != 2 || fresh.GetStages()[0].GetStartedAt().AsTime() != now || fresh.GetStages()[1].GetError() != "criu: no" {
 		t.Errorf("started fresh: %v", fresh)
 	}
 	if files, _ := restorereport.Pending(dir); len(files) != 2 {

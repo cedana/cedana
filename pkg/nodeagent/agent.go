@@ -24,11 +24,14 @@ import (
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
 	"github.com/cedana/cedana/pkg/client"
+	"github.com/cedana/cedana/pkg/logging"
 	"github.com/cedana/cedana/pkg/manifest"
+	"github.com/cedana/cedana/pkg/metrics"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/restorereport"
 	"github.com/cedana/cedana/pkg/version"
 	"github.com/rs/zerolog/log"
+	"go.opentelemetry.io/otel/attribute"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
@@ -415,6 +418,7 @@ func (a *Agent) Restores(ctx context.Context) {
 			}
 			a.restoring[f] = true
 			a.mu.Unlock()
+			logRestore(r)
 			a.deliver(apiv1.NodeMessage_builder{Operation: restoreOperation(r)}.Build(), r.StartedAt.Add(RESTORE_REPORTS_KEPT), func() {
 				log.Info().Str("operation_id", r.Operation).Str("task", r.Task).Str("outcome", r.Outcome).Msg("restore reported")
 				a.restored(f)
@@ -428,15 +432,39 @@ func (a *Agent) Restores(ctx context.Context) {
 	}
 }
 
+// logRestore logs a report as what ran the restore, which sends no telemetry of its own.
+func logRestore(r restorereport.Report) {
+	if r.Service == "" { // the daemon, which logged it itself
+		return
+	}
+	event, what := log.Info(), "restored"
+	switch r.Outcome {
+	case restorereport.Restored:
+	case restorereport.StartedFresh:
+		event, what = log.Warn(), "restore failed, started fresh"
+	default:
+		event, what = log.Error(), "restore failed"
+	}
+	event.Str(logging.SERVICE_FIELD, r.Service).Str("operation_id", r.Operation).Str("task", r.Task).Str("error", r.Error).
+		Msgf("%s in %s", what, time.Duration(r.DurationMs)*time.Millisecond)
+}
+
 // restoreOperation is a runtime's report as the spoke takes it: one container of a restore.
 func restoreOperation(r restorereport.Report) *apiv1.Operation {
-	stage := apiv1.Stage_builder{
-		Name: "restore", TaskId: r.Task, StartedAt: timestamppb.New(r.StartedAt),
-		Duration: durationpb.New(time.Duration(r.DurationMs) * time.Millisecond), Bytes: r.Bytes, Error: r.Error,
-	}.Build()
+	stages := StagesOf(r.Operation, r.Profile, r.Task, r.StartedAt)
+	if stages == nil { // no profile: the whole restore is the one stage
+		stages = []*apiv1.Stage{apiv1.Stage_builder{
+			Name: "restore", TaskId: r.Task, StartedAt: timestamppb.New(r.StartedAt),
+			Duration: durationpb.New(time.Duration(r.DurationMs) * time.Millisecond), Bytes: r.Bytes,
+		}.Build()}
+	}
+	// A restore that failed says so in a stage: the step that did, else where it got to.
+	if r.Error != "" && !slices.ContainsFunc(stages, func(s *apiv1.Stage) bool { return s.GetError() != "" }) {
+		stages[len(stages)-1].SetError(r.Error)
+	}
 	op := apiv1.Operation_builder{
 		Id: r.Operation, Kind: apiv1.OperationKind_OPERATION_KIND_RESTORE, State: apiv1.OperationState_OPERATION_STATE_SUCCEEDED,
-		Stages: []*apiv1.Stage{stage},
+		Stages: stages,
 	}.Build()
 	container := r.Task[strings.LastIndex(r.Task, "/")+1:]
 	switch r.Outcome {
@@ -688,42 +716,27 @@ func (a *Agent) sendNow(msg *apiv1.NodeMessage) error {
 
 var errNotConnected = errors.New("not connected to the spoke")
 
-// The stage for what a dump does around its named parts: finding the container and reading its state.
-const PREPARE_STAGE = "prepare"
-
-// StagesOf sums a dump's profile into the operation's stages. The profile times every step by its
-// function's name, under a category for the parts worth telling apart ("criu", "storage", "gpu"):
-// a stage is a category, and the steps under none are the preparation.
-func StagesOf(data *profiling.Data, taskID string) (stages []*apiv1.Stage) {
-	if data == nil {
+// StagesOf is the profile of a task's dump or restore as stages of the operation: its steps, the first
+// from when the node took the operation up (started). A profile whose process had nowhere to send
+// the operation's trace and log to has them sent from here.
+func StagesOf(operation string, data *profiling.Data, taskID string, started time.Time) (stages []*apiv1.Stage) {
+	if data == nil || len(data.Steps) == 0 {
 		return nil
 	}
-	profiling.Clean(data)
-	profiling.Flatten(data)
-	byName := map[string]*apiv1.Stage{}
-	parallel := map[string]time.Duration{} // the longest parallel step counted so far, by stage
-	for _, c := range data.Components {
-		if c.Redundant {
-			continue
+	if !data.Exported {
+		of := []attribute.KeyValue{attribute.String(metrics.OPERATION_ATTRIBUTE, operation), attribute.String(metrics.TASK_ATTRIBUTE, taskID)}
+		profiling.Export(metrics.WithLogger(context.Background(), of...), "cedana", data, of...)
+	}
+	for i, step := range data.Steps {
+		took := time.Duration(step.Duration)
+		if i == 0 && step.Name == profiling.STEP_PREPARE && started.Before(step.Start) {
+			took += step.Start.Sub(started)
+			step.Start = started
 		}
-		name, _, categorized := strings.Cut(c.Name, ":")
-		if !categorized && strings.ContainsAny(name, "./") {
-			name = PREPARE_STAGE // a function's name; a category by itself is its heading
-		}
-		stage := byName[name]
-		if stage == nil {
-			stage = apiv1.Stage_builder{Name: name, TaskId: taskID, Duration: durationpb.New(0)}.Build()
-			byName[name] = stage
-			stages = append(stages, stage)
-		}
-		// Steps that ran side by side (the shards of a dump) took as long as the longest of them.
-		took := time.Duration(c.Duration)
-		if c.Parallel {
-			took = max(took-parallel[name], 0)
-			parallel[name] += took
-		}
-		stage.SetDuration(durationpb.New(stage.GetDuration().AsDuration() + took))
-		stage.SetBytes(stage.GetBytes() + c.IO)
+		stages = append(stages, apiv1.Stage_builder{
+			Name: step.Name, TaskId: taskID, StartedAt: timestamppb.New(step.Start), Duration: durationpb.New(took),
+			Bytes: step.IO, Error: step.Error,
+		}.Build())
 	}
 	return stages
 }

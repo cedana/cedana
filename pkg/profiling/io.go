@@ -6,10 +6,7 @@ import (
 	"time"
 
 	"github.com/cedana/cedana/pkg/keys"
-	"github.com/cedana/cedana/pkg/metrics"
 	"github.com/rs/zerolog/log"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/trace"
 )
 
 // TODO: Add data to OTel meter as well
@@ -84,18 +81,15 @@ func IORedundantComponent[T any](ctx context.Context, w T, f ...any) T {
 	component := &Data{Name: getName(f...), Redundant: true}
 	data.Components = append(data.Components, component)
 
-	var span trace.Span
 	var beginning time.Time
 
 	start := func() {
-		_, span = otel.Tracer(metrics.TRACER_NAME).Start(ctx, component.Name)
 		beginning = time.Now()
 	}
 
 	end := func(n *int) {
 		component.Duration += time.Since(beginning).Nanoseconds()
 		component.IO += int64(*n)
-		span.End()
 	}
 
 	common := commonWrapper{
@@ -145,11 +139,9 @@ func IOCategory[T any](ctx context.Context, w T, category string, f ...any) T {
 	childComponent := &Data{Name: getName(f...)}
 	categoryComponent.Components = append(categoryComponent.Components, childComponent)
 
-	var span trace.Span
 	var beginning time.Time
 
 	start := func() {
-		_, span = otel.Tracer(metrics.TRACER_NAME).Start(ctx, childComponent.Name)
 		beginning = time.Now()
 	}
 
@@ -158,7 +150,6 @@ func IOCategory[T any](ctx context.Context, w T, category string, f ...any) T {
 		categoryComponent.Duration += duration.Nanoseconds()
 		childComponent.Duration += duration.Nanoseconds()
 		childComponent.IO += int64(*n)
-		span.End()
 	}
 
 	common := commonWrapper{
@@ -208,11 +199,9 @@ func IOParallelCategory[T any](ctx context.Context, w T, category string, f ...a
 	childComponent := &Data{Name: getName(f...), Parallel: true}
 	categoryComponent.Components = append(categoryComponent.Components, childComponent)
 
-	var span trace.Span
 	var beginning time.Time
 
 	start := func() {
-		_, span = otel.Tracer(metrics.TRACER_NAME).Start(ctx, childComponent.Name)
 		beginning = time.Now()
 	}
 
@@ -220,7 +209,6 @@ func IOParallelCategory[T any](ctx context.Context, w T, category string, f ...a
 		// Don't count parallel durations towards the category total
 		childComponent.Duration = time.Since(beginning).Nanoseconds()
 		childComponent.IO += int64(*n)
-		span.End()
 	}
 
 	common := commonWrapper{

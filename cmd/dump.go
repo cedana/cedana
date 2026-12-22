@@ -189,7 +189,7 @@ var dumpCmd = &cobra.Command{
 
 			resp, err = cedana.Dump(req)
 			if err != nil {
-				cedana.Finalize()
+				writeProfiling(cedana.Finalize())
 				return utils.GRPCErrorColored(err)
 			}
 
@@ -203,6 +203,7 @@ var dumpCmd = &cobra.Command{
 
 			resp, data, err = client.Dump(ctx, req)
 			if err != nil {
+				writeProfiling(data)
 				return err
 			}
 		}

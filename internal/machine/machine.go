@@ -52,7 +52,8 @@ func ExecutionID(j *daemon.Job) string {
 
 // Dump dumps the job of the work, leaving it running unless it is being preempted.
 func (j *Jobs) Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork) ([]nodeagent.Dumped, []*apiv1.Stage, error) {
-	ctx = metrics.WithOperation(ctx, op.GetId()) // the daemon's spans name the operation
+	started := time.Now()
+	ctx = metrics.WithOperation(ctx, op.GetId()) // the daemon's spans and logs name the operation
 	w := work.GetWorkload()
 	if len(w.GetExecutions()) != 1 || len(w.GetExecutions()[0].GetTasks()) != 1 {
 		return nil, nil, nodeagent.Failed(apiv1.FailureReason_FAILURE_REASON_INTERNAL, "the work names more than the one task of one run of a job")
@@ -79,8 +80,8 @@ func (j *Jobs) Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.Checkp
 		Criu:   &criu.CriuOpts{LeaveRunning: proto.Bool(op.GetTrigger() != apiv1.Trigger_TRIGGER_PREEMPTION)},
 		Labels: nodeagent.Labels(op, work, task, j.Node),
 	}
-	dumped, data, err := j.Daemon.Dump(ctx, req)
-	stages := nodeagent.StagesOf(data, task.GetId())
+	dumped, data, err := j.Daemon.Dump(metrics.WithTask(ctx, task.GetId()), req)
+	stages := nodeagent.StagesOf(op.GetId(), data, task.GetId(), started)
 	if err != nil {
 		return nil, stages, err
 	}

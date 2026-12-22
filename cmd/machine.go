@@ -112,7 +112,7 @@ var machineAgentCmd = &cobra.Command{
 		defer wg.Wait()
 		defer cancel()
 		if config.Global.Metrics {
-			metrics.Init(ctx, wg, "cedana-machine-agent", version.Version)
+			metrics.Init(ctx, wg, "cedana-helper", version.Version)
 		}
 		node := machineNode
 		if node == "" {

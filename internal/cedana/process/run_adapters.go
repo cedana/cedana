@@ -25,17 +25,17 @@ func WritePIDFile(next types.Run) types.Run {
 
 		file, err := os.Create(pidFile)
 		if err != nil {
-			log.Warn().Err(err).Msgf("Failed to create PID file %s", pidFile)
+			log.Ctx(ctx).Warn().Err(err).Msgf("Failed to create PID file %s", pidFile)
 			resp.Messages = append(resp.Messages, fmt.Sprintf("Failed to create PID file %s: %s", pidFile, err.Error()))
 		}
 
 		_, err = fmt.Fprintf(file, "%d", resp.PID)
 		if err != nil {
-			log.Warn().Err(err).Msgf("Failed to write PID to file %s", pidFile)
+			log.Ctx(ctx).Warn().Err(err).Msgf("Failed to write PID to file %s", pidFile)
 			resp.Messages = append(resp.Messages, fmt.Sprintf("Failed to write PID to file %s: %s", pidFile, err.Error()))
 		}
 
-		log.Debug().Msgf("Wrote PID %d to file %s", resp.PID, pidFile)
+		log.Ctx(ctx).Debug().Msgf("Wrote PID %d to file %s", resp.PID, pidFile)
 
 		// Do not fail the request if we cannot write the PID file
 

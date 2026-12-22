@@ -71,6 +71,9 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 			defer os.RemoveAll(imagesDirectory)
 
 			decompress := func(ctx context.Context) (err error) {
+				start := time.Now()
+				defer func() { profiling.AddStep(ctx, "storage read", start, io.Moved(storage), err) }()
+
 				// Detect compression from path
 				compression, err := io.CompressionFromExt(path)
 				if err != nil {
@@ -85,7 +88,7 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 					err = errors.Join(err, tarball.Close())
 				}()
 
-				log.Debug().Str("path", path).Str("compression", compression).Msg("decompressing tarball")
+				log.Ctx(ctx).Debug().Str("path", path).Str("compression", compression).Msg("decompressing tarball")
 
 				tarball = profiling.IOCategory(ctx, tarball, "storage", io.Untar, compression)
 				err = io.Untar(tarball, imagesDirectory, compression)
@@ -93,7 +96,7 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 					return fmt.Errorf("failed to decompress dump: %v", err)
 				}
 
-				log.Debug().Str("path", path).Str("compression", compression).Msg("decompressed tarball")
+				log.Ctx(ctx).Debug().Str("path", path).Str("compression", compression).Msg("decompressed tarball")
 
 				return nil
 			}

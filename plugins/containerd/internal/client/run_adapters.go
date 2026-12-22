@@ -98,7 +98,7 @@ func CreateContainer(next types.Run) types.Run {
 				}
 			}()
 
-			log.Debug().Str("id", container.ID()).Msg("created container for run")
+			log.Ctx(ctx).Debug().Str("id", container.ID()).Msg("created container for run")
 
 		case daemon.RunAction_MANAGE_EXISTING:
 
@@ -120,7 +120,7 @@ func CreateContainer(next types.Run) types.Run {
 					if err == nil {
 						break loop
 					}
-					log.Trace().Str("id", details.ID).Msg("waiting for upcoming container to start managing")
+					log.Ctx(ctx).Trace().Str("id", details.ID).Msg("waiting for upcoming container to start managing")
 				case <-time.After(waitForManageUpcomingTimeout):
 					return nil, status.Errorf(codes.DeadlineExceeded, "timed out waiting for upcoming container %s", details.ID)
 				}

@@ -19,7 +19,7 @@ import (
 func RestorePrivateMounts(next types.Restore) types.Restore {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req *daemon.RestoreReq) (code func() <-chan int, err error) {
 		if opts.DumpFs == nil {
-			log.Debug().Msg("dump filesystem is nil, skipping private mounts")
+			log.Ctx(ctx).Debug().Msg("dump filesystem is nil, skipping private mounts")
 			return next(ctx, opts, resp, req)
 		}
 
@@ -58,7 +58,7 @@ func RestorePrivateMounts(next types.Restore) types.Restore {
 		}
 
 		for _, m := range mounts {
-			log.Debug().Str("mountpoint", m.Mountpoint).Str("archive", m.Archive).Msg("restoring private mount")
+			log.Ctx(ctx).Debug().Str("mountpoint", m.Mountpoint).Str("archive", m.Archive).Msg("restoring private mount")
 
 			archive, err := opts.DumpFs.Open(m.Archive)
 			if err != nil {

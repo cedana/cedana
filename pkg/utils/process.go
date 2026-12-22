@@ -87,7 +87,7 @@ func FillProcessState(ctx context.Context, pid uint32, state *daemon.ProcessStat
 		childState := &daemon.ProcessState{Host: state.Host}
 		if err := fillProcessNode(ctx, cur.pid, childState); err != nil {
 			// Process may have exited mid-walk; just skip it.
-			log.Warn().Err(err).Msgf("failed to get process state for child %d", cur.pid)
+			log.Ctx(ctx).Warn().Err(err).Msgf("failed to get process state for child %d", cur.pid)
 			continue
 		}
 		childState.Children = []*daemon.ProcessState{}

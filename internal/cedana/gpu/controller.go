@@ -28,6 +28,7 @@ import (
 	criu_client "github.com/cedana/cedana/pkg/criu"
 	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/logging"
+	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/gofrs/flock"
@@ -251,7 +252,7 @@ func (p *pool) Sync(ctx context.Context) (err error) {
 				c.syncFails = 0
 			} else {
 				c.syncFails++
-				log.Trace().Err(err).Str("ID", id).Msg("failed to sync with GPU controller")
+				log.Ctx(ctx).Trace().Err(err).Str("ID", id).Msg("failed to sync with GPU controller")
 			}
 			if discovered {
 				p.add(c, !p.synced.Load()) // Ones found in the first sync were likely spawned by an earlier daemon
@@ -283,7 +284,7 @@ func (p *pool) Book() *controller {
 func (p *pool) Spawn(ctx context.Context, binary string, env ...string) (c *controller, err error) {
 	id := uuid.NewString()
 
-	log.Debug().Str("ID", id).Msg("spawning new GPU controller")
+	log.Ctx(ctx).Debug().Str("ID", id).Msg("spawning new GPU controller")
 
 	c = &controller{
 		ID:         id,
@@ -431,7 +432,7 @@ func (p *pool) TryTerminate(ctx context.Context, id string) bool {
 // Termination must be held
 func (p *pool) terminate(ctx context.Context, c *controller) {
 	id := c.ID
-	log := log.With().Str("ID", id).Uint32("PID", c.PID).Uint32("AttachedPID", c.AttachedPID).Logger()
+	log := log.Ctx(ctx).With().Str("ID", id).Uint32("PID", c.PID).Uint32("AttachedPID", c.AttachedPID).Logger()
 
 	if c.Terminating.Load() {
 		log.Debug().Msg("termination of GPU controller already in progress, skipping duplicate termination attempt")
@@ -444,6 +445,7 @@ func (p *pool) terminate(ctx context.Context, c *controller) {
 	defer os.Remove(fmt.Sprintf(CONTROLLER_SOCKET_FORMATTER, config.Global.GPU.SockDir, id))
 	defer os.Remove(fmt.Sprintf(CONTROLLER_SHM_FILE_FORMATTER, id))
 	defer os.RemoveAll(fmt.Sprintf(CONTROLLER_MISC_DIR_FORMATTER, id))
+	defer os.Remove(operationFile(id))
 	// The controller may have mounted a tmpfs there (and unmounts it when it exits normally)
 	defer unix.Unmount(fmt.Sprintf(CONTROLLER_MISC_DIR_FORMATTER, id), unix.MNT_DETACH)
 	defer c.Booking.Close()
@@ -523,11 +525,11 @@ func unfreeze(ctx context.Context, log zerolog.Logger, controller *controller) e
 
 	log.Info().Msg("GPU unfreeze starting")
 
+	start := time.Now()
 	_, err := controller.Unfreeze(waitCtx, &gpu.UnfreezeReq{})
+	profiling.AddStep(ctx, "gpu unfreeze", start, 0, err)
 	if err != nil {
 		log.Error().Err(err).Msg("failed to unfreeze GPU")
-	} else {
-		log.Info().Msg("GPU unfreeze completed")
 	}
 
 	return utils.GRPCError(err)
@@ -535,14 +537,16 @@ func unfreeze(ctx context.Context, log zerolog.Logger, controller *controller) e
 
 func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 	callback := &criu_client.NotifyCallback{Name: "gpu"}
-	log := log.With().Str("plugin", "gpu").Str("ID", id).Logger()
+	logger := func(ctx context.Context) zerolog.Logger {
+		return log.Ctx(ctx).With().Str("plugin", "gpu").Str("ID", id).Logger()
+	}
 
 	// Set once the freeze succeeds, so a dump that stops before the GPU dump still unfreezes
 	var frozen bool
 
 	callback.InitializeDumpFunc = func(ctx context.Context, opts *criu_proto.CriuOpts) error {
 		pid := uint32(opts.GetPid())
-		log := log.With().Uint32("PID", pid).Logger()
+		log := logger(ctx).With().Uint32("PID", pid).Logger()
 
 		frozen = false
 
@@ -574,18 +578,20 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 
 		log.Info().Msg("GPU freeze starting")
 
+		start := time.Now()
+		beginOperation(ctx, id, start)
 		_, err := controller.Freeze(waitCtx, &gpu.FreezeReq{})
+		profiling.AddStep(ctx, "gpu freeze", start, 0, err)
 		if err != nil {
 			// CRIU does not call FinalizeDump after a failed InitializeDump, so the lock must
 			// go here. Kept, it blocks the pool's sync in Terminate, and every later dump with it.
+			endOperation(id)
 			controller.Termination.Unlock()
 			log.Error().Err(err).Msg("failed to freeze GPU")
 			return fmt.Errorf("failed to freeze GPU: %v", utils.GRPCError(err))
 		}
 
 		frozen = true
-
-		log.Info().Msg("GPU freeze complete")
 
 		return nil
 	}
@@ -595,7 +601,7 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 	var dumpErr chan error
 	callback.PreDumpFunc = func(ctx context.Context, opts *criu_proto.CriuOpts) error {
 		pid := uint32(opts.GetPid())
-		log := log.With().Uint32("PID", pid).Logger()
+		log := logger(ctx).With().Uint32("PID", pid).Logger()
 
 		controller := p.Get(id)
 
@@ -617,11 +623,13 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 
 			log.Info().Msg("GPU dump starting")
 
+			start := time.Now()
 			resp, err := controller.Dump(waitCtx, &gpu.DumpReq{
 				Dir:          opts.GetImagesDir(),
 				Stream:       opts.GetStream(),
 				LeaveRunning: opts.GetLeaveRunning(),
 			})
+			profiling.AddStep(ctx, "gpu dump", start, gpuProfileBytes(resp.GetProfile()), err)
 			if err != nil {
 				log.Error().Err(err).Msg("failed to dump GPU")
 				dumpErr <- fmt.Errorf("failed to dump GPU: %v", utils.GRPCError(err))
@@ -630,8 +638,6 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 			addGPUProfileToProfiling(ctx, resp.GetProfile())
 			log.Info().Str("checksum", resp.GetVerify().GetChecksum()).Msg("GPU state checksum")
 			setChecksum(ctx, resp.GetVerify().GetChecksum())
-
-			log.Info().Msg("GPU dump complete")
 		}()
 		return nil
 	}
@@ -646,10 +652,11 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 
 	callback.FinalizeDumpFunc = func(ctx context.Context, opts *criu_proto.CriuOpts, criuErr error) error {
 		pid := uint32(opts.GetPid())
-		log := log.With().Uint32("PID", pid).Logger()
+		log := logger(ctx).With().Uint32("PID", pid).Logger()
 
 		controller := p.Get(id)
 		defer controller.Termination.Unlock()
+		defer endOperation(id)
 
 		if dumpErr == nil { // Dump was never started
 			if !frozen {
@@ -694,6 +701,7 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 	var restoreErr chan error
 	var restoreProfile *gpu.GpuProfile
 	callback.PreRestoreFunc = func(ctx context.Context, opts *criu_proto.CriuOpts) error {
+		log := logger(ctx)
 		restoreErr = make(chan error, 1)
 		restoreProfile = nil
 		go func() {
@@ -710,7 +718,7 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 				cancel()
 			}()
 
-			log.Debug().Msg("GPU restore starting")
+			log.Info().Msg("GPU restore starting")
 
 			req := &gpu.RestoreReq{Dir: opts.GetImagesDir(), Stream: opts.GetStream()}
 
@@ -724,7 +732,9 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 				log.Debug().Ints("minors", minors).Msg("restoring GPU onto allocated devices")
 			}
 
+			start := time.Now()
 			resp, err := controller.Restore(waitCtx, req)
+			profiling.AddStep(ctx, "gpu restore", start, gpuProfileBytes(resp.GetProfile()), err)
 			if err != nil {
 				log.Error().Err(err).Msg("failed to restore GPU")
 				restoreErr <- fmt.Errorf("failed to restore GPU: %v", utils.GRPCError(err))
@@ -800,6 +810,7 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 	callback.FinalizeRestoreFunc = func(ctx context.Context, opts *criu_proto.CriuOpts, criuErr error) (err error) {
 		controller := p.Get(id)
 		defer controller.Termination.Unlock()
+		defer endOperation(id)
 
 		if restoreErr == nil {
 			return nil
@@ -819,7 +830,7 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 		return err
 	}
 
-	p.freezeWithPtrace(callback, id, log)
+	p.freezeWithPtrace(callback, id, logger)
 
 	return callback
 }
@@ -845,7 +856,7 @@ func checkChecksum(ctx context.Context, verify *gpu.VerifySummary) error {
 		return err
 	}
 	if verify.GetMode() != gpu.VerifyMode_VERIFY_OFF {
-		log.Warn().Err(err).Msg("continuing: verify mode is not strict")
+		log.Ctx(ctx).Warn().Err(err).Msg("continuing: verify mode is not strict")
 	}
 	return nil
 }

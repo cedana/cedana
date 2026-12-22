@@ -39,7 +39,7 @@ func (s *Server) DumpVM(ctx context.Context, req *daemon.DumpVMReq) (*daemon.Dum
 	}
 
 	if utils.PathExists(resp.TarDumpDir) {
-		log.Info().Str("path", resp.TarDumpDir).Str("type", req.Type).Msg("dump successful")
+		log.Ctx(ctx).Info().Str("path", resp.TarDumpDir).Str("type", req.Type).Msg("dump successful")
 	}
 
 	return resp, nil

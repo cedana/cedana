@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"bytes"
+	"compress/gzip"
 	"errors"
 	"io"
 	"net/http"
@@ -108,7 +109,11 @@ func TestOTLPLogs(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer token" || r.Header.Get("Content-Type") != "application/x-protobuf" {
 			t.Errorf("headers = %v", r.Header)
 		}
-		body, _ := io.ReadAll(r.Body)
+		z, err := gzip.NewReader(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(z)
 		if err := proto.Unmarshal(body, &got); err != nil {
 			t.Error(err)
 		}

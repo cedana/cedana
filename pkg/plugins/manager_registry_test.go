@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,9 @@ import (
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/utils"
 )
+
+// The content of a file the registry refuses the organization
+const notEntitled = "not entitled"
 
 // A registry serving files (name -> content) at version v1.0.0. The checksum it lists for
 // a file is of listed[name] when set, so a download can be made to differ from its listing.
@@ -38,6 +42,19 @@ func testRegistry(t *testing.T, files, listed map[string]string, names *[]string
 			return
 		}
 		*names = r.URL.Query()["names"]
+		var refused []string
+		for _, name := range *names {
+			if name, _, _ = strings.Cut(name, "@"); files[name] == notEntitled {
+				refused = append(refused, name)
+			}
+		}
+		if len(refused) > 0 { // as Cedana Cloud does: the whole list, for all the files it refuses
+			w.WriteHeader(http.StatusForbidden)
+			json.NewEncoder(w).Encode(map[string]any{"code": 7, "message": "your organization is not entitled to " + strings.Join(refused, ", "), "details": []any{
+				map[string]any{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "NOT_ENTITLED", "domain": "cedana.ai", "metadata": map[string]string{"names": strings.Join(refused, ",")}},
+			}})
+			return
+		}
 		binaries := []map[string]string{}
 		for _, name := range *names {
 			name, _, _ = strings.Cut(name, "@")
@@ -66,6 +83,9 @@ func testRegistry(t *testing.T, files, listed map[string]string, names *[]string
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 
+	noted := notEntitledPath
+	t.Cleanup(func() { notEntitledPath = noted })
+	notEntitledPath = filepath.Join(t.TempDir(), "plugins-not-entitled")
 	libDir, binDir := LibDir, BinDir
 	t.Cleanup(func() { LibDir, BinDir = libDir, binDir })
 	LibDir, BinDir = t.TempDir(), t.TempDir()
@@ -175,5 +195,40 @@ func TestRegistryManagerInstallChecksum(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(BinDir, "cedana-image-streamer")); err == nil {
 		t.Error("a file with the wrong checksum was installed")
+	}
+}
+
+// A plugin the organization is not entitled to is left out of an install, which goes on with the
+// others, and noted until an install is given it. Any other plugin that is missing still fails.
+func TestRegistryManagerNotEntitled(t *testing.T) {
+	files := map[string]string{
+		"libcedana-gpu.so": notEntitled, "cedana-gpu-controller": notEntitled,
+		"libcedana-runc.so": "runc", "criu": "criu",
+	}
+	var names []string
+	m := testRegistry(t, files, nil, &names)
+
+	installed, errs := install(m, "criu@v1.0.0", "gpu@v1.0.0", "runc@latest", "streamer")
+	if installed != 2 || len(errs) != 2 {
+		t.Fatalf("installed %d, errors %v; want criu and runc, and an error for gpu and streamer each", installed, errs)
+	}
+	var left *NotEntitledError
+	if !errors.As(errs[0], &left) || left.Plugin != "gpu" || errors.As(errs[1], &left) || !strings.Contains(errs[1].Error(), "streamer is not available") {
+		t.Errorf("errors = %v", errs)
+	}
+	if got := NotEntitled(); !slices.Equal(got, []string{"gpu"}) {
+		t.Errorf("noted as left out: %v", got)
+	}
+	if list, err := m.List(true); err != nil || find(t, list, "criu").AvailableVersion == "" || find(t, list, "gpu").AvailableVersion != "" {
+		t.Errorf("a list of everything lacks what the registry offers, or has what it refuses: %v %v", list, err)
+	}
+
+	// Entitled since
+	files["libcedana-gpu.so"], files["cedana-gpu-controller"] = "gpu library", "gpu controller"
+	if installed, errs := install(m, "gpu@v1.0.0"); installed != 1 || len(errs) != 0 {
+		t.Errorf("installed %d, errors %v", installed, errs)
+	}
+	if got := NotEntitled(); len(got) != 0 {
+		t.Errorf("still noted as left out: %v", got)
 	}
 }

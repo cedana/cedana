@@ -36,7 +36,7 @@ func DumpImageName(next types.Dump) types.Dump {
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to write dump image name file: %v", err)
 		}
-		log.Debug().Str("image", image.Name()).Str("container", container.ID()).Msg("wrote dump image name")
+		log.Ctx(ctx).Debug().Str("image", image.Name()).Str("container", container.ID()).Msg("wrote dump image name")
 
 		return next(ctx, opts, resp, req)
 	}
@@ -66,7 +66,7 @@ func DumpSnapshotter(next types.Dump) types.Dump {
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to write dump snapshot key file: %v", err)
 		}
-		log.Debug().Str("snapshot_key", info.SnapshotKey).Str("container", container.ID()).Msg("wrote dump snapshot key")
+		log.Ctx(ctx).Debug().Str("snapshot_key", info.SnapshotKey).Str("container", container.ID()).Msg("wrote dump snapshot key")
 
 		snapshotter, err := opts.DumpFs.Create(containerd_keys.DUMP_SNAPSHOTTER_KEY)
 		if err != nil {
@@ -77,7 +77,7 @@ func DumpSnapshotter(next types.Dump) types.Dump {
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to write dump snapshotter file: %v", err)
 		}
-		log.Debug().Str("snapshotter", info.Snapshotter).Str("container", container.ID()).Msg("wrote dump snapshotter")
+		log.Ctx(ctx).Debug().Str("snapshotter", info.Snapshotter).Str("container", container.ID()).Msg("wrote dump snapshotter")
 
 		return next(ctx, opts, resp, req)
 	}

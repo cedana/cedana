@@ -21,7 +21,7 @@ import (
 func InheritRecognizedNamespacesForRestore(next types.Restore) types.Restore {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req *daemon.RestoreReq) (code func() <-chan int, err error) {
 		if opts.DumpFs == nil {
-			log.Debug().Msg("dump filesystem is nil, skipping external namespace handling")
+			log.Ctx(ctx).Debug().Msg("dump filesystem is nil, skipping external namespace handling")
 			return next(ctx, opts, resp, req)
 		}
 
@@ -72,7 +72,7 @@ func InheritRecognizedNamespacesForRestore(next types.Restore) types.Restore {
 						"dump was taken inside the job's %s namespace, and the job being restored into has one of its own that we are not in: it has to be restored from inside it", name)
 				}
 				if inHostNamespace(t, pid) {
-					log.Warn().Msgf("job was dumped from its own %s namespace but is being restored into the host's, is this node set up differently?", name)
+					log.Ctx(ctx).Warn().Msgf("job was dumped from its own %s namespace but is being restored into the host's, is this node set up differently?", name)
 				}
 				continue
 			}

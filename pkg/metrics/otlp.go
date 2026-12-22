@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cedana/cedana/pkg/config"
@@ -20,7 +21,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.4.0"
 )
 
-// endpoint returns the OTLP/HTTP URL a signal (traces, metrics, logs) is exported to:
+// endpoint returns the OTLP/HTTP URL a signal (traces, logs) is exported to:
 // the Cedana connection's, which takes the connection's auth token.
 func endpoint(signal string) string {
 	return config.Global.Connection.URL + "/otlp/v1/" + signal
@@ -51,14 +52,19 @@ func initLocal(service string) {
 
 const EXPORT_TIMEOUT = 2 * time.Second
 
-// Init initializes OpenTelemetry logs, tracing and metrics, exported through the Cedana connection.
+var exporting atomic.Bool
+
+// Exporting is whether this process sends its telemetry anywhere (Init did not fail).
+func Exporting() bool { return exporting.Load() }
+
+// Init initializes OpenTelemetry logs and tracing, exported through the Cedana connection.
 // Extra resource attributes (e.g. installed plugin versions, see
-// ResourceAttributes) are attached to every log, trace and metric emitted.
+// ResourceAttributes) are attached to every log and trace emitted.
 func Init(ctx context.Context, wg *sync.WaitGroup, service, version string, extra ...attribute.KeyValue) {
 	log := log.With().Str("service", service).Str("version", version).Logger()
 
 	handleErr := func(err error) {
-		log.Warn().Err(err).Msg("metrics will not be exported")
+		log.Warn().Err(err).Msg("logs and traces will not be exported")
 	}
 
 	initLocal(service)
@@ -77,8 +83,6 @@ func Init(ctx context.Context, wg *sync.WaitGroup, service, version string, extr
 		"OTEL_EXPORTER_OTLP_HEADERS",
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
 		"OTEL_EXPORTER_OTLP_TRACES_HEADERS",
-		"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
-		"OTEL_EXPORTER_OTLP_METRICS_HEADERS",
 	} {
 		os.Unsetenv(k)
 	}
@@ -122,11 +126,7 @@ func Init(ctx context.Context, wg *sync.WaitGroup, service, version string, extr
 		return
 	}
 
-	err = initMeter(ctx, wg, resource)
-	if err != nil {
-		handleErr(err)
-		return
-	}
+	exporting.Store(true)
 }
 
 // ResourceAttributes converts a map of attribute key to value into OpenTelemetry

@@ -73,7 +73,7 @@ func (s *Server) Restore(ctx context.Context, req *daemon.RestoreReq) (*daemon.R
 		return nil, err // the gRPC logger logs it
 	}
 
-	log.Info().Uint32("PID", resp.PID).Str("type", req.Type).Msg("restore successful")
+	log.Ctx(ctx).Info().Uint32("PID", resp.PID).Str("type", req.Type).Msg("restore successful")
 	resp.Messages = append(resp.Messages, fmt.Sprintf("Restored successfully, PID: %d", resp.PID))
 
 	return resp, nil
@@ -178,7 +178,8 @@ func pluginRestoreStorage(next types.Restore) types.Restore {
 			}
 		}
 
-		opts.Storage = storage
+		measured := io.Measure(storage)
+		opts.Storage = measured
 
 		// Nothing is touched until the manifest says this release can restore the dump.
 		m, err := manifest.Read(ctx, storage, dir)
@@ -195,7 +196,7 @@ func pluginRestoreStorage(next types.Restore) types.Restore {
 			return nil, status.Errorf(codes.FailedPrecondition, "cannot restore %s: %s", dir, strings.Join(blocks, "; "))
 		}
 		for _, warning := range warnings {
-			log.Warn().Str("path", dir).Msg(warning)
+			log.Ctx(ctx).Warn().Str("path", dir).Msg(warning)
 		}
 
 		images, err := streamer.StreamedImages(ctx, storage, dir, m)

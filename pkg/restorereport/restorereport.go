@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/cedana/cedana/pkg/profiling"
 )
 
 // Dir is where reports wait on the node, until the spoke acknowledges them.
@@ -30,6 +32,9 @@ type Report struct {
 	StartedAt  time.Time `json:"startedAt"`
 	DurationMs int64     `json:"durationMs"`
 	Bytes      int64     `json:"bytes,omitempty"` // read from the dump
+	// What ran the restore, as its log's service: cedana-oci-runtime, cedana-slurm-task
+	Service string          `json:"service,omitempty"`
+	Profile *profiling.Data `json:"profile,omitempty"` // cedana's of the restore (--profiling-path)
 }
 
 // Write puts r in dir, whole or not at all.

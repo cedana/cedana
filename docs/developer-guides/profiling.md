@@ -14,6 +14,30 @@ In many cases, we may need to add more context to this data, or add more compone
 
 These helpers use the passed `context` to store profiling data. If the `context` already has parent profiling data, the data is added as a component to the parent.
 
-{% hint style="info" %}
-Behind the scenes, if metrics is enabled ([configuration](../get-started/configuration.md) `Metrics=true`), this data is also captured as OTel spans.
-{% endhint %}
+## Steps
+
+An operation's user wants fewer and other things than an adapter's author: when the processes were frozen, how long the upload took. These are its _steps_ (`pkg/profiling/step.go`), each with when it really began and how long it really took. `profiling.AddStep(ctx, "storage write", start, bytes, err)` records one when it ends. Record what takes noticeable time and has a name its user knows, under a name that stays the same.
+
+| Step | Of | What |
+| --- | --- | --- |
+| `prepare` | both | everything before the first step: finding the container or process and reading its state |
+| `freeze` | dump | CRIU stops the processes |
+| `network lock` | dump | the container's connections are held |
+| `process scan` | dump | what the frozen processes hold open |
+| `group wait` | dump | within `process scan`: waiting for the pod's other containers to be frozen too |
+| `process dump` | dump | the processes' memory and state |
+| `rootfs dump` | dump | the files the container changed, beside the steps above |
+| `gpu freeze`, `gpu dump`, `gpu unfreeze` | dump | the GPU's state, `gpu dump` beside the steps above |
+| `job files dump`, `scratch directory dump` | dump | a SLURM job's own `/tmp` and scratch directory |
+| `resume` or `stop` | dump | the processes run again, or end |
+| `storage write` | dump | compressing and storing the dump, in one stream |
+| `manifest write` | dump | the manifest, last |
+| `storage read` | restore | reading and decompressing the dump, in one stream |
+| `gpu attach`, `gpu restore` | restore | starting a GPU controller; the GPU's state, beside the steps below |
+| `rootfs restore` | restore | the files the container had changed |
+| `namespace restore`, `process restore` | restore | CRIU's |
+| `post-restore` | restore | cgroups and hooks, and waiting for the GPU's state |
+| `resume` | restore | the processes run |
+| `finish` | both | what is left after the last step, if it takes 10 ms or more |
+
+If metrics are enabled ([configuration](../get-started/configuration.md) `metrics: true`), the steps are the operation's OTel trace, one span each under the operation's own, and each is a line of its log. In a cluster they are also the stages of the operation the spoke shows. An operation asked for through the spoke names itself in the gRPC metadata, or in `CEDANA_OPERATION` for a process run for it alone, and its spans and log lines carry that name: log with `log.Ctx(ctx)`, not `log`, wherever there is a context.

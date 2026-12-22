@@ -32,7 +32,7 @@ func Dump(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daem
 		return nil, status.Errorf(codes.Internal, "failed to get CRIU version: %v", err)
 	}
 
-	log := log.With().Str("plugin", "CRIU").Int("version", version).Str("operation", "dump").Uint32("PID", resp.State.PID).Logger()
+	log := log.Ctx(ctx).With().Str("plugin", "CRIU").Int("version", version).Str("operation", "dump").Uint32("PID", resp.State.PID).Logger()
 
 	criuOpts := req.GetCriu()
 
@@ -70,8 +70,6 @@ func Dump(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daem
 	}
 
 	utils.ChownAll(criuOpts.GetImagesDir(), int(uids[0]), int(gids[0]))
-
-	log.Info().Msg("CRIU dump complete")
 
 	return channel.Broadcaster(utils.WaitForPidCtx(opts.Lifetime, resp.State.PID)), nil
 }

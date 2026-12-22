@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -142,7 +143,7 @@ var pluginInstallCmd = &cobra.Command{
 			return fmt.Errorf("failed to get plugin manager")
 		}
 
-		installed := 0
+		installed, leftOut := 0, 0
 		anyErrors := false
 		install, msgs, errs := manager.Install(names)
 
@@ -165,6 +166,11 @@ var pluginInstallCmd = &cobra.Command{
 					errs = nil
 					break
 				}
+				if refused := (*plugins.NotEntitledError)(nil); errors.As(err, &refused) && refused.Optional() && len(names) > 1 {
+					leftOut++
+					fmt.Fprintln(os.Stderr, "NOTICE:", err)
+					break
+				}
 				anyErrors = true
 				fmt.Println(err)
 			}
@@ -173,8 +179,8 @@ var pluginInstallCmd = &cobra.Command{
 			}
 		}
 
-		if anyErrors && installed < len(names) {
-			return fmt.Errorf("installed %d plugin(s), %d failed", installed, len(names)-installed)
+		if anyErrors && installed < len(names)-leftOut {
+			return fmt.Errorf("installed %d plugin(s), %d failed", installed, len(names)-leftOut-installed)
 		} else {
 			fmt.Printf("Installed %d plugin(s)\n", installed)
 			return nil

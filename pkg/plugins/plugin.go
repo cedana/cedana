@@ -16,8 +16,6 @@ import (
 
 var (
 	featureVersion = Feature[string]{"Version", "version"}
-	// What the plugin's part of a dump looks like; see FormatFlag.
-	featureCheckpointFormat = Feature[uint32]{"CheckpointFormat", "checkpoint format"}
 )
 
 // FormatFlag asks an external plugin's first binary for its checkpoint format: it prints one
@@ -52,7 +50,7 @@ type Plugin struct {
 	Type             Type              `json:"type"`
 	Status           Status            `json:"status"`
 	Version          string            `json:"version"`
-	Format           uint32            `json:"checkpoint_format,omitempty"` // 0 when it does not say
+	Format           uint32            `json:"checkpoint_format,omitempty"` // of an external plugin; 0 when it does not say
 	Facts            map[string]string `json:"checkpoint_facts,omitempty"`  // of this machine, by name; see FormatFlag
 	AvailableVersion string            `json:"latest_version"`
 	Libraries        []Binary          `json:"libraries"`
@@ -220,21 +218,21 @@ func (p *Plugin) SyncInstalled() {
 	p.SyncFormat()
 }
 
-// SyncFormat fetches the checkpoint format of the locally installed plugin: a plugin library's
-// CheckpointFormat symbol, or what its first binary prints for FormatFlag, with its facts. 0 when
-// it does not say.
+// External is whether the plugin is released on its own, rather than with cedana.
+func (p *Plugin) External() bool { return p.Type == EXTERNAL }
+
+// IsNative is whether name is one of cedana's own plugins, which are released with it.
+func IsNative(name string) bool {
+	return slices.ContainsFunc(Registry, func(p Plugin) bool { return p.Name == name && !p.External() })
+}
+
+// SyncFormat fetches the checkpoint format of the locally installed external plugin: what its
+// first binary prints for FormatFlag, with its facts. 0 when it does not say. What cedana's own
+// plugins write is in cedana's format (manifest.Format).
 func (p *Plugin) SyncFormat() {
 	p.Format, p.Facts = 0, nil
-	switch p.Type {
-	case SUPPORTED:
-		featureCheckpointFormat.IfAvailable(func(_ string, format uint32) error {
-			p.Format = format
-			return nil
-		}, p.Name)
-	case EXTERNAL:
-		if len(p.Binaries) > 0 && !strings.HasSuffix(p.Binaries[0].Name, ".sh") {
-			p.Format, p.Facts = BinaryFormat(p.BinaryPaths()[0])
-		}
+	if p.External() && len(p.Binaries) > 0 && !strings.HasSuffix(p.Binaries[0].Name, ".sh") {
+		p.Format, p.Facts = BinaryFormat(p.BinaryPaths()[0])
 	}
 }
 

@@ -50,7 +50,7 @@ func (s *Server) Run(ctx context.Context, req *daemon.RunReq) (*daemon.RunResp, 
 		return nil, err // the gRPC logger logs it
 	}
 
-	log.Info().Uint32("PID", resp.PID).Str("type", req.Type).Msg("run successful")
+	log.Ctx(ctx).Info().Uint32("PID", resp.PID).Str("type", req.Type).Msg("run successful")
 	resp.Messages = append(resp.Messages, fmt.Sprintf("Running managed %s PID %d", req.Type, resp.PID))
 
 	return resp, nil

@@ -21,11 +21,11 @@ type Storage struct {
 
 func NewStorage(ctx context.Context) (cedana_io.Storage, error) {
 	if cedana_config.Global.AWS.Region == "" {
-		log.Warn().Str("storage", "S3").Msg("AWS Region is not set in the configuration")
+		log.Ctx(ctx).Warn().Str("storage", "S3").Msg("AWS Region is not set in the configuration")
 	}
 
 	if cedana_config.Global.AWS.Endpoint != "" {
-		log.Info().Str("storage", "S3").Msgf("Using custom S3 endpoint: %s", cedana_config.Global.AWS.Endpoint)
+		log.Ctx(ctx).Info().Str("storage", "S3").Msgf("Using custom S3 endpoint: %s", cedana_config.Global.AWS.Endpoint)
 	}
 
 	cfg, err := LoadAWSConfig(ctx, cedana_config.Global.AWS)
@@ -49,7 +49,7 @@ func NewStorage(ctx context.Context) (cedana_io.Storage, error) {
 
 func (s *Storage) Open(ctx context.Context, path string) (io.ReadCloser, error) {
 	bucket, key, err := s.sanitizePath(path)
-	log.Debug().Str("bucket", bucket).Str("key", key).Msg("using S3 storage path")
+	log.Ctx(ctx).Debug().Str("bucket", bucket).Str("key", key).Msg("using S3 storage path")
 	if err != nil {
 		return nil, err
 	}

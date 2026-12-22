@@ -67,14 +67,14 @@ func CreateContainerForRestore(next types.Restore) types.Restore {
 
 		file, err := opts.DumpFs.Open(containerd_keys.DUMP_RUNTIME_KEY)
 		if err != nil {
-			log.Warn().Err(err).Msgf("could not open runtime file from dump, will use %s", runtime)
+			log.Ctx(ctx).Warn().Err(err).Msgf("could not open runtime file from dump, will use %s", runtime)
 		} else {
 			defer file.Close()
 			bytes, err := io.ReadAll(file)
 			if err != nil {
-				log.Warn().Err(err).Msgf("could not read runtime from dump, will use %s", runtime)
+				log.Ctx(ctx).Warn().Err(err).Msgf("could not read runtime from dump, will use %s", runtime)
 			} else {
-				log.Debug().Str("runtime", string(bytes)).Msg("read runtime from dump")
+				log.Ctx(ctx).Debug().Str("runtime", string(bytes)).Msg("read runtime from dump")
 				runtime = string(bytes)
 			}
 		}
@@ -89,9 +89,9 @@ func CreateContainerForRestore(next types.Restore) types.Restore {
 			defer file.Close()
 			bytes, err := io.ReadAll(file)
 			if err != nil {
-				log.Warn().Err(err).Msg("could not read runtime binary from dump, will use the runtime's default")
+				log.Ctx(ctx).Warn().Err(err).Msg("could not read runtime binary from dump, will use the runtime's default")
 			} else {
-				log.Debug().Str("binary", string(bytes)).Msg("read runtime binary from dump")
+				log.Ctx(ctx).Debug().Str("binary", string(bytes)).Msg("read runtime binary from dump")
 				runtimeBinary = string(bytes)
 			}
 		}
@@ -100,15 +100,15 @@ func CreateContainerForRestore(next types.Restore) types.Restore {
 
 		file, err = opts.DumpFs.Open(containerd_keys.DUMP_SNAPSHOT_KEY)
 		if err != nil {
-			log.Warn().Err(err).Msgf("could not open snapshot key file from dump, will use %s", snapshotKey)
+			log.Ctx(ctx).Warn().Err(err).Msgf("could not open snapshot key file from dump, will use %s", snapshotKey)
 		} else {
 			defer file.Close()
 			bytes, err := io.ReadAll(file)
 			if err != nil {
-				log.Warn().Err(err).Msgf("could not read snapshot key from dump, will use %s", snapshotKey)
+				log.Ctx(ctx).Warn().Err(err).Msgf("could not read snapshot key from dump, will use %s", snapshotKey)
 			} else {
 				snapshotKey = string(bytes)
-				log.Debug().Str("snapshot_key", snapshotKey).Msg("read snapshot key from dump")
+				log.Ctx(ctx).Debug().Str("snapshot_key", snapshotKey).Msg("read snapshot key from dump")
 			}
 		}
 
@@ -116,14 +116,14 @@ func CreateContainerForRestore(next types.Restore) types.Restore {
 
 		file, err = opts.DumpFs.Open(containerd_keys.DUMP_SNAPSHOTTER_KEY)
 		if err != nil {
-			log.Warn().Err(err).Msgf("could not open snapshotter file from dump, will use %s", snapshotter)
+			log.Ctx(ctx).Warn().Err(err).Msgf("could not open snapshotter file from dump, will use %s", snapshotter)
 		} else {
 			defer file.Close()
 			bytes, err := io.ReadAll(file)
 			if err != nil {
-				log.Warn().Err(err).Msgf("could not read snapshotter from dump, will use %s", snapshotter)
+				log.Ctx(ctx).Warn().Err(err).Msgf("could not read snapshotter from dump, will use %s", snapshotter)
 			} else {
-				log.Debug().Str("snapshotter", string(bytes)).Msg("read snapshotter from dump")
+				log.Ctx(ctx).Debug().Str("snapshotter", string(bytes)).Msg("read snapshotter from dump")
 				snapshotter = string(bytes)
 			}
 		}
@@ -168,7 +168,7 @@ func CreateContainerForRestore(next types.Restore) types.Restore {
 			}
 		}()
 
-		log.Debug().Str("id", container.ID()).Msg("created container for restore")
+		log.Ctx(ctx).Debug().Str("id", container.ID()).Msg("created container for restore")
 
 		ctx = context.WithValue(ctx, containerd_keys.CONTAINER_CONTEXT_KEY, container)
 

@@ -44,7 +44,18 @@ type Metered interface {
 	Metrics(ctx context.Context) map[string]float64
 }
 
-// Measure wraps storage to measure what a dump writes through it.
+// Moved is how much was written to or read from storage so far, 0 if it is not measured.
+func Moved(s Storage) int64 {
+	m, ok := s.(*Measured)
+	if !ok {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.bytes + m.read
+}
+
+// Measure wraps storage to measure what a dump writes, or a restore reads, through it.
 func Measure(s Storage) *Measured {
 	return &Measured{Storage: s}
 }
@@ -54,7 +65,16 @@ type Measured struct {
 
 	mu          sync.Mutex
 	bytes       int64
+	read        int64
 	first, last time.Time // the first file created and the last one closed
+}
+
+func (m *Measured) Open(ctx context.Context, path string) (io.ReadCloser, error) {
+	r, err := m.Storage.Open(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	return &measuredSource{r, m}, nil
 }
 
 func (m *Measured) Create(ctx context.Context, path string) (io.WriteCloser, error) {
@@ -86,6 +106,19 @@ func (m *Measured) Report(ctx context.Context, stored int64) map[string]float64 
 	out[MetricBytesWritten] = float64(m.bytes)
 	out[MetricUploadSeconds] = m.last.Sub(m.first).Seconds()
 	return out
+}
+
+type measuredSource struct {
+	io.ReadCloser
+	m *Measured
+}
+
+func (f *measuredSource) Read(p []byte) (int, error) {
+	n, err := f.ReadCloser.Read(p)
+	f.m.mu.Lock()
+	f.m.read += int64(n)
+	f.m.mu.Unlock()
+	return n, err
 }
 
 type measuredFile struct {

@@ -81,7 +81,7 @@ func ForwardSignals[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[
 	return func(ctx context.Context, opts types.Opts, resp *RESP, req *REQ) (code func() <-chan int, err error) {
 		// Only forward signals in serverless mode, as the process is running as the only child of the current process.
 		if !opts.Serverless {
-			log.Debug().Str("type", types.Type(req)).Msg("signal forwarding skipped because not in serverless mode")
+			log.Ctx(ctx).Debug().Str("type", types.Type(req)).Msg("signal forwarding skipped because not in serverless mode")
 			return next(ctx, opts, resp, req)
 		}
 
@@ -92,7 +92,7 @@ func ForwardSignals[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[
 
 		pid := int(types.PID(resp))
 		if pid == 0 {
-			log.Debug().Str("type", types.Type(req)).Msg("signal forwarding skipped because no PID available")
+			log.Ctx(ctx).Debug().Str("type", types.Type(req)).Msg("signal forwarding skipped because no PID available")
 			return code, nil
 		}
 
@@ -103,14 +103,14 @@ func ForwardSignals[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[
 
 		exited := code()
 
-		log.Debug().Int("PID", pid).Msg("signal forwarding starting")
+		log.Ctx(ctx).Debug().Int("PID", pid).Msg("signal forwarding starting")
 
 		opts.WG.Go(func() {
 			defer signal.Stop(signals)
 			for {
 				select {
 				case <-exited: // stop forwarding once the exit code channel is closed
-					log.Debug().Int("PID", pid).Msg("signal forwarding stopped")
+					log.Ctx(ctx).Debug().Int("PID", pid).Msg("signal forwarding stopped")
 					return
 				case s := <-signals:
 					sig, ok := s.(syscall.Signal)
@@ -131,9 +131,9 @@ func ForwardSignals[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[
 						// Used by the Go runtime for async preemption, never meant for the process.
 						continue
 					}
-					log.Debug().Int("PID", pid).Stringer("signal", sig).Msg("forwarding signal")
+					log.Ctx(ctx).Debug().Int("PID", pid).Stringer("signal", sig).Msg("forwarding signal")
 					if err := syscall.Kill(pid, sig); err != nil {
-						log.Trace().Err(err).Int("PID", pid).Stringer("signal", sig).Msg("failed to forward signal")
+						log.Ctx(ctx).Trace().Err(err).Int("PID", pid).Stringer("signal", sig).Msg("failed to forward signal")
 					}
 				}
 			}

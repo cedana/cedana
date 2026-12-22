@@ -346,7 +346,7 @@ func (m *ManagerLazy) Kill(ctx context.Context, jid string, signal ...syscall.Si
 
 	// Check if the plugin for the job type exports a custom signal
 	features.KillSignal.IfAvailable(func(plugin string, pluginSignal syscall.Signal) error {
-		log.Debug().
+		log.Ctx(ctx).Debug().
 			Str("JID", job.JID).
 			Str("type", job.GetType()).
 			Str("signal", pluginSignal.String()).

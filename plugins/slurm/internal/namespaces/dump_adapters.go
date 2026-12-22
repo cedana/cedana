@@ -32,7 +32,7 @@ func AddRecognizedExternalNamespacesForDump(next types.Dump) types.Dump {
 			return nil, status.Errorf(codes.Internal, "failed to recognize external namespaces: %v", err)
 		}
 		if len(recognized) == 0 {
-			log.Debug().Uint32("PID", pid).Msg("no external namespaces recognized")
+			log.Ctx(ctx).Debug().Uint32("PID", pid).Msg("no external namespaces recognized")
 			return next(ctx, opts, resp, req)
 		}
 
@@ -46,7 +46,7 @@ func AddRecognizedExternalNamespacesForDump(next types.Dump) types.Dump {
 		for _, ns := range recognized {
 			name := configs.NsName(ns.Type)
 
-			log := log.With().Str("holder", string(ns.Holder)).Str("path", ns.Path).Uint64("inode", ns.Inode).Logger()
+			log := log.Ctx(ctx).With().Str("holder", string(ns.Holder)).Str("path", ns.Path).Uint64("inode", ns.Inode).Logger()
 
 			handling, reason := handlingFor(ns.Type, version)
 

@@ -14,6 +14,7 @@ import (
 
 	"github.com/cedana/cedana/pkg/config"
 	cedana_io "github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/utils"
 )
 
 const PATH_PREFIX = "cedana://"
@@ -173,8 +174,8 @@ func (s *Storage) do(req *http.Request, res any) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return failed(resp, fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(body))))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return failed(resp, errors.New(utils.HTTPErrorMessage(resp.Status, body)))
 	}
 	if res == nil {
 		return nil

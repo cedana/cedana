@@ -36,6 +36,15 @@ func showProfiling(data *profiling.Data) {
 	if config.Global.Profiling.Enabled {
 		profiling.Print(data, features.Theme())
 	}
+	writeProfiling(data)
+}
+
+// writeProfiling is showProfiling without the table: of an operation that failed, or whose output
+// is still another process's.
+func writeProfiling(data *profiling.Data) {
+	if data == nil {
+		return
+	}
 	if path := config.Global.Profiling.Path; path != "" {
 		if err := profiling.WriteJSON(path, data); err != nil {
 			// A command's own outcome stands; just say the data is lost.

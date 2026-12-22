@@ -215,11 +215,12 @@ var restoreCmd = &cobra.Command{
 
 			code, resp, err := cedana.Restore(req)
 			if err != nil {
-				cedana.Finalize()
+				writeProfiling(cedana.Finalize())
 				return utils.GRPCErrorColored(err)
 			}
 			// Before Finalize, which waits for the restored process to exit: a caller learns that
-			// the restore succeeded while what it restored still runs.
+			// the restore succeeded while what it restored still runs. The result comes last.
+			writeProfiling(cedana.Profile())
 			writeChecksumFile(cmd, resp.GetChecksum())
 			if resultFile, _ := cmd.Flags().GetString(flags.ResultFileFlag.Full); resultFile != "" {
 				if data, err := protojson.Marshal(resp); err != nil || os.WriteFile(resultFile, data, 0o644) != nil {
@@ -241,6 +242,7 @@ var restoreCmd = &cobra.Command{
 			// Assuming request is now ready to be sent to the server
 			resp, data, err := client.Restore(ctx, req)
 			if err != nil {
+				writeProfiling(data)
 				return err
 			}
 

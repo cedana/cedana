@@ -38,14 +38,14 @@ func DetectNetworkOptionsForDump(next types.Dump) types.Dump {
 				var err error
 				activeTCP, err = utils.HasActiveTCPConnections(pid)
 				if err != nil {
-					log.Warn().Err(err).Msgf("Failed to check active TCP connections for PID %d", pid)
+					log.Ctx(ctx).Warn().Err(err).Msgf("Failed to check active TCP connections for PID %d", pid)
 				}
 				return !activeTCP
 			})
 
 			hasTCP = hasTCP || activeTCP
 		} else {
-			log.Warn().Msg("No process info found. it should have been filled by an adapter")
+			log.Ctx(ctx).Warn().Msg("No process info found. it should have been filled by an adapter")
 		}
 
 		if req.GetCriu() == nil {

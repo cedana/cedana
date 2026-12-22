@@ -145,7 +145,8 @@ func (c *Client) Dump(ctx context.Context, args *daemon.DumpReq, opts ...grpc.Ca
 	args.Action = daemon.DumpAction_DUMP
 	resp, err := c.daemonClient.Dump(ctx, args, opts...)
 	if err != nil {
-		return resp, nil, utils.GRPCErrorColored(err)
+		data, _ := profiling.FromTrailer(trailer) // how far it got
+		return resp, data, utils.GRPCErrorColored(err)
 	}
 
 	data, err := profiling.FromTrailer(trailer)
@@ -170,7 +171,8 @@ func (c *Client) Restore(
 
 	resp, err := c.daemonClient.Restore(ctx, args, opts...)
 	if err != nil {
-		return resp, nil, utils.GRPCErrorColored(err)
+		data, _ := profiling.FromTrailer(trailer) // how far it got
+		return resp, data, utils.GRPCErrorColored(err)
 	}
 
 	data, err := profiling.FromTrailer(trailer)

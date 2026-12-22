@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/containerd"
@@ -151,8 +152,9 @@ func PodToken() (string, error) {
 // Dump dumps the execution's containers on this node, each held right after CRIU has seized its
 // processes until every one's has, so they are all stopped at the same moment.
 func (p *Pods) Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork) (dumps []nodeagent.Dumped, stages []*apiv1.Stage, err error) {
+	started := time.Now()
 	id := op.GetId()
-	ctx = metrics.WithOperation(ctx, id) // the daemon's spans name the operation
+	ctx = metrics.WithOperation(ctx, id) // the daemon's spans and logs name the operation
 	w := work.GetWorkload()
 	if len(w.GetExecutions()) != 1 {
 		return nil, nil, nodeagent.Failed(apiv1.FailureReason_FAILURE_REASON_INTERNAL, "the work names %d executions, not one", len(w.GetExecutions()))
@@ -212,8 +214,8 @@ func (p *Pods) Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.Checkp
 			Labels: nodeagent.Labels(op, work, task, p.Node),
 		}
 		go func() {
-			resp, data, err := p.Daemon.Dump(ctx, req)
-			results <- result{dumped: nodeagent.Dumped{Task: task, Resp: resp}, stages: nodeagent.StagesOf(data, task.GetId()), err: err}
+			resp, data, err := p.Daemon.Dump(metrics.WithTask(ctx, task.GetId()), req)
+			results <- result{dumped: nodeagent.Dumped{Task: task, Resp: resp}, stages: nodeagent.StagesOf(id, data, task.GetId(), started), err: err}
 		}()
 	}
 	for range exec.GetTasks() {

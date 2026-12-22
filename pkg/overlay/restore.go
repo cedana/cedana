@@ -58,7 +58,7 @@ func UpperDirFromMountOptions(options []string) (string, error) {
 func RestoreToUpperDir(ctx context.Context, dump afero.Fs, upperDir string) error {
 	manifestFile, err := dump.Open(DumpRWLayerManifestKey)
 	if err != nil {
-		log.Debug().Err(err).Msg("no RW layer manifest found, skipping restore")
+		log.Ctx(ctx).Debug().Err(err).Msg("no RW layer manifest found, skipping restore")
 		return nil
 	}
 	return restoreFromManifest(ctx, dump, upperDir, manifestFile)
@@ -71,12 +71,10 @@ func restoreFromManifest(ctx context.Context, dump afero.Fs, upperDir string, ma
 	defer manifestFile.Close()
 
 	totalEntries := 0
-	log.Info().Str("upperDir", upperDir).Msg("RW layer restore starting")
+	log.Ctx(ctx).Info().Str("upperDir", upperDir).Msg("RW layer restore starting")
 	defer func() {
-		if err != nil {
-			log.Error().Err(err).Str("upperDir", upperDir).Msg("RW layer restore failed")
-		} else {
-			log.Info().Str("upperDir", upperDir).Int("entries", totalEntries).Msg("RW layer restore complete")
+		if err == nil {
+			log.Ctx(ctx).Info().Str("upperDir", upperDir).Msgf("RW layer restored, %d entries", totalEntries)
 		}
 	}()
 
@@ -98,7 +96,7 @@ func restoreFromManifest(ctx context.Context, dump afero.Fs, upperDir string, ma
 		}
 		batchCount = int(tb)
 	}
-	log.Debug().Int("batches", batchCount).Msg("found rw layer batches from manifest")
+	log.Ctx(ctx).Debug().Int("batches", batchCount).Msg("found rw layer batches from manifest")
 
 	for batchIdx := 0; batchIdx < batchCount; batchIdx++ {
 		filePath := fmt.Sprintf(DumpRWLayerBatchFormatter, batchIdx)
@@ -172,7 +170,7 @@ func restoreFromManifest(ctx context.Context, dump afero.Fs, upperDir string, ma
 					return fmt.Errorf("failed to create directory %s: %v", fullPath, err)
 				}
 				if err := unix.Chmod(fullPath, mode&0o7777); err != nil {
-					log.Warn().Err(err).Str("path", fullPath).Msg("failed to set directory permissions")
+					log.Ctx(ctx).Warn().Err(err).Str("path", fullPath).Msg("failed to set directory permissions")
 				}
 			case syscall.S_IFREG: // regular file
 				// Remove any existing object first, then create with O_NOFOLLOW,
@@ -198,37 +196,37 @@ func restoreFromManifest(ctx context.Context, dump afero.Fs, upperDir string, ma
 					return fmt.Errorf("failed to create named pipe %s: %v", fullPath, err)
 				}
 			default:
-				log.Warn().Str("path", fullPath).Uint32("mode", mode).Msg("unsupported file type during restore")
+				log.Ctx(ctx).Warn().Str("path", fullPath).Uint32("mode", mode).Msg("unsupported file type during restore")
 				continue
 			}
 
 			if err := os.Lchown(fullPath, int(rwLayerFile.GetUid()), int(rwLayerFile.GetGid())); err != nil {
-				log.Warn().Err(err).Str("path", fullPath).Msg("failed to set ownership")
+				log.Ctx(ctx).Warn().Err(err).Str("path", fullPath).Msg("failed to set ownership")
 			}
 
 			// Must be a file-type comparison, not a bitmask test: S_IFLNK
 			// (0120000) shares bits with S_IFREG/S_IFCHR/S_IFBLK/S_IFSOCK
 			if fileType != syscall.S_IFLNK {
 				if err := unix.Chmod(fullPath, mode&0o7777); err != nil {
-					log.Warn().Err(err).Str("path", fullPath).Msg("failed to set permissions")
+					log.Ctx(ctx).Warn().Err(err).Str("path", fullPath).Msg("failed to set permissions")
 				}
 			}
 
 			for name, encodedValue := range rwLayerFile.GetXattrs() {
 				value, err := base64.StdEncoding.DecodeString(encodedValue)
 				if err != nil {
-					log.Warn().Err(err).Str("xattr", name).Str("path", fullPath).Msg("failed to decode xattr")
+					log.Ctx(ctx).Warn().Err(err).Str("xattr", name).Str("path", fullPath).Msg("failed to decode xattr")
 					continue
 				}
 				if err := unix.Lsetxattr(fullPath, name, value, 0); err != nil {
-					log.Warn().Err(err).Str("xattr", name).Str("path", fullPath).Msg("failed to set xattr")
+					log.Ctx(ctx).Warn().Err(err).Str("xattr", name).Str("path", fullPath).Msg("failed to set xattr")
 				}
 			}
 
 			if rwLayerFile.GetMtime() > 0 && fileType != syscall.S_IFLNK {
 				mtime := time.Unix(0, int64(rwLayerFile.GetMtime()))
 				if err := os.Chtimes(fullPath, mtime, mtime); err != nil {
-					log.Warn().Err(err).Str("path", fullPath).Msg("failed to set mtime")
+					log.Ctx(ctx).Warn().Err(err).Str("path", fullPath).Msg("failed to set mtime")
 				}
 			}
 		}

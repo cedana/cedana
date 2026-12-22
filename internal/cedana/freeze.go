@@ -57,7 +57,7 @@ func (s *Server) Freeze(ctx context.Context, req *daemon.DumpReq) (*daemon.DumpR
 		return nil, err // the gRPC logger logs it
 	}
 
-	log.Info().Str("type", req.Type).Msg("freeze successful")
+	log.Ctx(ctx).Info().Str("type", req.Type).Msg("freeze successful")
 	resp.Messages = append(resp.Messages, fmt.Sprintf("Froze %s PID %d", req.GetType(), resp.GetState().GetPID()))
 
 	return resp, nil

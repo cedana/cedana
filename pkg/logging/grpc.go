@@ -37,10 +37,10 @@ func UnaryLogger() grpc.UnaryServerInterceptor {
 			err = cancelled(ctx, err)
 			logFailed(ctx, "gRPC request", info.FullMethod, err)
 			// The payload (a request can carry a whole pod spec) only at debug, never on the line above
-			if e := log.Debug(); e.Enabled() {
+			if e := log.Ctx(ctx).Debug(); e.Enabled() {
 				e.Str("method", info.FullMethod).Interface("request", RedactEnv(req)).Interface("response", RedactEnv(resp)).Msg("failed gRPC request's payload")
 			}
-		} else if e := log.Trace(); e.Enabled() {
+		} else if e := log.Ctx(ctx).Trace(); e.Enabled() {
 			e.Str("method", info.FullMethod).Interface("response", RedactEnv(resp)).Msg("gRPC request succeeded")
 		}
 
@@ -64,10 +64,10 @@ func cancelled(ctx context.Context, err error) error {
 // logFailed logs a failed request: an error, unless its caller cancelled it.
 func logFailed(ctx context.Context, what, method string, err error) {
 	if ctx.Err() != nil {
-		log.Info().Str("method", method).Err(err).Msg(what + " cancelled")
+		log.Ctx(ctx).Info().Str("method", method).Err(err).Msg(what + " cancelled")
 		return
 	}
-	log.Error().Str("method", method).Err(err).Msg(what + " failed")
+	log.Ctx(ctx).Error().Str("method", method).Err(err).Msg(what + " failed")
 }
 
 // RedactEnv recursively removes Env fields for logging

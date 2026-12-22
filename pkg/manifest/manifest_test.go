@@ -3,6 +3,7 @@ package manifest
 import (
 	"context"
 	"io"
+	"slices"
 	"testing"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
@@ -19,14 +20,16 @@ func TestWriteThenRead(t *testing.T) {
 		t.Fatal("read a manifest that was never written")
 	}
 
-	req := &daemon.DumpReq{Name: "job", Type: "runc", Labels: map[string]string{"cedana.ai/checkpoint": "c1"}}
+	req := &daemon.DumpReq{Name: "job", Type: "runc", Labels: map[string]string{"cedana.ai/checkpoint": "c1", LabelStreams: "img-0,img-1"}}
 	resp := &daemon.DumpResp{Checksum: "sha256:ab", State: &daemon.ProcessState{GPUEnabled: true}}
 	installed := []plugins.Plugin{
-		{Name: "runc", Version: "v1.2.3", Format: 2, Status: plugins.INSTALLED},
-		{Name: "criu", Version: "v4.1", Status: plugins.INSTALLED},
-		{Name: "gpu", Version: "v9", Format: 1, Facts: map[string]string{FactGPUDriver: "580.159.04", FactCUDA: "13.0"}, Status: plugins.INSTALLED},
-		{Name: "storage/s3", Version: "v1", Status: plugins.INSTALLED}, // on the machine, no part of this dump
-		{Name: "crun", Version: "v1", Status: plugins.AVAILABLE},
+		{Name: "runc", Type: plugins.SUPPORTED, Version: "v1.2.3", Status: plugins.INSTALLED},
+		{Name: "criu", Type: plugins.EXTERNAL, Version: "v4.1", Status: plugins.INSTALLED},
+		{Name: "streamer", Type: plugins.EXTERNAL, Version: "v0.1", Status: plugins.INSTALLED},
+		{Name: "oci-runtime", Type: plugins.EXTERNAL, Version: "v0.2", Status: plugins.INSTALLED}, // writes no part of a dump
+		{Name: "gpu", Type: plugins.EXTERNAL, Version: "v9", Format: 1, Facts: map[string]string{FactGPUDriver: "580.159.04", FactCUDA: "13.0"}, Status: plugins.INSTALLED},
+		{Name: "storage/s3", Type: plugins.SUPPORTED, Version: "v1", Status: plugins.INSTALLED}, // on the machine, not needed by this dump
+		{Name: "crun", Type: plugins.SUPPORTED, Version: "v1", Status: plugins.AVAILABLE},
 	}
 	if err := Write(ctx, storage, New(req, resp, dump, 42, installed)); err != nil {
 		t.Fatal(err)
@@ -42,10 +45,14 @@ func TestWriteThenRead(t *testing.T) {
 	if m.Labels["cedana.ai/checkpoint"] != "c1" {
 		t.Errorf("labels = %v", m.Labels)
 	}
-	if len(m.Parts) != 4 || m.Parts["runc"].GetVersion() != "v1.2.3" || m.Parts[PartCedana].GetFacts()[FactArch] == nil ||
-		m.Parts[PartCedana].GetFormat() != Format || m.Parts["runc"].GetFormat() != 2 ||
+	if len(m.Parts) != 4 || m.Parts[PartStreamer].GetVersion() != "v0.1" || m.Parts[PartCRIU] == nil || m.Parts[PartCedana].GetFacts()[FactArch] == nil ||
+		m.Parts[PartCedana].GetFormat() != Format || !slices.Equal(m.Parts[PartCedana].GetFacts()[FactPlugins].GetValues(), []string{"runc"}) ||
 		m.Parts[PartGPU].GetFacts()[FactCUDA].GetValues()[0] != "13.0" || m.Parts[PartGPU].GetFacts()[FactGPUDriver] == nil {
-		t.Errorf("parts = %v, want cedana, criu, gpu and the plugin of the dump's type", m.Parts)
+		t.Errorf("parts = %v, want cedana with the plugin of the dump's type, criu, gpu and streamer", m.Parts)
+	}
+	machine := Machine(installed)
+	if got := machine[PartCedana].GetFacts()[FactPlugins].GetValues(); !slices.Equal(got, []string{"runc", "storage/s3"}) || machine["runc"] != nil || machine["oci-runtime"].GetVersion() != "v0.2" {
+		t.Errorf("machine = %v, want cedana with its installed plugins, and each component released on its own", machine)
 	}
 	if blocks, warnings := Check(m, Machine(installed)); len(blocks)+len(warnings) != 0 {
 		t.Errorf("a dump just written cannot be restored here: %v %v", blocks, warnings)
@@ -58,10 +65,10 @@ func TestCheck(t *testing.T) {
 		return &daemon.Part{Format: format, Version: release, Facts: facts}
 	}
 	machine := map[string]*daemon.Part{
-		PartCedana: part(6, "v1.0.0", map[string]*daemon.Fact{FactArch: fact("amd64"), FactKernel: fact("6.8.0-1018-aws")}),
-		PartCRIU:   part(6, "v4.1.2", nil),
-		PartGPU:    part(6, "v0.6.1", map[string]*daemon.Fact{FactGPUDriver: fact("570.86.15"), FactCUDA: fact("13.0")}),
-		"runc":     part(0, "v1.0.0", nil), // does not say its format
+		PartCedana:   part(6, "v1.0.0", map[string]*daemon.Fact{FactArch: fact("amd64"), FactKernel: fact("6.8.0-1018-aws"), FactPlugins: fact("containerd", "runc")}),
+		PartCRIU:     part(6, "v4.1.2", nil),
+		PartGPU:      part(6, "v0.6.1", map[string]*daemon.Fact{FactGPUDriver: fact("570.86.15"), FactCUDA: fact("13.0")}),
+		PartStreamer: part(0, "v0.1.0", nil), // does not say its format
 	}
 	dump := func(name string, format uint32, release string, facts map[string]*daemon.Fact) map[string]*daemon.Part {
 		return map[string]*daemon.Part{name: {Format: format, Version: release, Facts: facts}}
@@ -80,8 +87,12 @@ func TestCheck(t *testing.T) {
 		{"a newer format than this machine's", dump(PartGPU, 7, "v0.7.0", nil), 1, 1},
 		{"a newer release in this machine's format only warns", dump(PartGPU, 6, "v0.7.0", nil), 0, 1},
 		{"a dump's part without a format is not compared", dump(PartGPU, 0, "v0.6.1", nil), 0, 0},
-		{"a machine's component without a format is not compared", dump("runc", 9, "v1.0.0", nil), 0, 0},
-		{"a part whose component is not installed", dump("storage/s3", 1, "v1.0.0", nil), 1, 0},
+		{"a machine's component without a format is not compared", dump(PartStreamer, 9, "v0.1.0", nil), 0, 0},
+		{"a part whose component is not installed", dump("elsewhere", 1, "v1.0.0", nil), 1, 0},
+		{"plugins the machine has", dump(PartCedana, 6, "v1.0.0", map[string]*daemon.Fact{FactPlugins: fact("runc")}), 0, 0},
+		{"plugins the machine lacks, each named", dump(PartCedana, 6, "v1.0.0", map[string]*daemon.Fact{FactPlugins: fact("podman", "storage/s3")}), 2, 0},
+		{"a plugin as a part of its own, as dumps had them before", dump("runc", 9, "v2.0.0", nil), 0, 0},
+		{"one the machine lacks", dump("storage/s3", 1, "v1.0.0", nil), 1, 0},
 		{"other arch", dump(PartCedana, 6, "v1.0.0", map[string]*daemon.Fact{FactArch: fact("arm64")}), 1, 0},
 		{"newer kernel warns", dump(PartCedana, 6, "v1.0.0", map[string]*daemon.Fact{FactKernel: fact("6.11.0")}), 0, 1},
 		{"older kernel is fine", dump(PartCedana, 6, "v1.0.0", map[string]*daemon.Fact{FactKernel: fact("5.15.0")}), 0, 0},

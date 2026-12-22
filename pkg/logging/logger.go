@@ -19,6 +19,7 @@ const (
 	LOG_CALLER_SKIP             = 3 // stack frame depth
 
 	SERVICE_FIELD = "service.name" // Logs another service's lines as that service, e.g. cedana-gpu
+	TIME_FIELD    = "logged.at"    // When that service wrote the line, if it says
 )
 
 var (
@@ -61,6 +62,7 @@ func Unfiltered(logger zerolog.Logger) zerolog.Logger {
 
 func init() {
 	zerolog.ErrorStackMarshaler = pkgerrors.MarshalStack
+	zerolog.DefaultContextLogger = &log.Logger // log.Ctx is the process's logger for a context without its own
 	Init(io.Discard)
 }
 

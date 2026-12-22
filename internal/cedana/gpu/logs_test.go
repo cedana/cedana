@@ -14,12 +14,12 @@ import (
 	"time"
 
 	"github.com/cedana/cedana/pkg/logging"
+	"github.com/cedana/cedana/pkg/metrics"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
 
-// Lines are logged with their source whatever the daemon's level, at trace unless they're warnings
-// or errors, continuation lines with the level of the line they continue, and a line still being
+// Lines are logged with their source whatever the daemon's level, info at debug, continuation lines with the level of the line they continue, and a line still being
 // written only once it is complete.
 func TestTailLogs(t *testing.T) {
 	var out bytes.Buffer
@@ -63,7 +63,7 @@ func TestTailLogs(t *testing.T) {
 
 	want := []map[string]string{
 		{"level": "trace", "message": "traced", "PID": "1234", "TID": "1235", "caller": "driver.cpp:wcuInit:41"},
-		{"level": "trace", "message": "zeroth", "PID": "1234", "TID": "1235", "caller": "driver.cpp:wcuInit:42"},
+		{"level": "debug", "message": "zeroth", "PID": "1234", "TID": "1235", "caller": "driver.cpp:wcuInit:42"},
 		{"level": "warn", "message": "first", "PID": "1234", "TID": "1235", "caller": "driver.cpp:wcuInit:43"},
 		{"level": "warn", "message": "continued"},
 		{"level": "error", "message": "second", "PID": "1234", "TID": "1236", "caller": "api.cpp:operator[]:7"},
@@ -104,7 +104,7 @@ func TestLogWriter(t *testing.T) {
 	}
 
 	want := []map[string]string{
-		{"level": "trace", "message": "zeroth"},
+		{"level": "debug", "message": "zeroth"},
 		{"level": "warn", "message": "first"},
 		{"level": "warn", "message": "continued"},
 		{"level": "error", "message": "second", "caller": ""},
@@ -311,5 +311,92 @@ func TestLogFileLimit(t *testing.T) {
 	})
 	if len(messages) != MAX_LOG_FILES+10 {
 		t.Errorf("got %d messages, want %d, one per file once there is room", len(messages), MAX_LOG_FILES+10)
+	}
+}
+
+// A line has its own time, whatever the time zone it was written in, and names the operation the
+// controller worked for at that time, not one before or after.
+func TestTailLogsOperation(t *testing.T) {
+	var out bytes.Buffer
+	defer func(l zerolog.Logger, dir string) { log.Logger, operationDir = l, dir }(log.Logger, operationDir)
+	log.Logger = zerolog.New(&out).Level(zerolog.InfoLevel)
+	operationDir = t.TempDir()
+	t.Setenv(metrics.OPERATION_ENV, "op-1")
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	beginOperation(t.Context(), "abc", now.Add(-20*time.Second))
+	op := readOperation("abc")
+	op.End = now.Add(-10 * time.Second)
+	op.write("abc")
+
+	dir := t.TempDir()
+	var file strings.Builder
+	line := func(at time.Time, message string) {
+		fmt.Fprintf(&file, "[%s] [pid 1: tid 1] [a.cpp:f:1] [info] %s\n", at.Format("2006-01-02 15:04:05.000000"), message)
+	}
+	line(now.Add(-30*time.Second), "before")
+	line(now.Add(-15*time.Second), "during")
+	line(now.Add(-15*time.Second).Add(-8*time.Hour), "during, in another zone")
+	line(now.Add(-5*time.Second), "after")
+	if err := os.WriteFile(filepath.Join(dir, "cedana-gpu-controller-1.log"), []byte(file.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan int)
+	close(done)
+	tailLogs(dir, "abc", done, false)
+
+	want := map[string]struct {
+		operation string
+		at        time.Time
+	}{
+		"before": {"", now.Add(-30 * time.Second)}, "during": {"op-1", now.Add(-15 * time.Second)},
+		"during, in another zone": {"op-1", now.Add(-15 * time.Second)}, "after": {"", now.Add(-5 * time.Second)},
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != len(want) {
+		t.Fatalf("lines = %v", lines)
+	}
+	for _, l := range lines {
+		var entry map[string]string
+		if err := json.Unmarshal([]byte(l), &entry); err != nil {
+			t.Fatal(err)
+		}
+		w := want[entry["message"]]
+		if at, _ := time.Parse(time.RFC3339Nano, entry[logging.TIME_FIELD]); entry[metrics.OPERATION_ATTRIBUTE] != w.operation || !at.Equal(w.at) {
+			t.Errorf("%s: %v, want %v", entry["message"], entry, w)
+		}
+	}
+}
+
+// What is shipped of an operation's logs is bounded, saying so once and where the rest is. Warnings
+// and errors go on for as much again. What comes after the operation has its own bound.
+func TestTailLogsBudget(t *testing.T) {
+	var out bytes.Buffer
+	l := &lineLogger{logger: zerolog.New(&out), budget: &logBudget{dir: "/logs"}, operation: &operation{ID: "op-1", Start: time.Now().Add(-time.Hour)}}
+	stamp := time.Now().UTC().Format("2006-01-02 15:04:05.000000")
+	write := func(level string, size, times int) (shipped int) {
+		out.Reset()
+		for range times {
+			l.log(fmt.Sprintf("[%s] [pid 1: tid 1] [a.cpp:f:1] [%s] %s", stamp, level, strings.Repeat("x", size)))
+		}
+		return strings.Count(out.String(), `"caller":"a.cpp:f:1"`)
+	}
+	const line = 64 * 1024
+	fits := MAX_OPERATION_LOG_SIZE / line
+	if got := write("info", line, 2*fits); got < fits-1 || got > fits+1 {
+		t.Errorf("shipped %d lines of an operation, want about %d", got, fits)
+	}
+	if got := strings.Count(out.String(), "only on the node, in /logs"); got != 1 || !strings.Contains(out.String(), "op-1") {
+		t.Errorf("said %d times that the rest is on the node", got)
+	}
+	if got := write("info", line, 1); got != 0 {
+		t.Error("a detail past the bound was shipped")
+	}
+	if got := write("error", line, 2*fits); got < fits-1 || got > fits+1 {
+		t.Errorf("shipped %d errors past the bound, want about %d", got, fits)
+	}
+	l.operation = nil
+	if got := write("info", line, 1); got != 1 {
+		t.Error("a line outside of the operation was left out for the operation's bound")
 	}
 }

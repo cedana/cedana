@@ -36,7 +36,7 @@ const HOLD_TIMEOUT = 30 * time.Second
 
 var CGROUPS_MOUNT = "/sys/fs/cgroup"
 
-func (p *pool) freezeWithPtrace(callback *criu_client.NotifyCallback, id string, log zerolog.Logger) {
+func (p *pool) freezeWithPtrace(callback *criu_client.NotifyCallback, id string, logger func(context.Context) zerolog.Logger) {
 	initialize := callback.InitializeDumpFunc
 	queryExtFiles := callback.QueryExtFilesFunc
 	finalize := callback.FinalizeDumpFunc
@@ -54,6 +54,7 @@ func (p *pool) freezeWithPtrace(callback *criu_client.NotifyCallback, id string,
 		if opts.GetFreezeCgroup() != "" {
 			cgroup = opts.GetFreezeCgroup()
 			opts.FreezeCgroup = nil
+			log := logger(ctx)
 			log.Debug().Str("cgroup", cgroup).Msg("freezing with ptrace instead of the cgroup freezer, which would freeze the GPU workers")
 		}
 
@@ -81,6 +82,7 @@ func (p *pool) freezeWithPtrace(callback *criu_client.NotifyCallback, id string,
 				return nil, fmt.Errorf("failed to hold the processes outside the dumped tree in %s: %w", cgroup, err)
 			}
 			if n := held.Len(); n > 0 || held.Skipped() > 0 {
+				log := logger(ctx)
 				log.Debug().Str("cgroup", cgroup).Int("threads", n).Int("skipped", held.Skipped()).Msg("holding the processes outside the dumped tree")
 			}
 		}

@@ -1,8 +1,6 @@
 package profiling
 
 import (
-	"bytes"
-	"encoding/gob"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -27,6 +25,11 @@ type Data struct {
 	Parallel    bool `json:"parallel,omitempty"`
 	Redundant   bool `json:"redundant,omitempty"`
 	IORedundant bool `json:"io_redundant,omitempty"`
+
+	// Of the operation as a whole, so only of the top of the tree
+	Start    time.Time `json:"start,omitzero"`
+	Steps    []Step    `json:"steps,omitempty"`
+	Exported bool      `json:"exported,omitempty"` // The steps went to the operation's trace and log already
 }
 
 // Flatten flattens the profiling data into a single list of components.
@@ -217,14 +220,4 @@ func WriteJSON(path string, data *Data) error {
 	}
 
 	return os.WriteFile(path, bytes, 0o644)
-}
-
-func Encode(data *Data, buf *bytes.Buffer) error {
-	return gob.NewEncoder(buf).Encode(data)
-}
-
-func Decode(data string) (*Data, error) {
-	var d Data
-	err := gob.NewDecoder(bytes.NewBufferString(data)).Decode(&d)
-	return &d, err
 }

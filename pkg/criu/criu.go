@@ -392,6 +392,9 @@ func (c *Criu) doSwrkWithResp(
 		}
 	}
 
+	phase := phases{ctx: ctx, opts: opts}
+	defer func() { phase.end(retErr) }()
+
 	if opts != nil {
 		opts.External = dedupe(opts.External)
 		cfgPath, err := externalsToConfig(opts)
@@ -440,10 +443,13 @@ func (c *Criu) doSwrkWithResp(
 
 		notify := resp.GetNotify()
 
+		script := notify.GetScript()
+		phase.notified(script)
+
 		// Only query-ext-files expects anything back other than an ack.
 		var replyOpts *criu.CriuOpts
 
-		switch notify.GetScript() {
+		switch script {
 		case "pre-dump":
 			err = nfy.PreDump(ctx, opts)
 		case "post-dump":
@@ -494,6 +500,7 @@ func (c *Criu) doSwrkWithResp(
 			c.failed = true
 			return resp, err
 		}
+		phase.handled(script)
 
 		req = criu.CriuReq{
 			Type:          &respType,

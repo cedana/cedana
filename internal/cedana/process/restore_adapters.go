@@ -33,17 +33,17 @@ func WritePIDFileForRestore(next types.Restore) types.Restore {
 
 		file, err := os.Create(pidFile)
 		if err != nil {
-			log.Warn().Err(err).Msgf("Failed to create PID file %s", pidFile)
+			log.Ctx(ctx).Warn().Err(err).Msgf("Failed to create PID file %s", pidFile)
 			resp.Messages = append(resp.Messages, fmt.Sprintf("Failed to create PID file %s: %s", pidFile, err.Error()))
 		}
 
 		_, err = fmt.Fprintf(file, "%d", resp.PID)
 		if err != nil {
-			log.Warn().Err(err).Msgf("Failed to write PID to file %s", pidFile)
+			log.Ctx(ctx).Warn().Err(err).Msgf("Failed to write PID to file %s", pidFile)
 			resp.Messages = append(resp.Messages, fmt.Sprintf("Failed to write PID to file %s: %s", pidFile, err.Error()))
 		}
 
-		log.Debug().Msgf("Wrote PID %d to file %s", resp.PID, pidFile)
+		log.Ctx(ctx).Debug().Msgf("Wrote PID %d to file %s", resp.PID, pidFile)
 
 		// Do not fail the request if we cannot write the PID file
 
@@ -88,7 +88,7 @@ func DetectShellJobForRestore(next types.Restore) types.Restore {
 				isShellJob = true
 			}
 		} else {
-			log.Warn().Msg("No process info found. it should have been filled by an adapter")
+			log.Ctx(ctx).Warn().Msg("No process info found. it should have been filled by an adapter")
 		}
 
 		if req.GetCriu() == nil {
@@ -115,7 +115,7 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req *daemon.RestoreReq) (code func() <-chan int, err error) {
 		state := resp.GetState()
 		if state == nil {
-			log.Warn().Msg("no process info found. it should have been filled by an adapter")
+			log.Ctx(ctx).Warn().Msg("no process info found. it should have been filled by an adapter")
 			return next(ctx, opts, resp, req)
 		}
 
@@ -165,7 +165,7 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 					fd = int32(f.Fd)
 				} else {
 					if f.MountID == 0 && f.Inode == 0 {
-						log.Warn().Msgf("skipping open file %s with fd %d which has invalid mountID/inode", f.Path, f.Fd)
+						log.Ctx(ctx).Warn().Msgf("skipping open file %s with fd %d which has invalid mountID/inode", f.Path, f.Fd)
 						return true
 					} else {
 						key = fmt.Sprintf("file[%x:%x]", f.MountID, f.Inode)
@@ -175,7 +175,7 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 						}
 						extraFile, err = os.OpenFile(f.Path, os.O_RDONLY, 0o644)
 						if err != nil {
-							log.Warn().Err(err).Str("path", f.Path).Uint64("fd", f.Fd).Msgf("failed to open external file for inheritance")
+							log.Ctx(ctx).Warn().Err(err).Str("path", f.Path).Uint64("fd", f.Fd).Msgf("failed to open external file for inheritance")
 							return true
 						}
 						toClose = append(toClose, extraFile)
@@ -219,17 +219,17 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 					if req.Attachable {
 						key = strings.TrimPrefix(f.Path, "/")
 						fd = int32(f.Fd)
-						log.Debug().Msgf("found open STDIN file %s with fd %d and req.Attachable is set so inheriting it", f.Path, f.Fd)
+						log.Ctx(ctx).Debug().Msgf("found open STDIN file %s with fd %d and req.Attachable is set so inheriting it", f.Path, f.Fd)
 					} else {
-						log.Warn().Msgf("found open non-TTY STDIN file %s with fd %d and req.Attachable is not set so assuming it still exists", f.Path, f.Fd)
+						log.Ctx(ctx).Warn().Msgf("found open non-TTY STDIN file %s with fd %d and req.Attachable is not set so assuming it still exists", f.Path, f.Fd)
 					}
 				} else if f.Fd == 1 || f.Fd == 2 {
-					log.Debug().Msgf("found open STDOUT/STDERR file %s with fd %d and req.Log/Attachable is set so inheriting it", f.Path, f.Fd)
+					log.Ctx(ctx).Debug().Msgf("found open STDOUT/STDERR file %s with fd %d and req.Log/Attachable is set so inheriting it", f.Path, f.Fd)
 					if req.Attachable || req.Log != "" {
 						key = strings.TrimPrefix(f.Path, "/")
 						fd = int32(f.Fd)
 					} else {
-						log.Warn().Msgf("found open non-TTY STDOUT/STDERR file %s with fd %d and req.Log/Attachable is not set so assuming it still exists", f.Path, f.Fd)
+						log.Ctx(ctx).Warn().Msgf("found open non-TTY STDOUT/STDERR file %s with fd %d and req.Log/Attachable is not set so assuming it still exists", f.Path, f.Fd)
 					}
 				}
 			}
@@ -238,7 +238,7 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 				return true
 			}
 
-			log.Debug().Str("key", key).Int32("fd", fd).Bool("external", external).Str("old", f.Path).Msgf("inheriting file")
+			log.Ctx(ctx).Debug().Str("key", key).Int32("fd", fd).Bool("external", external).Str("old", f.Path).Msgf("inheriting file")
 
 			opts.InheritFdMap[key] = fd
 			opts.ExtraFiles = append(opts.ExtraFiles, extraFile)

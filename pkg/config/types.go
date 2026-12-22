@@ -16,7 +16,7 @@ type (
 		LogLevel string `json:"log_level" key:"log_level" yaml:"log_level" mapstructure:"log_level"`
 		// LogLevelNoServer is the log level for --no-server run/restore, kept separate so logs don't clutter the process output
 		LogLevelNoServer string `json:"log_level_no_server" key:"log_level_no_server" yaml:"log_level_no_server" mapstructure:"log_level_no_server"`
-		// Metrics is whether to enable metrics collection and observability
+		// Metrics is whether to send the logs and traces of every checkpoint and restore to the spoke, which keeps them in the cluster
 		Metrics bool `json:"metrics" key:"metrics" yaml:"metrics" mapstructure:"metrics" env_aliases:"CEDANA_METRICS_ENABLED"`
 
 		// Connection settings

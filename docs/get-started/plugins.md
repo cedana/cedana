@@ -78,6 +78,8 @@ Once a plugin appears in the list, you can install it with:
 sudo cedana plugin install <plugin>@<version> <plugin> ...
 ```
 
+The registry offers each organization what its agreement with Cedana includes. An install of several plugins leaves out a `gpu` plugin the organization isn't entitled to, with a notice, and installs the others; the next install or upgrade adds it once your organization is entitled to it. Until then `cedana check` lists it as `plugins.not-entitled`.
+
 ## Uninstall
 
 To uninstall a plugin, use:

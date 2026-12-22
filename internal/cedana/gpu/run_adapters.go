@@ -71,7 +71,7 @@ func Attach(gpus Manager) types.Adapter[types.Run] {
 
 			pid <- resp.PID
 
-			log.Info().Uint32("PID", resp.PID).Msg("GPU support enabled for process")
+			log.Ctx(ctx).Info().Uint32("PID", resp.PID).Msg("GPU support enabled for process")
 
 			return code, nil
 		}
@@ -126,7 +126,7 @@ func Interception(next types.Run) types.Run {
 			}
 		}
 
-		log.Info().Str("plugin", "gpu").Str("ID", id).Str("type", t).Msg("enabling GPU interception")
+		log.Ctx(ctx).Info().Str("plugin", "gpu").Str("ID", id).Str("type", t).Msg("enabling GPU interception")
 
 		return next(ctx, opts, resp, req)
 	}
@@ -176,7 +176,7 @@ func Tracing(next types.Run) types.Run {
 			}
 		}
 
-		log.Info().Str("plugin", "gpu/tracer").Str("ID", id).Str("type", t).Msg("enabling GPU tracing")
+		log.Ctx(ctx).Info().Str("plugin", "gpu/tracer").Str("ID", id).Str("type", t).Msg("enabling GPU tracing")
 
 		return next(ctx, opts, resp, req)
 	}

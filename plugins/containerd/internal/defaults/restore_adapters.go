@@ -30,21 +30,21 @@ func FillMissingRestoreDefaults(next types.Restore) types.Restore {
 		if req.GetDetails().GetContainerd().GetImage().GetName() == "" {
 			file, err := opts.DumpFs.Open(containerd_keys.DUMP_IMAGE_NAME_KEY)
 			if err != nil {
-				log.Warn().Err(err).Msg("could not open image name file from dump")
+				log.Ctx(ctx).Warn().Err(err).Msg("could not open image name file from dump")
 				return next(ctx, opts, resp, req)
 			}
 			defer file.Close()
 			var imageName [256]byte
 			n, err := file.Read(imageName[:])
 			if err != nil {
-				log.Warn().Err(err).Msg("could not read image name from dump")
+				log.Ctx(ctx).Warn().Err(err).Msg("could not read image name from dump")
 				return next(ctx, opts, resp, req)
 			}
 			name := string(imageName[:n])
 			req.Details.Containerd.Image = &containerd.Image{
 				Name: name,
 			}
-			log.Debug().Str("image", name).Msg("using image name from dump")
+			log.Ctx(ctx).Debug().Str("image", name).Msg("using image name from dump")
 		}
 
 		return next(ctx, opts, resp, req)

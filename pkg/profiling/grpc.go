@@ -1,8 +1,8 @@
 package profiling
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 
@@ -14,7 +14,8 @@ import (
 const PROFILING_METADATA_KEY = "profiling-bin" // bin is required by gRPC when sending binary data
 
 // Sets the profiler data from the context as a trailer in the response. Always: callers use it for
-// the operation's stages, and show it only if they profile.
+// the operation's stages, and show it only if they profile. Also of a call that failed, whose steps
+// say how far it got.
 func UnaryProfiler() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		name := filepath.Base(strings.ToLower(info.FullMethod))
@@ -23,13 +24,12 @@ func UnaryProfiler() grpc.UnaryServerInterceptor {
 		resp, err := handler(childCtx, req)
 		end()
 
+		trailerErr := AttachTrailer(childCtx)
 		if err != nil {
 			return nil, err
 		}
-
-		err = AttachTrailer(childCtx)
-		if err != nil {
-			return nil, err
+		if trailerErr != nil {
+			return nil, trailerErr
 		}
 
 		return resp, nil
@@ -52,13 +52,12 @@ func AttachTrailer(ctx context.Context) error {
 		md = make(metadata.MD)
 	}
 
-	var buf bytes.Buffer
-	err := Encode(data, &buf)
+	encoded, err := json.Marshal(data)
 	if err != nil {
 		return err
 	}
 
-	md.Set(PROFILING_METADATA_KEY, buf.String())
+	md.Set(PROFILING_METADATA_KEY, string(encoded))
 
 	return grpc.SetTrailer(ctx, md)
 }
@@ -69,5 +68,6 @@ func FromTrailer(trailer metadata.MD) (*Data, error) {
 		return nil, nil
 	}
 
-	return Decode(data[0])
+	decoded := &Data{}
+	return decoded, json.Unmarshal([]byte(data[0]), decoded)
 }

@@ -32,7 +32,7 @@ func DetectNetworkOptionsForRestore(next types.Restore) types.Restore {
 				return true
 			})
 		} else {
-			log.Warn().Msg("No process info found. it should have been filled by an adapter")
+			log.Ctx(ctx).Warn().Msg("No process info found. it should have been filled by an adapter")
 		}
 
 		if req.GetCriu() == nil {

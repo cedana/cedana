@@ -87,7 +87,7 @@ func Restore(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req
 		return nil, status.Errorf(codes.Internal, "failed to get CRIU version: %v", err)
 	}
 
-	log := log.With().Str("plugin", "CRIU").Int("version", version).Str("operation", "restore").Logger()
+	log := log.Ctx(ctx).With().Str("plugin", "CRIU").Int("version", version).Str("operation", "restore").Logger()
 
 	criuOpts := req.GetCriu()
 
@@ -159,8 +159,6 @@ func Restore(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req
 			close(exitCode)
 		})
 	}
-
-	log.Info().Uint32("PID", resp.PID).Msg("CRIU restore complete")
 
 	return code, err
 }

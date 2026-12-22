@@ -66,6 +66,6 @@ var (
 
 	// Storage
 	Storage = plugins.Feature[func(context.Context) (io.Storage, error)]{Symbol: "NewStorage", Description: "Checkpoint storage"}
-	// One of io's Tier constants, declared by a storage plugin like its CheckpointFormat.
+	// One of io's Tier constants, declared by a storage plugin.
 	StorageTier = plugins.Feature[string]{Symbol: "StorageTier", Description: "Checkpoint storage tier"}
 )

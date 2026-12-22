@@ -16,26 +16,29 @@ import (
 	"github.com/cedana/cedana/pkg/version"
 )
 
-// A dump is made of parts, each written by one component, and a restore compares every part with
-// the same component on its own machine. The parts every dump has, and the GPU's:
+// A dump is made of parts, each written by a component released on its own, and a restore compares
+// every part with the same component on its own machine:
 const (
-	PartCedana = "cedana" // the dump itself, and the machine it was taken on
-	PartCRIU   = "criu"   // the process images
-	PartGPU    = "gpu"    // GPU state, when the processes used one
+	PartCedana   = "cedana"   // the dump itself, and the machine it was taken on
+	PartCRIU     = "criu"     // the process images
+	PartGPU      = "gpu"      // GPU state, when the processes used one
+	PartStreamer = "streamer" // the files of a streamed dump
 )
 
 // Facts of a part, by name.
 const (
-	FactArch        = "cpu.arch"       // cedana
-	FactKernel      = "kernel.release" // cedana
-	FactGPUDriver   = "driver.version" // gpu
-	FactCUDA        = "cuda.version"   // gpu: the CUDA version the driver supports
-	FactGPUChecksum = "checksum"       // gpu: of the state, checked after a restore
-	FactGPUParent   = "parent"         // gpu: the dump a delta was taken against
+	FactArch        = "cpu.arch"             // cedana
+	FactKernel      = "kernel.release"       // cedana
+	FactPlugins     = "plugins"              // cedana: its own plugins, which are released with it, that the dump needs or the machine has
+	FactNotEntitled = "plugins.not-entitled" // cedana, of a machine: those its install left out, as its organization is not entitled to them
+	FactGPUDriver   = "driver.version"       // gpu
+	FactCUDA        = "cuda.version"         // gpu: the CUDA version the driver supports
+	FactGPUChecksum = "checksum"             // gpu: of the state, checked after a restore
+	FactGPUParent   = "parent"               // gpu: the dump a delta was taken against
 )
 
-// Format is what cedana's own part of a dump looks like: the dump's layout and its manifest. Every
-// other component declares its own format in its own repository (see plugins.FormatFlag), so
+// Format is what cedana's own part of a dump looks like: the dump's layout, what cedana's plugins
+// (runc, containerd, storage/s3...) put in it, and its manifest. Every other component declares its own format in its own repository (see plugins.FormatFlag), so
 // raising one never needs a change here. Raise a format only when the component starts writing
 // something its older releases cannot read, never just because it was released.
 const Format = 1
@@ -44,8 +47,9 @@ const Format = 1
 // its own or up to Behind before it, so every component reads its last Behind+1 formats.
 const Behind = 4
 
-// Machine returns the components on this machine: what a dump taken here is made of, and what a
-// dump is compared with to restore here.
+// Machine returns the components on this machine: what a dump taken here can be made of, and what a
+// dump is compared with to restore here. Those released on their own that write no part of a dump
+// (oci-runtime, csx) are there for their version.
 func Machine(installed []plugins.Plugin) map[string]*daemon.Part {
 	part := func(name, release string, format uint32, facts map[string]string) *daemon.Part {
 		p := &daemon.Part{Format: format, Version: release}
@@ -62,12 +66,18 @@ func Machine(installed []plugins.Plugin) map[string]*daemon.Part {
 	parts := map[string]*daemon.Part{
 		PartCedana: part(PartCedana, version.GetVersion(), Format, map[string]string{FactArch: runtime.GOARCH, FactKernel: kernel()}),
 	}
+	var own []string
 	for _, p := range installed {
-		if !p.IsInstalled() {
-			continue
+		switch {
+		case !p.IsInstalled():
+		case !p.External():
+			own = append(own, p.Name)
+		default:
+			parts[p.Name] = part(p.Name, p.Version, p.Format, p.Facts)
 		}
-		parts[p.Name] = part(p.Name, p.Version, p.Format, p.Facts)
 	}
+	slices.Sort(own)
+	setPlugins(parts[PartCedana], own)
 	// CRIU also runs from a configured path or the PATH, with no plugin installed.
 	if parts[PartCRIU] == nil {
 		binary := cmp.Or(config.Global.CRIU.BinaryPath, "criu")
@@ -82,14 +92,22 @@ func Machine(installed []plugins.Plugin) map[string]*daemon.Part {
 // written returns the parts of a dump just taken on this machine: of everything installed, only
 // what wrote or stored it.
 func written(req *daemon.DumpReq, resp *daemon.DumpResp, path string, installed []plugins.Plugin) map[string]*daemon.Part {
-	took := []string{PartCedana, PartCRIU, req.GetType()}
-	if scheme, _, remote := strings.Cut(path, "://"); remote {
-		took = append(took, "storage/"+scheme)
-	}
+	took := []string{PartCedana, PartCRIU}
 	if resp.GetState().GetGPUEnabled() {
 		took = append(took, PartGPU)
 	}
+	if req.GetLabels()[LabelStreams] != "" {
+		took = append(took, PartStreamer)
+	}
+	var needs []string
+	if t := req.GetType(); t != "" && t != "process" {
+		needs = append(needs, t)
+	}
+	if scheme, _, remote := strings.Cut(path, "://"); remote {
+		needs = append(needs, "storage/"+scheme)
+	}
 	machine, parts := Machine(installed), map[string]*daemon.Part{}
+	setPlugins(machine[PartCedana], needs)
 	for _, name := range took {
 		if p := machine[name]; p != nil {
 			parts[name] = p
@@ -106,6 +124,14 @@ func written(req *daemon.DumpReq, resp *daemon.DumpResp, path string, installed 
 		}
 	}
 	return parts
+}
+
+func setPlugins(cedana *daemon.Part, names []string) {
+	if len(names) == 0 {
+		delete(cedana.Facts, FactPlugins)
+		return
+	}
+	cedana.Facts[FactPlugins] = &daemon.Fact{Values: names}
 }
 
 // GPUChecksum is the checksum of the dump's GPU state, if it has one.
@@ -138,8 +164,13 @@ func Check(m *daemon.Manifest, machine map[string]*daemon.Part) (blocks, warning
 		names = append(names, name)
 	}
 	slices.Sort(names)
+	needs := slices.Clone(m.GetParts()[PartCedana].GetFacts()[FactPlugins].GetValues())
 	for _, name := range names {
 		dump, here := m.GetParts()[name], machine[name]
+		if plugins.IsNative(name) { // a part of its own in dumps of the builds before this one
+			needs = append(needs, name)
+			continue
+		}
 		if here == nil {
 			blocks = append(blocks, fmt.Sprintf("%s: the dump has a part written by it, and it is not installed on this machine", name))
 			continue
@@ -168,6 +199,11 @@ func Check(m *daemon.Manifest, machine map[string]*daemon.Part) (blocks, warning
 			} else {
 				warnings = append(warnings, reason)
 			}
+		}
+	}
+	for _, name := range needs {
+		if !slices.Contains(machine[PartCedana].GetFacts()[FactPlugins].GetValues(), name) {
+			blocks = append(blocks, fmt.Sprintf("cedana: the dump needs its %s plugin, which is not installed on this machine", name))
 		}
 	}
 	return blocks, warnings

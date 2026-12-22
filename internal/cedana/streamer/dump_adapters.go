@@ -206,10 +206,10 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 					uploadCtx := context.WithoutCancel(ctx)
 
 					opts.WG.Go(func() {
-						log.Info().Msg("async dump upload started")
+						log.Ctx(ctx).Info().Msg("async dump upload started")
 						uploadErr := upload(uploadCtx)
 						if uploadErr != nil {
-							log.Error().Err(uploadErr).Msg("async upload failed")
+							log.Ctx(ctx).Error().Err(uploadErr).Msg("async upload failed")
 						}
 						opts.Stored.Done <- uploadErr
 					})

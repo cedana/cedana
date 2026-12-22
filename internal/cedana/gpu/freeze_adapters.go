@@ -42,7 +42,7 @@ func Freeze(gpus Manager) types.Adapter[types.Freeze] {
 			state.GPUID = id
 			state.GPUEnabled = true
 
-			log.Debug().Str("ID", id).Uint32("PID", pid).Msg("GPU freeze starting")
+			log.Ctx(ctx).Debug().Str("ID", id).Uint32("PID", pid).Msg("GPU freeze starting")
 
 			_, end := profiling.StartTimingCategory(ctx, "gpu", gpus.Freeze)
 			err = gpus.Freeze(ctx, pid)
@@ -51,7 +51,7 @@ func Freeze(gpus Manager) types.Adapter[types.Freeze] {
 				return nil, status.Errorf(codes.Internal, "failed to freeze GPU state: %v", err)
 			}
 
-			log.Info().Str("ID", id).Uint32("PID", pid).Msg("GPU freeze complete")
+			log.Ctx(ctx).Info().Str("ID", id).Uint32("PID", pid).Msg("GPU freeze complete")
 
 			return next(ctx, opts, resp, req)
 		}

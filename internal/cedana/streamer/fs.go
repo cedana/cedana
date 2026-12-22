@@ -46,7 +46,7 @@ const (
 	SERVE_SOCK         = "streamer-serve.sock"
 	INIT_PROGRESS_MSG  = "socket-init"
 	STOP_LISTENER_MSG  = "stop-listener"
-	SERVICE            = "cedana-image-streamer"
+	SERVICE            = "cedana-streamer"
 	ERROR_MSG_PREFIX   = "cedana-image-streamer Error:"
 	IMG_FILE_FORMATTER = "img-%d"
 	CONNECTION_TIMEOUT = 5 * time.Minute
@@ -91,12 +91,13 @@ func NewStreamingFs(
 	_, end := profiling.StartTimingCategory(ctx, "streamer", NewStreamingFs, "startup")
 	defer end()
 
+	start := time.Now()
 	streams := int32(len(paths))
 	if streams < 2 {
 		return nil, nil, fmt.Errorf("invalid number of streams: %d", streams)
 	}
 
-	log := log.With().Str("plugin", "streamer").Str("path", filepath.Dir(paths[0])).Int32("streams", streams).Str("mode", mode.String()).Logger()
+	log := log.Ctx(ctx).With().Str("plugin", "streamer").Str("path", filepath.Dir(paths[0])).Int32("streams", streams).Str("mode", mode.String()).Logger()
 
 	// Create pipes for reading and writing data to/from the streamer to dir
 	var readFds, writeFds []*os.File
@@ -299,6 +300,11 @@ func NewStreamingFs(
 		for e := range ioErr {
 			err = errors.Join(err, e)
 		}
+		step := "storage read"
+		if mode == WRITE_ONLY {
+			step = "storage write"
+		}
+		profiling.AddStep(ctx, step, start, cedana_io.Moved(storage), err)
 		return err
 	}
 

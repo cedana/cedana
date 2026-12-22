@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
@@ -112,13 +113,16 @@ func DumpFilesystem(next types.Dump) types.Dump {
 			path := req.Dir + "/" + req.Name + ".tar" + ext // do not use filepath.Join as it removes a slash (for remote)
 
 			compress := func(ctx context.Context) (err error) {
+				start := time.Now()
+				defer func() { profiling.AddStep(ctx, "storage write", start, io.Moved(storage), err) }()
+
 				// detect FuseFs if dir is not remote and not provided by a plugin
 				isFuse, err := isFuseFS(req.Dir, !storage.IsRemote() && !strings.Contains(req.Dir, "://"))
 				if err != nil {
 					return fmt.Errorf("failed to determine filesystem type: %w", err)
 				}
 
-				log.Debug().Str("path", path).Str("compression", compression).Bool("is_fuse", isFuse).Msg("starting compression of dump")
+				log.Ctx(ctx).Debug().Str("path", path).Str("compression", compression).Bool("is_fuse", isFuse).Msg("starting compression of dump")
 
 				opts.Stored.Size = utils.SizeFromPath(imagesDirectory)
 
@@ -130,7 +134,7 @@ func DumpFilesystem(next types.Dump) types.Dump {
 					err = errors.Join(err, tarball.Close())
 				}()
 
-				log.Debug().Str("path", path).Str("compression", compression).Msg("creating tarball")
+				log.Ctx(ctx).Debug().Str("path", path).Str("compression", compression).Msg("creating tarball")
 
 				tarball = profiling.IOCategory(ctx, tarball, "storage", io.Tar, compression)
 
@@ -141,7 +145,7 @@ func DumpFilesystem(next types.Dump) types.Dump {
 					return fmt.Errorf("failed to create tarball: %w", err)
 				}
 
-				log.Debug().Str("path", path).Str("compression", compression).Msg("created tarball")
+				log.Ctx(ctx).Debug().Str("path", path).Str("compression", compression).Msg("created tarball")
 
 				os.RemoveAll(imagesDirectory)
 				return nil
@@ -171,12 +175,12 @@ func DumpFilesystem(next types.Dump) types.Dump {
 					compressCtx := context.WithoutCancel(ctx)
 
 					opts.WG.Go(func() {
-						log.Info().Msg("async dump compress/upload started")
+						log.Ctx(ctx).Info().Msg("async dump compress/upload started")
 						compressErr := compress(compressCtx)
 						if compressErr != nil {
-							log.Error().Err(compressErr).Msg("async compress/upload failed")
+							log.Ctx(ctx).Error().Err(compressErr).Msg("async compress/upload failed")
 						} else {
-							log.Info().Msg("async dump compress/upload completed")
+							log.Ctx(ctx).Info().Msg("async dump compress/upload completed")
 						}
 						opts.Stored.Done <- compressErr
 					})

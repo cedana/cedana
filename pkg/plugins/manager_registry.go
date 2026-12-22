@@ -5,6 +5,7 @@ package plugins
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -37,6 +38,7 @@ type RegistryManager struct {
 	arch        string // architecture to look for (amd64, arm64)
 	downloadDir string
 	files       map[string]registryBinary // as last listed by the registry, by file name
+	refused     map[string]bool           // plugins the organization is not entitled to, as of that list
 	*LocalManager
 }
 
@@ -65,6 +67,7 @@ func NewRegistryManager(connection config.Connection, release string) *RegistryM
 		builds,
 		runtime.GOARCH,
 		downloadDir,
+		nil,
 		nil,
 		localManager,
 	}
@@ -136,6 +139,30 @@ func (m *RegistryManager) List(latest bool, filter ...string) ([]Plugin, error) 
 		Binaries []registryBinary `json:"binaries"`
 	}
 	resp, err := m.get("/v1/registry/binaries?" + query.Encode())
+	m.refused = make(map[string]bool)
+	var refusal *registryError
+	if errors.As(err, &refusal) && len(refusal.notEntitled()) > 0 {
+		// The registry refuses the whole list for a file the organization is not entitled to: ask
+		// again without the plugins such files are of.
+		files := refusal.notEntitled()
+		for _, p := range list {
+			if wanted[p.Name] && slices.ContainsFunc(append(p.Libraries, p.Binaries...), func(b Binary) bool { return slices.Contains(files, b.Name) }) {
+				m.refused[p.Name] = true
+				delete(wanted, p.Name)
+				for _, file := range append(p.Libraries, p.Binaries...) {
+					files = append(files, file.Name)
+				}
+			}
+		}
+		query["names"] = slices.DeleteFunc(query["names"], func(asked string) bool {
+			name, _, _ := strings.Cut(asked, "@")
+			return slices.Contains(files, name)
+		})
+		if len(query["names"]) == 0 {
+			return list, nil
+		}
+		resp, err = m.get("/v1/registry/binaries?" + query.Encode())
+	}
 	if err == nil {
 		err = json.NewDecoder(resp.Body).Decode(&res)
 		resp.Body.Close()
@@ -223,6 +250,12 @@ func (m *RegistryManager) Install(names []string) (chan int, chan string, chan e
 	}
 
 	installList := make([]string, 0, len(names))
+	asked := make([]string, 0, len(names))
+	for _, name := range names {
+		name, _, _ = strings.Cut(name, "@")
+		asked = append(asked, name)
+	}
+	noteNotEntitled(asked, m.refused)
 
 	wg := sync.WaitGroup{}
 
@@ -231,8 +264,11 @@ func (m *RegistryManager) Install(names []string) (chan int, chan string, chan e
 		defer close(msgs)
 		defer close(errs)
 
-		for _, name := range names {
-			name := strings.Split(name, "@")[0]
+		for _, name := range asked {
+			if m.refused[name] {
+				errs <- &NotEntitledError{name}
+				continue
+			}
 
 			if _, ok := availableSet[name]; !ok {
 				errs <- fmt.Errorf("Plugin %s is not available", name)
@@ -312,6 +348,11 @@ func (m *RegistryManager) Install(names []string) (chan int, chan string, chan e
 	return installed, msgs, errs
 }
 
+func (m *RegistryManager) Remove(names []string) (chan int, chan string, chan error) {
+	noteNotEntitled(names, nil)
+	return m.LocalManager.Remove(names)
+}
+
 ////////////////////////
 //// Helper Methods ////
 ////////////////////////
@@ -331,7 +372,7 @@ func (m *RegistryManager) get(path string) (*http.Response, error) {
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
 		resp.Body.Close()
-		return nil, fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return nil, &registryError{resp.Status, body}
 	}
 	return resp, nil
 }

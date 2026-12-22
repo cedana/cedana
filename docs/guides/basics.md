@@ -91,7 +91,7 @@ cedana dump process <PID> --dir /tmp --name xyz --compression gzip
 
 This will create a compressed checkpoint file with the path `/tmp/xyz.tar.gz`. The `--name` flag is optional, and if not provided, the daemon will choose a unique name based on some metadata.
 
-When restoring, the daemon will automatically detect the compression algorithm used and decompress the file. Simply provide the path to the compressed file. Beside each checkpoint is its manifest, `<checkpoint>.manifest.json`, which a restore needs: move or copy the two together.
+When restoring, the daemon will automatically detect the compression algorithm used and decompress the file. Simply provide the path to the compressed file. Beside each checkpoint is its manifest, `<checkpoint>.manifest.json`, which a restore needs: move or copy the two together. It names what the checkpoint is made of, by component (`cedana`, `criu`, and `gpu` or `streamer` when they were used), each with its release and format, and which of Cedana's plugins a restore needs.
 
 ```sh
 cedana restore process --path /tmp/xyz.tar.gz

@@ -113,6 +113,7 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 			),
 			grpc.ChainUnaryInterceptor(
 				channel.UnaryLifetime(ctx.Done()),
+				metrics.UnaryOperation(),
 				logging.UnaryLogger(),
 				profiling.UnaryProfiler(),
 			),
@@ -167,7 +168,7 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 
 	server.listener = listener
 
-	log.Info().Str("mac", host.MAC).Str("id", host.ID).Str("hostname", host.Hostname).Msg("host")
+	log.Ctx(ctx).Info().Str("mac", host.MAC).Str("id", host.ID).Str("hostname", host.Hostname).Msg("host")
 
 	return server, err
 }
@@ -237,7 +238,7 @@ func (s *Server) Launch(ctx context.Context) (err error) {
 	}()
 
 	s.healthServer.Resume()
-	log.Info().Str("address", s.listener.Addr().String()).Msg("server listening")
+	log.Ctx(ctx).Info().Str("address", s.listener.Addr().String()).Msg("server listening")
 
 	<-lifetime.Done()
 	err = lifetime.Err()

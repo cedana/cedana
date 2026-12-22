@@ -40,7 +40,7 @@ func (s *Storage) Open(ctx context.Context, path string) (io.ReadCloser, error) 
 		return nil, err
 	}
 
-	log.Debug().Str("path", resp.GetPath()).Str("readID", resp.GetActionID()).Msg("got path from csx")
+	log.Ctx(ctx).Debug().Str("path", resp.GetPath()).Str("readID", resp.GetActionID()).Msg("got path from csx")
 	return NewFile(ctx, objectID, resp.GetActionID(), resp.GetPath(), conn, csxClient), nil
 }
 
@@ -74,7 +74,7 @@ func (s *Storage) Delete(ctx context.Context, path string) error {
 	defer conn.Close()
 
 	objectID := filepath.Base(strings.TrimPrefix(path, PATH_PREFIX))
-	log.Debug().Str("ObjectID", objectID).Msg("sending delete request to CSX")
+	log.Ctx(ctx).Debug().Str("ObjectID", objectID).Msg("sending delete request to CSX")
 	_, err = csxClient.Delete(ctx, &csx.DeleteReq{
 		ID: objectID,
 	})
@@ -130,7 +130,7 @@ func (s *Storage) CreatePath(ctx context.Context, dir, name string) (path string
 		})
 		return errors.Join(closePathErr, conn.Close())
 	}
-	log.Debug().Str("Path", resp.GetPath()).Msg("Got Path from CSX")
+	log.Ctx(ctx).Debug().Str("Path", resp.GetPath()).Msg("Got Path from CSX")
 	return resp.GetPath(), cleanup, nil
 }
 
@@ -175,7 +175,7 @@ func (s *Storage) Metrics(ctx context.Context) map[string]float64 {
 	defer conn.Close()
 	m, err := csxClient.GetMetrics(ctx, &csx.GetMetricsReq{})
 	if err != nil {
-		log.Debug().Err(err).Msg("could not get metrics from CSX")
+		log.Ctx(ctx).Debug().Err(err).Msg("could not get metrics from CSX")
 		return nil
 	}
 	return map[string]float64{

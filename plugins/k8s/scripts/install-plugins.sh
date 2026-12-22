@@ -19,7 +19,7 @@ echo "Config: CRIU_NVIDIA_DEV=$CEDANA_PLUGINS_CRIU_NVIDIA_DEV CRIU_INFINIBAND=$C
 
 # XXX: We always install the GPU plugin because the race w/ gpu-operator (if the cluster is using it)
 # is not worth defending against. In any case, the resources check on using gpus in the yaml will prevent
-# a GPU pod from being scheduled.
+# a GPU pod from being scheduled. For an organization that isn't entitled to it, the install leaves it out.
 PLUGINS=" \
     criu@$CEDANA_PLUGINS_CRIU_VERSION \
     oci-runtime@$CEDANA_PLUGINS_OCI_RUNTIME_VERSION \

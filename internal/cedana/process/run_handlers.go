@@ -60,7 +60,7 @@ func Run(ctx context.Context, opts types.Opts, resp *daemon.RunResp, req *daemon
 	opts.WG.Go(func() {
 		err := cmd.Wait()
 		if err != nil {
-			log.Trace().Err(err).Uint32("PID", resp.PID).Msg("process Wait()")
+			log.Ctx(ctx).Trace().Err(err).Uint32("PID", resp.PID).Msg("process Wait()")
 		}
 		exitCode <- exitCodeOf(cmd.ProcessState)
 		close(exitCode)

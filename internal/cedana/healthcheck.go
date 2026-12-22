@@ -3,6 +3,7 @@ package cedana
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -156,16 +157,23 @@ func parts(manager plugins.Manager) map[string]*daemon.Part {
 	if err != nil {
 		log.Warn().Err(err).Msg("components are listed without the plugins: they could not be listed")
 	}
-	return manifest.Machine(installed)
+	components := manifest.Machine(installed)
+	if left := plugins.NotEntitled(); len(left) > 0 {
+		components[manifest.PartCedana].Facts[manifest.FactNotEntitled] = &daemon.Fact{Values: left}
+	}
+	return components
 }
 
 // shown lists the components as a result of the health check, so they are printed with it.
 func shown(parts map[string]*daemon.Part) *daemon.HealthCheckResult {
 	result := &daemon.HealthCheckResult{Name: "compatibility"}
 	for name, part := range parts {
-		data := fmt.Sprintf("%s, format %d", part.GetVersion(), part.GetFormat())
-		for fact, value := range part.GetFacts() {
-			data += fmt.Sprintf(", %s %s", fact, strings.Join(value.GetValues(), " "))
+		data := part.GetVersion()
+		if part.GetFormat() != 0 {
+			data += fmt.Sprintf(", format %d", part.GetFormat())
+		}
+		for _, fact := range slices.Sorted(maps.Keys(part.GetFacts())) {
+			data += fmt.Sprintf(", %s %s", fact, strings.Join(part.GetFacts()[fact].GetValues(), " "))
 		}
 		result.Components = append(result.Components, &daemon.HealthCheckComponent{Name: name, Data: data})
 	}

@@ -60,7 +60,8 @@ fi
 # (e.g. a branch-based version like "feature/ced-2177-fix-x-in-slurm-slurm-25-11-5-1").
 CEDANA_PLUGINS_SLURM_TESTS_VERSION="${CEDANA_PLUGINS_SLURM_WLM_VERSION%-slurm-*}"
 
-# XXX: We always install the GPU plugin for now until auto-detection is added
+# XXX: We always install the GPU plugin for now until auto-detection is added. For an organization
+# that isn't entitled to it, the install leaves it out.
 PLUGINS=" \
     criu@$CEDANA_PLUGINS_CRIU_VERSION \
     slurm/wlm@$CEDANA_PLUGINS_SLURM_WLM_VERSION \

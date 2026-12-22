@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 
 	"buf.build/gen/go/cedana/cedana-gpu/protocolbuffers/go/gpu"
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
@@ -83,6 +84,7 @@ func (m *ManagerSimple) Attach(ctx context.Context, pid <-chan uint32) (id strin
 		return "", err
 	}
 
+	start := time.Now()
 	controller := m.controllers.Book()
 
 	if controller == nil {
@@ -91,6 +93,7 @@ func (m *ManagerSimple) Attach(ctx context.Context, pid <-chan uint32) (id strin
 			return "", err
 		}
 	}
+	beginOperation(ctx, controller.ID, start)
 
 	m.wg.Go(func() {
 		ok := false
@@ -106,16 +109,16 @@ func (m *ManagerSimple) Attach(ctx context.Context, pid <-chan uint32) (id strin
 			}
 			err = controller.Attach(context.WithoutCancel(ctx), controller.AttachedPID, minors...)
 			if err != nil {
-				log.Debug().Err(err).Str("ID", controller.ID).Uint32("PID", controller.AttachedPID).Msg("failed to forcefully attach GPU controller (FORCE_ATTACH is true)")
+				log.Ctx(ctx).Debug().Err(err).Str("ID", controller.ID).Uint32("PID", controller.AttachedPID).Msg("failed to forcefully attach GPU controller (FORCE_ATTACH is true)")
 				ok = false
 			}
 		}
 
 		if !ok {
-			log.Debug().Str("ID", controller.ID).Msg("GPU attach cancelled")
+			log.Ctx(ctx).Debug().Str("ID", controller.ID).Msg("GPU attach cancelled")
 			m.controllers.Terminate(context.WithoutCancel(ctx), controller.ID)
 		} else {
-			log.Debug().Str("ID", controller.ID).Uint32("PID", controller.AttachedPID).Msg("attached GPU controller to process")
+			log.Ctx(ctx).Debug().Str("ID", controller.ID).Uint32("PID", controller.AttachedPID).Msg("attached GPU controller to process")
 			controller.Booking.Unlock()
 		}
 	})

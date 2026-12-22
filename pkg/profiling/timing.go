@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"sync"
 	"time"
 
 	"github.com/cedana/cedana/pkg/keys"
@@ -28,20 +29,23 @@ func StartTiming(ctx context.Context, f ...any) (childCtx context.Context, end f
 
 	data.Name = getName(f...)
 
-	start := time.Now()
+	data.Start = time.Now()
+	data.Exported = metrics.Exporting()
 	// The root span names the cluster operation it is for, which is how the spoke finds its trace.
 	childCtx, span := otel.Tracer(metrics.TRACER_NAME).Start(ctx, data.Name, trace.WithAttributes(metrics.OperationOf(ctx)...))
 
-	childCtx, cancel := context.WithCancel(context.WithValue(childCtx, keys.PROFILING_CONTEXT_KEY, data))
+	steps := &recorder{data: data}
+	childCtx = context.WithValue(childCtx, keys.PROFILING_CONTEXT_KEY, data)
+	childCtx = context.WithValue(childCtx, recorderKey{}, steps)
 
-	end = func() {
-		duration := time.Since(start)
+	end = sync.OnceFunc(func() {
+		duration := time.Since(data.Start)
+		steps.end(childCtx)
 		span.End()
 		data.Duration = duration.Nanoseconds()
-		cancel()
 
 		log.Trace().Str("in", data.Name).Msgf("spent %s", duration)
-	}
+	})
 
 	return childCtx, end
 }
@@ -61,12 +65,10 @@ func StartTimingComponent(ctx context.Context, f ...any) (childCtx context.Conte
 	data.Components = append(data.Components, component)
 
 	start := time.Now()
-	childCtx, span := otel.Tracer(metrics.TRACER_NAME).Start(ctx, component.Name)
-	childCtx = context.WithValue(childCtx, keys.PROFILING_CONTEXT_KEY, component)
+	childCtx = context.WithValue(ctx, keys.PROFILING_CONTEXT_KEY, component)
 
 	end = func() {
 		duration := time.Since(start)
-		span.End()
 		component.Duration = duration.Nanoseconds()
 
 		log.Trace().Str("in", component.Name).Msgf("spent %s", duration)
@@ -106,18 +108,16 @@ func StartTimingCategory(ctx context.Context, category string, f ...any) (childC
 	categoryComponent.Components = append(categoryComponent.Components, childComponent)
 
 	start := time.Now()
-	childCtx, span := otel.Tracer(metrics.TRACER_NAME).Start(ctx, childComponent.Name)
 
 	end = func() {
 		duration := time.Since(start)
-		span.End()
 		categoryComponent.Duration += duration.Nanoseconds()
 		childComponent.Duration = duration.Nanoseconds()
 
 		log.Trace().Str("in", data.Name).Msgf("spent %s", duration)
 	}
 
-	childCtx = context.WithValue(childCtx, keys.PROFILING_CONTEXT_KEY, childComponent)
+	childCtx = context.WithValue(ctx, keys.PROFILING_CONTEXT_KEY, childComponent)
 
 	return childCtx, end
 }

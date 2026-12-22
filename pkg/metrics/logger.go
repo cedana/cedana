@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -27,6 +28,8 @@ import (
 
 const (
 	LOGGER_FLUSH_INTERVAL = 5 * time.Second
+	// A burst (the GPU's logs of a restore) is sent before the interval is over, not dropped.
+	LOGGER_FLUSH_LINES = 2000
 	// How many lines wait for the next flush at most. Past it, lines are dropped and counted:
 	// a burst, or a collector that does not answer, must not grow the process without end.
 	LOGGER_MAX_BUFFERED = 10000
@@ -73,7 +76,8 @@ type otlpWriter struct {
 	resource   map[string]string
 	services   map[string]map[string]string // Resource of each other service logged through us, by service/plugin
 	logBuffer  []logEntry
-	dropped    int // lines dropped since the last flush, the buffer being full
+	dropped    int           // lines dropped since the last flush, the buffer being full
+	full       chan struct{} // told when there is a burst to send
 
 	mu sync.Mutex
 }
@@ -85,6 +89,7 @@ func initLogger(ctx context.Context, wg *sync.WaitGroup, resource *resource.Reso
 		headers:    headers(),
 		resource:   make(map[string]string),
 		services:   make(map[string]map[string]string),
+		full:       make(chan struct{}, 1),
 	}
 
 	if resource != nil {
@@ -100,6 +105,8 @@ func initLogger(ctx context.Context, wg *sync.WaitGroup, resource *resource.Reso
 		for {
 			select {
 			case <-ticker.C:
+				sw.flushBuffer()
+			case <-sw.full:
 				sw.flushBuffer()
 			case <-ctx.Done():
 				log.Debug().Str("endpoint", sw.endpoint).Msg("logging shutdown")
@@ -148,6 +155,11 @@ func (sw *otlpWriter) Write(p []byte) (n int, err error) {
 		switch k {
 		case logging.SERVICE_FIELD:
 			service, _ = v.(string)
+		case logging.TIME_FIELD:
+			at, _ := v.(string)
+			if t, err := time.Parse(time.RFC3339Nano, at); err == nil {
+				tsNano = t.UnixNano()
+			}
 		case zerolog.CallerFieldName:
 			attributes["code.filepath"], _ = v.(string)
 		case zerolog.ErrorStackFieldName:
@@ -173,6 +185,12 @@ func (sw *otlpWriter) Write(p []byte) (n int, err error) {
 	sw.mu.Lock()
 	if len(sw.logBuffer) < LOGGER_MAX_BUFFERED {
 		sw.logBuffer = append(sw.logBuffer, logEntry)
+		if len(sw.logBuffer) >= LOGGER_FLUSH_LINES {
+			select {
+			case sw.full <- struct{}{}:
+			default:
+			}
+		}
 	} else {
 		sw.dropped++
 	}
@@ -220,12 +238,17 @@ func (sw *otlpWriter) flushBuffer() {
 		return
 	}
 
-	req, err := http.NewRequest("POST", sw.endpoint, bytes.NewBuffer(data))
+	var compressed bytes.Buffer
+	z := gzip.NewWriter(&compressed)
+	z.Write(data)
+	z.Close()
+	req, err := http.NewRequest("POST", sw.endpoint, &compressed)
 	if err != nil {
 		local.Warn().Err(err).Msg("creating the log export request failed")
 		return
 	}
 	req.Header.Set("Content-Type", "application/x-protobuf")
+	req.Header.Set("Content-Encoding", "gzip")
 	for k, v := range sw.headers {
 		req.Header.Set(k, v)
 	}

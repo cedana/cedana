@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	_ "embed"
 	"fmt"
@@ -173,10 +174,18 @@ func serveDoor(ctx context.Context) (*http.Server, error) {
 		}
 	}
 
-	// A spoke restarting with the helper (an install or upgrade) would leave setup without the
-	// registry, keeping the plugins the node has. Past SPOKE_WAIT, setup goes on with those.
-	for deadline := time.Now().Add(SPOKE_WAIT); !spokeAnswers(ctx) && time.Now().Before(deadline); {
-		log.Info().Msg("waiting for the spoke to answer")
+	// A spoke restarting with the helper (an install or upgrade), or still enrolling its cluster,
+	// would leave setup without the registry, keeping the plugins the node has. Past SPOKE_WAIT,
+	// or once the spoke says it has no registry to offer, setup goes on with those.
+	for deadline := time.Now().Add(SPOKE_WAIT); ; {
+		wait, reason := askSpoke(ctx)
+		if !wait || time.Now().After(deadline) {
+			if reason != "" {
+				log.Warn().Str("reason", reason).Msg("no registry from the spoke: installing what this node and the spoke have")
+			}
+			break
+		}
+		log.Info().Str("reason", reason).Msg("waiting for the spoke to answer")
 		select {
 		case <-ctx.Done():
 			door.Close()
@@ -190,20 +199,29 @@ func serveDoor(ctx context.Context) (*http.Server, error) {
 // How long setup waits for the spoke before installing without its registry.
 const SPOKE_WAIT = 5 * time.Minute
 
-// spokeAnswers is whether the spoke answers a registry listing through the door; the door
-// answers 502 when it cannot reach it.
-func spokeAnswers(ctx context.Context) bool {
+// askSpoke asks the spoke for a registry listing through the door. wait is whether asking again soon
+// may go better: the door can't reach the spoke (502), or the spoke says when to (Retry-After: its
+// cluster is being enrolled). reason is why there is no listing, empty when there is one.
+func askSpoke(ctx context.Context) (wait bool, reason string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, config.Global.Connection.URL+"/v1/registry/binaries", nil)
 	if err != nil {
-		return false
+		return false, err.Error()
 	}
 	req.Header.Set("Authorization", "Bearer "+config.Global.Connection.AuthToken)
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
 	if err != nil {
-		return false
+		return true, err.Error()
 	}
-	resp.Body.Close()
-	return resp.StatusCode != http.StatusBadGateway && resp.StatusCode != http.StatusServiceUnavailable && resp.StatusCode != http.StatusGatewayTimeout
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		return false, ""
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	reason = strings.TrimSpace(string(body))
+	if resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusGatewayTimeout {
+		return true, cmp.Or(reason, "the spoke is not reached")
+	}
+	return resp.Header.Get("Retry-After") != "", cmp.Or(reason, resp.Status)
 }
 
 // prepareHostPodIdentityEnvironment translates the projected token's

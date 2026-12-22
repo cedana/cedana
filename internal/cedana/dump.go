@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"google.golang.org/grpc/codes"
@@ -72,7 +73,7 @@ func (s *Server) Dump(ctx context.Context, req *daemon.DumpReq) (*daemon.DumpRes
 		return nil, err // the gRPC logger logs it
 	}
 
-	log.Info().Strs("paths", resp.Paths).Str("type", req.Type).Msg("dump successful")
+	log.Ctx(ctx).Info().Strs("paths", resp.Paths).Str("type", req.Type).Msg("dump successful")
 	for _, path := range resp.Paths {
 		resp.Messages = append(resp.Messages, "Dumped to "+path)
 	}
@@ -189,7 +190,7 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 				tier = declared
 				return nil
 			}, pluginName); err != nil {
-				log.Debug().Err(err).Str("plugin", pluginName).Msg("storage plugin declares no tier")
+				log.Ctx(ctx).Debug().Err(err).Str("plugin", pluginName).Msg("storage plugin declares no tier")
 			}
 		}
 		resp.StorageTier = tier
@@ -239,7 +240,7 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 					return // already logged; the dump stays without a manifest
 				}
 				if err := writeManifest(manifestCtx); err != nil {
-					log.Error().Err(err).Str("path", resp.Paths[paths]).Msg("failed to write dump manifest")
+					log.Ctx(ctx).Error().Err(err).Str("path", resp.Paths[paths]).Msg("failed to write dump manifest")
 				}
 			})
 			return code, nil
@@ -247,7 +248,10 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 
 		resp.StorageMetrics = measured.Report(ctx, stored.Size)
 
-		if err := writeManifest(ctx); err != nil {
+		start := time.Now()
+		err = writeManifest(ctx)
+		profiling.AddStep(ctx, "manifest write", start, 0, err)
+		if err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to write dump manifest: %v", err)
 		}
 
