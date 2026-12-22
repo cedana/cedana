@@ -173,7 +173,7 @@ func (m *ManagerPool) Sync(ctx context.Context) error {
 		wg := &sync.WaitGroup{}
 		for _, controller := range free[m.poolSize:] {
 			wg.Go(func() {
-				if controller.Book() { // Only terminate if controller is still free
+				if controller.Book(ctx) { // Only terminate if controller is still free
 					m.controllers.Terminate(ctx, controller.ID)
 				} else {
 					log.Ctx(ctx).Debug().Str("ID", controller.ID).Msg("skipping termination of busy GPU controller")

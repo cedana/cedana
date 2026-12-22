@@ -100,6 +100,7 @@ type controller struct {
 
 	ErrBuf      *bytes.Buffer
 	Booking     *flock.Flock // To book the controller for use
+	bookingMu   sync.Mutex   // Serializes Book in this process: Booking.TryLock succeeds again for a lock this handle holds
 	Termination sync.Mutex   // To protect termination
 	Terminating atomic.Bool  // To indicate if termination has begun, to avoid multiple concurrent terminations
 	Terminated  chan int     // Closed when the controller process has exited
@@ -266,10 +267,10 @@ func (p *pool) Sync(ctx context.Context) (err error) {
 }
 
 // Books a free GPU controller, and marks it as booked.
-func (p *pool) Book() *controller {
+func (p *pool) Book(ctx context.Context) *controller {
 	free, _, _, _ := p.List()
 	for _, c := range free {
-		if c.Book() {
+		if c.Book(ctx) {
 			log.Debug().Str("ID", c.ID).Msg("booking free GPU controller")
 			return c
 		}
@@ -919,9 +920,20 @@ func newBooking(path string) (*flock.Flock, error) {
 /// CONTROLLER ///
 //////////////////
 
-func (c *controller) Book() bool {
+func (c *controller) Book(ctx context.Context) bool {
+	c.bookingMu.Lock()
+	defer c.bookingMu.Unlock()
+	if c.Booking.Locked() { // booked by this process already (TryLock would report success again)
+		return false
+	}
 	acquired, _ := c.Booking.TryLock()
 	if !acquired {
+		return false
+	}
+	// Another process may have attached it and released the booking since our last sync: ask the
+	// controller, since a cached AttachedPID of 0 would let two containers share it.
+	if err := c.Sync(ctx, false); err != nil {
+		c.Booking.Unlock()
 		return false
 	}
 	if status, _ := c.Status(); status != CONTROLLER_FREE { // Check it's still free
