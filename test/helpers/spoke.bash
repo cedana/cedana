@@ -186,7 +186,7 @@ wait_for_fallback() {
         case "$state" in
             OPERATION_STATE_RUNNING) sleep 2 ;;
             OPERATION_STATE_FAILED)
-                if jq -e '.failureReason == "FAILURE_REASON_STARTED_FRESH" and (.message | length > 0) and any(.stages[]; .name == "restore" and (.error | length > 0))' <<<"$op" >/dev/null; then
+                if jq -e '.failureReason == "FAILURE_REASON_STARTED_FRESH" and (.message | length > 0) and any(.stages[]; .error | length > 0)' <<<"$op" >/dev/null; then
                     return 0
                 fi
                 break

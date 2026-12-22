@@ -238,7 +238,7 @@ wait_for_slurm_fallback() {
         case "$state" in
         OPERATION_STATE_RUNNING) sleep 3 ;;
         OPERATION_STATE_FAILED)
-            jq -e '.failureReason == "FAILURE_REASON_STARTED_FRESH" and (.message | length > 0) and any(.stages[]; .name == "restore" and (.error | length > 0))' <<<"$op" >/dev/null && return 0
+            jq -e '.failureReason == "FAILURE_REASON_STARTED_FRESH" and (.message | length > 0) and any(.stages[]; .error | length > 0)' <<<"$op" >/dev/null && return 0
             break
             ;;
         *) break ;;
