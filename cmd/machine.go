@@ -31,11 +31,10 @@ const (
 	MACHINE_SPOKE_DOOR     = "localhost:8443"
 	MACHINE_SPOKE_CA       = "/var/lib/cedana-spoke/ca.crt"
 	MACHINE_SESSION_SOCKET = "/run/cedana/spoke.sock"
-	// Where the agent serves the spoke's door to the daemon, and the token and environment the
-	// daemon reaches it with (the daemon's service reads the file).
+	// Where the agent serves the spoke's door to the daemon, and the token the daemon reaches it
+	// with (from nodeagent.DOOR_ENV, which its service reads).
 	MACHINE_DOOR            = "127.0.0.1:7373"
 	MACHINE_DOOR_TOKEN_PATH = "/etc/cedana/door-token"
-	MACHINE_DOOR_ENV        = "/etc/cedana/door.env"
 )
 
 var (
@@ -154,7 +153,7 @@ func serveMachineDoor(session *machine.Session) (*http.Server, error) {
 		return nil, fmt.Errorf("keep the door's token: %w", err)
 	}
 	env := fmt.Sprintf("CEDANA_CONNECTION_URL=http://%s\nCEDANA_CONNECTION_AUTH_TOKEN=%s\n", machineDoor, token)
-	if err := writePrivate(MACHINE_DOOR_ENV, []byte(env)); err != nil {
+	if err := writePrivate(nodeagent.DOOR_ENV, []byte(env)); err != nil {
 		return nil, err
 	}
 	listener, err := net.Listen("tcp", machineDoor)

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cedana/cedana/pkg/config"
 	"github.com/rs/zerolog/log"
 )
 
@@ -35,6 +36,25 @@ func DoorToken(path string) (string, error) {
 		return "", err
 	}
 	return token, os.Rename(tmp, path)
+}
+
+// DOOR_ENV is where SLURM's agent and a single machine's write the connection to the door they serve,
+// for root alone: config.json, which every user can read, does not have it.
+const DOOR_ENV = "/etc/cedana/door.env"
+
+// DoorConnection is the connection the environment file at path (DOOR_ENV) gives; empty when there
+// is none, or it can't be read.
+func DoorConnection(path string) (c config.Connection) {
+	raw, _ := os.ReadFile(path)
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		switch name, value, _ := strings.Cut(line, "="); name {
+		case "CEDANA_CONNECTION_URL":
+			c.URL = value
+		case "CEDANA_CONNECTION_AUTH_TOKEN":
+			c.AuthToken = value
+		}
+	}
+	return c
 }
 
 // Door returns a handler that forwards every request to the spoke's door (its registry, storage and

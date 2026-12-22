@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/cedana/cedana/pkg/config"
 )
 
 // The door takes only its own token, and forwards to the spoke as the pod, once the spoke's CA
@@ -97,5 +99,20 @@ func TestDoorToken(t *testing.T) {
 	}
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("kept as %v (%v)", info.Mode(), err)
+	}
+}
+
+// The connection root's commands take from the agent's door.env, as the daemon's service does
+func TestDoorConnection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "door.env")
+	if c := DoorConnection(path); c != (config.Connection{}) {
+		t.Errorf("without the file: %+v", c)
+	}
+	env := "CEDANA_CONNECTION_URL=http://127.0.0.1:7373\nCEDANA_CONNECTION_AUTH_TOKEN=TOKEN=\n"
+	if err := os.WriteFile(path, []byte(env), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c, want := DoorConnection(path), (config.Connection{URL: "http://127.0.0.1:7373", AuthToken: "TOKEN="}); c != want {
+		t.Errorf("got %+v, want %+v", c, want)
 	}
 }

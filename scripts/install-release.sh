@@ -52,7 +52,8 @@ if [[ -n "${CEDANA_ENROLLMENT_TOKEN:-}" || -s /etc/cedana/enrollment-token ]]; t
     # The spoke and its UI come from Cedana Cloud for the enrollment token, which the spoke then
     # enrolls the machine with. Only root reads the token.
     fetch_cloud() {
-        curl -fSL -H "Authorization: Bearer $(cat /etc/cedana/enrollment-token)" \
+        # The token goes in by a file descriptor: every user can read a command line.
+        curl -fSL -H @<(printf 'Authorization: Bearer %s' "$(cat /etc/cedana/enrollment-token)") \
             "${CEDANA_CLOUD_URL}/v1/registry/binaries/$1/file?version=$2&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" -o "$3"
     }
     mkdir -p /usr/local/sbin
@@ -111,9 +112,13 @@ fi
 # Download and install Cedana #
 ###############################
 
-# Try to load values from /etc/cedana/config.json if they're not set in environment
+# If they're not set in the environment, try to load values from an earlier install's door.env, or
+# from /etc/cedana/config.json
 if [[ "$MACHINE" == "1" ]]; then
     : # the spoke's door, above
+elif [[ -z "${CEDANA_CONNECTION_URL:-}" && -s /etc/cedana/door.env ]]; then
+    # shellcheck disable=SC1091
+    . /etc/cedana/door.env
 elif [[ -f "/etc/cedana/config.json" ]]; then
     if command -v jq &>/dev/null; then
         # Use jq if available
@@ -144,7 +149,7 @@ sleep 5
 
 curl -fSL "${CURL_CA[@]}" \
     "${CEDANA_CONNECTION_URL}/v1/registry/binaries/cedana/file?version=${VERSION}&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" \
-    -H "Authorization: Bearer ${CEDANA_CONNECTION_AUTH_TOKEN}" \
+    -H @<(printf 'Authorization: Bearer %s' "$CEDANA_CONNECTION_AUTH_TOKEN") \
     -o "$APP_PATH.tmp"
 mv -f "$APP_PATH.tmp" "$APP_PATH"
 chmod +x "$APP_PATH"
@@ -163,7 +168,17 @@ if ! {
     echo "export PATH=${CEDANA_PLUGINS_BIN_DIR}:\$PATH" >&2
 fi
 
-version=$($APP_PATH --merge-config version)
+# Not the connection, whose token is root's: every user can read config.json. An earlier install's
+# is cleared from it. Root alone reads door.env, which the daemon's service and plugin installs take
+# the connection from; on a single machine the node agent writes it, below.
+if [[ "$MACHINE" != "1" ]]; then
+    mkdir -p /etc/cedana
+    (umask 077 && printf 'CEDANA_CONNECTION_URL=%s\nCEDANA_CONNECTION_AUTH_TOKEN=%s\n' \
+        "$CEDANA_CONNECTION_URL" "$CEDANA_CONNECTION_AUTH_TOKEN" >/etc/cedana/door.env.tmp)
+    mv -f /etc/cedana/door.env.tmp /etc/cedana/door.env
+fi
+version=$(env -u CEDANA_CONNECTION_URL -u CEDANA_CONNECTION_AUTH_TOKEN \
+    "$APP_PATH" --config '{"connection":{"url":"","auth_token":""}}' --merge-config version)
 echo "Installed Cedana version $version"
 
 if [[ "$MACHINE" == "1" ]]; then

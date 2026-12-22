@@ -52,7 +52,7 @@ ExecStart=$APP_PATH daemon start
 User=root
 Group=root
 Restart=no
-# Where a node agent serves the spoke's door (SLURM's), how the daemon reaches it.
+# How the daemon reaches the spoke's door, which the node agent serves on SLURM and a single machine.
 EnvironmentFile=-/etc/cedana/door.env
 $POD_IDENTITY_ENV
 $CONTAINERD_ENV
