@@ -608,8 +608,8 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 
 		go func() {
 			defer close(dumpErr)
-			checksum := ""
-			defer func() { dumpChecksum.finish(checksum) }()
+			checksum, parent := "", ""
+			defer func() { dumpChecksum.finish(checksum, parent) }()
 
 			waitCtx, cancel := context.WithTimeout(ctx, DUMP_TIMEOUT)
 			defer cancel()
@@ -634,7 +634,7 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 			}
 			addGPUProfileToProfiling(ctx, resp.GetProfile())
 			log.Info().Str("checksum", resp.GetVerify().GetChecksum()).Msg("GPU state checksum")
-			checksum = resp.GetVerify().GetChecksum()
+			checksum, parent = resp.GetVerify().GetChecksum(), resp.GetParentDir()
 			setChecksum(ctx, checksum)
 
 			log.Info().Msg("GPU dump complete")
@@ -1104,12 +1104,14 @@ func ShareWithJob(id, jobType string, uid, gid uint32) error {
 	return nil
 }
 
-// DumpChecksum hands the checksum of a GPU dump to an adapter that needs it before the CRIU
+// DumpChecksum hands the checksum of a GPU dump, and the checkpoint it was made on top of,
+// to an adapter that needs it before the CRIU
 // dump returns (see keys.GPU_DUMP_CHECKSUM_CONTEXT_KEY). The GPU dump runs beside the CRIU
 // dump, and may still be returning when CRIU's post-dump hooks run.
 type DumpChecksum struct {
 	done     chan struct{} // nil when no GPU dump was started
 	checksum string
+	parent   string
 }
 
 func (d *DumpChecksum) start() {
@@ -1118,21 +1120,22 @@ func (d *DumpChecksum) start() {
 	}
 }
 
-func (d *DumpChecksum) finish(checksum string) {
+func (d *DumpChecksum) finish(checksum, parent string) {
 	if d != nil {
-		d.checksum = checksum
+		d.checksum, d.parent = checksum, parent
 		close(d.done)
 	}
 }
 
-// Wait returns the checksum of the GPU dump once it is over: empty if it failed, or if
-// there was none. Call it only after CRIU's pre-dump hooks have run.
-func (d *DumpChecksum) Wait() string {
+// Wait returns the checksum of the GPU dump once it is over, and the directory of the
+// checkpoint that the plugin made it on top of (empty for one that stands alone): both
+// empty if it failed, or if there was none. Call it only after CRIU's pre-dump hooks have run.
+func (d *DumpChecksum) Wait() (checksum, parent string) {
 	if d == nil || d.done == nil {
-		return ""
+		return "", ""
 	}
 	<-d.done
-	return d.checksum
+	return d.checksum, d.parent
 }
 
 // fileHashes is whether the GPU plugin hashes the files it writes and checks the ones it

@@ -107,7 +107,8 @@ func DumpFilesystem(next types.Dump) types.Dump {
 		// to the dump directory
 		opts.DumpFs = afero.NewBasePathFs(afero.NewOsFs(), imagesDirectory)
 
-		// The GPU dump's checksum says which files the plugin hashed itself
+		// The GPU dump's checksum says which files the plugin hashed itself, and the plugin
+		// says which checkpoint it made this one on top of
 		gpuDump := &gpu.DumpChecksum{}
 		ctx = context.WithValue(ctx, keys.GPU_DUMP_CHECKSUM_CONTEXT_KEY, gpuDump)
 
@@ -130,7 +131,8 @@ func DumpFilesystem(next types.Dump) types.Dump {
 			if err := makeRootOnly(imagesDirectory); err != nil {
 				return fmt.Errorf("failed to give checkpoint to root: %w", err)
 			}
-			if err := key.Sign(imagesDirectory, req.Name, gpuDump.Wait()); err != nil {
+			checksum, parent := gpuDump.Wait()
+			if err := key.Sign(imagesDirectory, req.Name, checksum, parent); err != nil {
 				return fmt.Errorf("failed to sign checkpoint: %w", err)
 			}
 			return nil

@@ -30,7 +30,7 @@ func TestSignAndVerify(t *testing.T) {
 		os.Mkdir(filepath.Join(dir, "sub"), 0o755)
 		os.WriteFile(filepath.Join(dir, "sub", "core.img"), []byte("core"), 0o644)
 		os.Symlink("../parent", filepath.Join(dir, "parent"))
-		if err := Sign(dir, "ckpt", key, ""); err != nil {
+		if err := Sign(dir, "ckpt", key, "", ""); err != nil {
 			t.Fatal(err)
 		}
 		return dir
@@ -83,7 +83,7 @@ func TestSignAndVerify(t *testing.T) {
 	t.Run("signing key readable by others", func(t *testing.T) {
 		os.Chmod(key, 0o644)
 		defer os.Chmod(key, 0o600)
-		if err := Sign(t.TempDir(), "ckpt", key, ""); err == nil {
+		if err := Sign(t.TempDir(), "ckpt", key, "", ""); err == nil {
 			t.Fatal("must refuse a signing key that others can read")
 		}
 	})
@@ -118,7 +118,7 @@ func TestSignPlantedLink(t *testing.T) {
 	os.Symlink(victim, filepath.Join(dir, MANIFEST_FILE))
 	os.Symlink(victim, filepath.Join(dir, SIGNATURE_FILE))
 
-	if err := Sign(dir, "ckpt", key, ""); err != nil {
+	if err := Sign(dir, "ckpt", key, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if data, _ := os.ReadFile(victim); string(data) != "keep" {
@@ -138,7 +138,7 @@ func TestSignRefusesLinks(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "payload.log"), []byte("{}"), 0o644)
 	os.Symlink("payload.log", filepath.Join(dir, "process_state.json"))
-	if err := Sign(dir, "ckpt", key, ""); err == nil || !strings.Contains(err.Error(), "is a link") {
+	if err := Sign(dir, "ckpt", key, "", ""); err == nil || !strings.Contains(err.Error(), "is a link") {
 		t.Fatalf("want an error with \"is a link\", got: %v", err)
 	}
 }
@@ -157,12 +157,12 @@ func TestUnsignedNamesAreRegularFiles(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, "core.img"), []byte("core"), 0o644)
 		os.WriteFile(filepath.Join(dir, "criu-dump.log"), []byte("log"), 0o644)
 		os.Symlink(victim, filepath.Join(dir, name))
-		if err := Sign(dir, "ckpt", key, ""); err == nil || !strings.Contains(err.Error(), "is not a regular file") {
+		if err := Sign(dir, "ckpt", key, "", ""); err == nil || !strings.Contains(err.Error(), "is not a regular file") {
 			t.Fatalf("%s as a link must not be signed, got: %v", name, err)
 		}
 		// Left after the checkpoint was signed
 		os.Remove(filepath.Join(dir, name))
-		if err := Sign(dir, "ckpt", key, ""); err != nil {
+		if err := Sign(dir, "ckpt", key, "", ""); err != nil {
 			t.Fatal(err)
 		}
 		os.Symlink(victim, filepath.Join(dir, name))
@@ -181,7 +181,7 @@ func TestVerifyStorageLinks(t *testing.T) {
 	}
 	dir, backing := t.TempDir(), t.TempDir()
 	os.WriteFile(filepath.Join(dir, "gpu-mem-0-0"), []byte(strings.Repeat("x", 2500)), 0o600)
-	if err := Sign(dir, "ckpt", key, ""); err != nil {
+	if err := Sign(dir, "ckpt", key, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	os.Rename(filepath.Join(dir, "gpu-mem-0-0"), filepath.Join(backing, "gpu-mem-0-0"))
@@ -249,7 +249,7 @@ func TestFilesHashedByGPUPlugin(t *testing.T) {
 		if err != nil || gpuFiles == "" {
 			t.Fatalf("hashedFiles: %q, %v", gpuFiles, err)
 		}
-		if err := Sign(dir, "ckpt", key, "sha256:00;files="+gpuFiles); err != nil {
+		if err := Sign(dir, "ckpt", key, "sha256:00;files="+gpuFiles, ""); err != nil {
 			t.Fatal(err)
 		}
 		signed, err := Verify(dir, key+".pub", false)
@@ -280,7 +280,7 @@ func TestFilesHashedByGPUPlugin(t *testing.T) {
 		for _, checksum := range []string{"", "sha256:00", "files=sha256:00"} {
 			dir := newDir()
 			writePieces(t, dir, "pages-1.img") // left by someone else
-			if err := Sign(dir, "ckpt", key, checksum); err != nil {
+			if err := Sign(dir, "ckpt", key, checksum, ""); err != nil {
 				t.Fatal(err)
 			}
 			flip(dir)
@@ -322,7 +322,7 @@ func TestVerifyStripesInMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Sign(dir, "ckpt", key, "sha256:00;files="+gpuFiles); err != nil {
+	if err := Sign(dir, "ckpt", key, "sha256:00;files="+gpuFiles, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -388,24 +388,12 @@ func TestVerifyChain(t *testing.T) {
 	if _, err := GenerateKey(key); err != nil {
 		t.Fatal(err)
 	}
-	// What the GPU plugin writes in a checkpoint made on top of parent
-	chainFile := func(dir, parent string) {
-		out := &bytes.Buffer{}
-		binary.Write(out, binary.LittleEndian, uint32(gpuChainMagic))
-		binary.Write(out, binary.LittleEndian, uint32(1))
-		out.Write(make([]byte, gpuChainIDLen))
-		binary.Write(out, binary.LittleEndian, uint32(len(parent)))
-		out.WriteString(parent)
-		if err := os.WriteFile(filepath.Join(dir, gpuChainFile), out.Bytes(), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	// A checkpoint that the GPU plugin reports having made on top of parent
 	checkpoint := func(content, parent string, sign bool) string {
 		dir := t.TempDir()
 		os.WriteFile(filepath.Join(dir, "gpu-mem-0-0"), []byte(content), 0o600)
-		chainFile(dir, parent)
 		if sign {
-			if err := Sign(dir, "ckpt", key, ""); err != nil {
+			if err := Sign(dir, "ckpt", key, "", parent); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -429,7 +417,7 @@ func TestVerifyChain(t *testing.T) {
 	// Signed again by the same key, it is still not the checkpoint that middle was made on
 	os.Remove(filepath.Join(base, MANIFEST_FILE))
 	os.Remove(filepath.Join(base, SIGNATURE_FILE))
-	if err := Sign(base, "ckpt", key, ""); err != nil {
+	if err := Sign(base, "ckpt", key, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Verify(base, key+".pub", false); err != nil {
@@ -445,11 +433,8 @@ func TestVerifyChain(t *testing.T) {
 		t.Fatalf("an unsigned parent must be refused, got: %v", err)
 	}
 
-	loop := checkpoint("loop", "", true)
-	chainFile(loop, loop)
-	os.Remove(filepath.Join(loop, MANIFEST_FILE))
-	os.Remove(filepath.Join(loop, SIGNATURE_FILE))
-	if err := Sign(loop, "ckpt", key, ""); err != nil {
+	loop := checkpoint("loop", "", false)
+	if err := Sign(loop, "ckpt", key, "", loop); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := VerifyChain(loop, key+".pub", false, nil); err == nil || !strings.Contains(err.Error(), "does not end") {
@@ -472,21 +457,14 @@ func TestVerifyChainChecksParentsWithoutProof(t *testing.T) {
 	if err != nil || gpuFiles == "" {
 		t.Fatalf("hashedFiles: %q, %v", gpuFiles, err)
 	}
-	if err := Sign(parent, "parent", key, "sha256:00;files="+gpuFiles); err != nil {
+	if err := Sign(parent, "parent", key, "sha256:00;files="+gpuFiles, ""); err != nil {
 		t.Fatal(err)
 	}
 
 	// On top of it, a checkpoint whose own files the plugin did not hash
 	leaf := t.TempDir()
 	os.WriteFile(filepath.Join(leaf, "pages-1.img"), []byte("pages"), 0o644)
-	chain := &bytes.Buffer{}
-	binary.Write(chain, binary.LittleEndian, uint32(gpuChainMagic))
-	binary.Write(chain, binary.LittleEndian, uint32(1))
-	chain.Write(make([]byte, gpuChainIDLen))
-	binary.Write(chain, binary.LittleEndian, uint32(len(parent)))
-	chain.WriteString(parent)
-	os.WriteFile(filepath.Join(leaf, gpuChainFile), chain.Bytes(), 0o600)
-	if err := Sign(leaf, "leaf", key, ""); err != nil {
+	if err := Sign(leaf, "leaf", key, "", parent); err != nil {
 		t.Fatal(err)
 	}
 
@@ -515,7 +493,7 @@ func TestTrustedKeysDirectory(t *testing.T) {
 	}
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "core.img"), []byte("core"), 0o644)
-	if err := Sign(dir, "ckpt", key, ""); err != nil {
+	if err := Sign(dir, "ckpt", key, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Verify(dir, keys, false); err != nil {
