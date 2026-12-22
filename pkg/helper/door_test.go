@@ -9,12 +9,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/cedana/cedana/pkg/config"
 )
 
-// The door takes only its own token, and forwards to the spoke as the pod, once the spoke's CA
-// is there
+// The door forwards to the spoke as the pod, whatever the caller says it is, once the spoke's CA is
+// there
 func TestDoor(t *testing.T) {
 	refuse := false
 	spoke := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -39,12 +37,12 @@ func TestDoor(t *testing.T) {
 		return string(token), err
 	}
 	var refused []string
-	door := httptest.NewServer(Door(spoke.Listener.Addr().String(), caPath, credential, func(c string) { refused = append(refused, c) }, "door-token"))
+	door := httptest.NewServer(Door(spoke.Listener.Addr().String(), caPath, credential, func(c string) { refused = append(refused, c) }))
 	defer door.Close()
 
-	request := func(token string) (int, string, http.Header) {
+	request := func() (int, string, http.Header) {
 		req, _ := http.NewRequest(http.MethodPost, door.URL+"/v1/storage/files:upload?a=b", strings.NewReader("body"))
-		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Authorization", "Bearer someone-else")
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -54,10 +52,7 @@ func TestDoor(t *testing.T) {
 		return resp.StatusCode, string(body), resp.Header
 	}
 
-	if status, body, _ := request("pod-token"); status != http.StatusUnauthorized {
-		t.Errorf("a request without the door's token got %d %q, want 401", status, body)
-	}
-	if status, body, _ := request("door-token"); status != http.StatusBadGateway {
+	if status, body, _ := request(); status != http.StatusBadGateway {
 		t.Errorf("a request before the spoke's CA is there got %d %q, want 502", status, body)
 	}
 
@@ -65,7 +60,7 @@ func TestDoor(t *testing.T) {
 	if err := os.WriteFile(caPath, ca, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	status, body, header := request("door-token")
+	status, body, header := request()
 	if want := "POST /v1/storage/files:upload?a=b Bearer pod-token body"; status != http.StatusAccepted || body != want {
 		t.Errorf("the spoke got %d %q, want 202 %q", status, body, want)
 	}
@@ -81,38 +76,7 @@ func TestDoor(t *testing.T) {
 		t.Fatal(err)
 	}
 	refuse = true
-	if status, _, _ := request("door-token"); status != http.StatusUnauthorized || len(refused) != 1 || refused[0] != "old-token" {
+	if status, _, _ := request(); status != http.StatusUnauthorized || len(refused) != 1 || refused[0] != "old-token" {
 		t.Errorf("a refused credential: %d, told %v", status, refused)
-	}
-}
-
-// The door's token is made once and kept, readable only by root
-func TestDoorToken(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "run", "cedana", "door-token")
-	first, err := DoorToken(path)
-	if err != nil || first == "" {
-		t.Fatalf("token %q: %v", first, err)
-	}
-	again, err := DoorToken(path)
-	if err != nil || again != first {
-		t.Fatalf("a restarted helper made a new token: %q, %q (%v)", first, again, err)
-	}
-	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("kept as %v (%v)", info.Mode(), err)
-	}
-}
-
-// The connection root's commands take from the helper's door.env, as the daemon's service does
-func TestDoorConnection(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "door.env")
-	if c := DoorConnection(path); c != (config.Connection{}) {
-		t.Errorf("without the file: %+v", c)
-	}
-	env := "CEDANA_CONNECTION_URL=http://127.0.0.1:7373\nCEDANA_CONNECTION_AUTH_TOKEN=TOKEN=\n"
-	if err := os.WriteFile(path, []byte(env), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if c, want := DoorConnection(path), (config.Connection{URL: "http://127.0.0.1:7373", AuthToken: "TOKEN="}); c != want {
-		t.Errorf("got %+v, want %+v", c, want)
 	}
 }

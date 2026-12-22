@@ -1,6 +1,6 @@
 package plugins
 
-// Implements a plugin manager, that uses the Cedana registry as a backend.
+// Implements a plugin manager, that uses the Cedana registry as a backend, through the node's door.
 // Has embedded LocalManager, and only needs to override a few methods.
 
 import (
@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/pkg/door"
 	"github.com/cedana/cedana/pkg/style"
 	"github.com/cedana/cedana/pkg/utils"
 )
@@ -30,7 +31,6 @@ const (
 )
 
 type RegistryManager struct {
-	config.Connection
 	client *http.Client
 
 	release     string // this cedana version: the registry lists what works with it
@@ -51,7 +51,7 @@ type registryBinary struct {
 	Checksum    string    `json:"checksum"` // CRC32
 }
 
-func NewRegistryManager(connection config.Connection, release string) *RegistryManager {
+func NewRegistryManager(release string) *RegistryManager {
 	downloadDir := filepath.Join(os.TempDir(), "cedana", "downloads")
 
 	os.RemoveAll(downloadDir) // cleanup existing downloads
@@ -61,8 +61,7 @@ func NewRegistryManager(connection config.Connection, release string) *RegistryM
 	builds := config.Global.Plugins.Builds
 
 	return &RegistryManager{
-		connection,
-		&http.Client{},
+		&http.Client{Transport: door.Transport},
 		release,
 		builds,
 		runtime.GOARCH,
@@ -168,7 +167,7 @@ func (m *RegistryManager) List(latest bool, filter ...string) ([]Plugin, error) 
 		resp.Body.Close()
 	}
 	if err != nil {
-		fmt.Println(style.WarningColors.Sprintf("Using local list. Failed to connect to registry: %v", err))
+		fmt.Println(style.WarningColors.Sprintf("Using local list. The registry could not be reached through this node's helper: %v", err))
 		return list, nil
 	}
 
@@ -359,13 +358,7 @@ func (m *RegistryManager) Remove(names []string) (chan int, chan string, chan er
 
 // get requests path from the registry, and returns the response when it is a 200
 func (m *RegistryManager) get(path string) (*http.Response, error) {
-	req, err := http.NewRequest(http.MethodGet, m.URL+path, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+m.AuthToken)
-
-	resp, err := m.client.Do(req)
+	resp, err := m.client.Get(door.URL + path)
 	if err != nil {
 		return nil, err
 	}

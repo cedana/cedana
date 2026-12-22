@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/pkg/door/doortest"
 )
 
 // fakeCloud is Cedana Cloud's storage routes and the bucket behind them: whole files, and
@@ -96,13 +96,14 @@ func newFakeCloud(t *testing.T) *fakeCloud {
 		f.parts[q.Get("upload")][n] = data
 		w.Header().Set("ETag", fmt.Sprintf(`"etag-%d"`, n))
 	})
-	f.server = httptest.NewServer(mux)
+	f.server = httptest.NewServer(mux) // the bucket
+	doortest.Serve(t, mux)
 	t.Cleanup(f.server.Close)
 	return f
 }
 
 func (f *fakeCloud) storage() *Storage {
-	return &Storage{config.Connection{URL: f.server.URL, AuthToken: "token"}}
+	return &Storage{}
 }
 
 // write writes data to path in chunks, as a dump does, and returns Close's error.
@@ -183,16 +184,18 @@ func TestFailedPartAborts(t *testing.T) {
 
 // The upload happens on Close, so a failed upload must be Close's error, not lost.
 func TestUploadFailureIsReturnedByClose(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
 		if r.Method == http.MethodPost {
-			json.NewEncoder(w).Encode(map[string]string{"url": "http://" + r.Host + "/blob"})
+			json.NewEncoder(w).Encode(map[string]string{"url": server.URL + "/blob"})
 			return
 		}
 		http.Error(w, "InternalError", http.StatusInternalServerError)
 	}))
 	defer server.Close()
-	s := &Storage{config.Connection{URL: server.URL, AuthToken: "token"}}
+	doortest.Serve(t, server.Config.Handler)
+	s := &Storage{}
 	if err := write(t, s, "cedana://file", []byte("checkpoint")); err == nil {
 		t.Error("Close returned no error for a failed upload")
 	}
@@ -208,10 +211,11 @@ func TestUploadRetried(t *testing.T) {
 	var mu sync.Mutex
 	puts := 0
 	var stored []byte
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, _ := io.ReadAll(r.Body)
 		if r.Method == http.MethodPost {
-			json.NewEncoder(w).Encode(map[string]string{"url": "http://" + r.Host + "/blob"})
+			json.NewEncoder(w).Encode(map[string]string{"url": server.URL + "/blob"})
 			return
 		}
 		mu.Lock()
@@ -223,7 +227,8 @@ func TestUploadRetried(t *testing.T) {
 		stored = data
 	}))
 	defer server.Close()
-	s := &Storage{config.Connection{URL: server.URL, AuthToken: "token"}}
+	doortest.Serve(t, server.Config.Handler)
+	s := &Storage{}
 	if err := write(t, s, "cedana://file", []byte("checkpoint")); err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +251,8 @@ func TestMissingFileIsNotExist(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	s := &Storage{config.Connection{URL: server.URL, AuthToken: "token"}}
+	doortest.Serve(t, server.Config.Handler)
+	s := &Storage{}
 	file, err := s.Open(context.Background(), PATH_PREFIX+"dir/gone.manifest.json")
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +260,7 @@ func TestMissingFileIsNotExist(t *testing.T) {
 	if _, err := io.ReadAll(file); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("reading a missing file: %v, want fs.ErrNotExist", err)
 	}
-	s.URL += "/nowhere"
+	doortest.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "Forbidden", http.StatusForbidden) }))
 	file, _ = s.Open(context.Background(), PATH_PREFIX+"dir/gone.manifest.json")
 	if _, err := io.ReadAll(file); err == nil || errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("reading with storage refusing: %v, want an error other than fs.ErrNotExist", err)

@@ -41,8 +41,7 @@ const (
 	DEFAULT_PROFILING_DETAILED  = true
 	DEFAULT_PROFILING_PRECISION = "auto"
 
-	DEFAULT_CONNECTION_URL        = ""
-	DEFAULT_CONNECTION_AUTH_TOKEN = ""
+	DEFAULT_DOOR = "/run/cedana/door.sock"
 
 	DEFAULT_METRICS = false
 
@@ -80,12 +79,10 @@ const (
 	DEFAULT_SLURM_SPOKE_CA        = "/etc/cedana/spoke-ca.crt"
 	DEFAULT_SLURM_SPOKE_API_PORT  = "8090"
 	DEFAULT_SLURM_SPOKE_DOOR_PORT = "8443"
-	DEFAULT_SLURM_DOOR            = "127.0.0.1:7373"
 
 	DEFAULT_K8S_FALLBACK_COLD_START = true
 	DEFAULT_K8S_INSTALL_DEPS        = true
 	DEFAULT_K8S_SPOKE_DOOR_PORT     = "8443"
-	DEFAULT_K8S_DOOR                = "127.0.0.1:7373"
 
 	DEFAULT_AWS_CREDENTIALS_MODE = "static"
 
@@ -116,10 +113,7 @@ var Global Config = Config{
 		Detailed:  DEFAULT_PROFILING_DETAILED,
 		Precision: DEFAULT_PROFILING_PRECISION,
 	},
-	Connection: Connection{
-		URL:       DEFAULT_CONNECTION_URL,
-		AuthToken: DEFAULT_CONNECTION_AUTH_TOKEN,
-	},
+	Door: DEFAULT_DOOR,
 	Client: Client{
 		WaitForReady: DEFAULT_CLIENT_WAIT_FOR_READY,
 	},
@@ -160,13 +154,11 @@ var Global Config = Config{
 		SpokeCA:       DEFAULT_SLURM_SPOKE_CA,
 		SpokeAPIPort:  DEFAULT_SLURM_SPOKE_API_PORT,
 		SpokeDoorPort: DEFAULT_SLURM_SPOKE_DOOR_PORT,
-		Door:          DEFAULT_SLURM_DOOR,
 	},
 	K8s: K8s{
 		FallbackColdStart: DEFAULT_K8S_FALLBACK_COLD_START,
 		InstallDeps:       DEFAULT_K8S_INSTALL_DEPS,
 		SpokeDoorPort:     DEFAULT_K8S_SPOKE_DOOR_PORT,
-		Door:              DEFAULT_K8S_DOOR,
 	},
 	AWS: AWS{
 		CredentialsMode: DEFAULT_AWS_CREDENTIALS_MODE,

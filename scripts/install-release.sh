@@ -5,8 +5,8 @@ set -euo pipefail
 #
 # With CEDANA_ENROLLMENT_TOKEN, from Cedana's UI, the machine becomes a cluster of one node: it runs
 # its own spoke, which enrolls it with Cedana Cloud and serves its UI on loopback, and Cedana and
-# its plugins install through that spoke. Otherwise Cedana installs through the connection
-# (CEDANA_CONNECTION_URL and CEDANA_CONNECTION_AUTH_TOKEN) to an existing spoke's door.
+# its plugins install through that spoke. Run again, to upgrade, it needs no token. Kubernetes nodes
+# get Cedana from the Helm chart, and SLURM's from cedana-slurm's own install-release.sh.
 
 export APP_NAME="cedana"
 
@@ -54,42 +54,42 @@ download() {
     return 1
 }
 
-##################################
-# A single machine: its own spoke #
-##################################
+#############
+# Its spoke #
+#############
 
-MACHINE=0
-CURL_CA=()
-if [[ -n "${CEDANA_ENROLLMENT_TOKEN:-}" || -s /etc/cedana/enrollment-token ]]; then
-    MACHINE=1
-    CEDANA_CLOUD_URL=${CEDANA_CLOUD_URL:-"https://cloud.cedana.ai"}
-    CEDANA_PROPAGATOR_VERSION=${CEDANA_PROPAGATOR_VERSION:-"latest"}
-    CEDANA_UI_VERSION=${CEDANA_UI_VERSION:-"latest"}
-    # The spoke keeps the logs and steps of every checkpoint and restore, for its UI
-    export CEDANA_METRICS_ENABLED=${CEDANA_METRICS_ENABLED:-true}
-    mkdir -p /etc/cedana
-    if [[ -n "${CEDANA_ENROLLMENT_TOKEN:-}" ]]; then
-        (umask 077 && printf '%s' "$CEDANA_ENROLLMENT_TOKEN" >/etc/cedana/enrollment-token)
-    fi
-    # The spoke and its UI come from Cedana Cloud for the enrollment token, which the spoke then
-    # enrolls the machine with. Only root reads the token.
-    fetch_cloud() {
-        download "cat /etc/cedana/enrollment-token" \
-            "${CEDANA_CLOUD_URL}/v1/registry/binaries/$1/file?version=$2&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" "$3"
-    }
-    mkdir -p /usr/local/sbin
-    fetch_cloud cedana-spoke "$CEDANA_PROPAGATOR_VERSION" /usr/local/sbin/cedana-spoke.tmp
-    chmod 0755 /usr/local/sbin/cedana-spoke.tmp
-    mv -f /usr/local/sbin/cedana-spoke.tmp /usr/local/sbin/cedana-spoke
-    # The UI, which the spoke serves on loopback: reach it with ssh -L 3000:localhost:3000 <this
-    # machine>, then http://localhost:3000, and sign in with `cedana machine session`.
-    rm -rf /usr/local/share/cedana-ui.new
-    mkdir -p /usr/local/share/cedana-ui.new
-    fetch_cloud cedana-ui.tar.gz "$CEDANA_UI_VERSION" /usr/local/share/cedana-ui.tar.gz.tmp
-    tar -xzf /usr/local/share/cedana-ui.tar.gz.tmp -C /usr/local/share/cedana-ui.new
-    rm -rf /usr/local/share/cedana-ui /usr/local/share/cedana-ui.tar.gz.tmp
-    mv /usr/local/share/cedana-ui.new /usr/local/share/cedana-ui
-    cat <<UNIT >/etc/systemd/system/cedana-spoke.service
+if [[ -z "${CEDANA_ENROLLMENT_TOKEN:-}" && ! -s /etc/cedana/enrollment-token ]]; then
+    echo "Error: set CEDANA_ENROLLMENT_TOKEN, an enrollment token from the Cedana UI (Settings)" >&2
+    exit 1
+fi
+CEDANA_CLOUD_URL=${CEDANA_CLOUD_URL:-"https://cloud.cedana.ai"}
+CEDANA_PROPAGATOR_VERSION=${CEDANA_PROPAGATOR_VERSION:-"latest"}
+CEDANA_UI_VERSION=${CEDANA_UI_VERSION:-"latest"}
+# The spoke keeps the logs and steps of every checkpoint and restore, for its UI
+export CEDANA_METRICS_ENABLED=${CEDANA_METRICS_ENABLED:-true}
+mkdir -p /etc/cedana
+if [[ -n "${CEDANA_ENROLLMENT_TOKEN:-}" ]]; then
+    (umask 077 && printf '%s' "$CEDANA_ENROLLMENT_TOKEN" >/etc/cedana/enrollment-token)
+fi
+# The spoke and its UI come from Cedana Cloud for the enrollment token, which the spoke then
+# enrolls the machine with. Only root reads the token.
+fetch_cloud() {
+    download "cat /etc/cedana/enrollment-token" \
+        "${CEDANA_CLOUD_URL}/v1/registry/binaries/$1/file?version=$2&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" "$3"
+}
+mkdir -p /usr/local/sbin
+fetch_cloud cedana-spoke "$CEDANA_PROPAGATOR_VERSION" /usr/local/sbin/cedana-spoke.tmp
+chmod 0755 /usr/local/sbin/cedana-spoke.tmp
+mv -f /usr/local/sbin/cedana-spoke.tmp /usr/local/sbin/cedana-spoke
+# The UI, which the spoke serves on loopback: reach it with ssh -L 3000:localhost:3000 <this
+# machine>, then http://localhost:3000, and sign in with `cedana machine session`.
+rm -rf /usr/local/share/cedana-ui.new
+mkdir -p /usr/local/share/cedana-ui.new
+fetch_cloud cedana-ui.tar.gz "$CEDANA_UI_VERSION" /usr/local/share/cedana-ui.tar.gz.tmp
+tar -xzf /usr/local/share/cedana-ui.tar.gz.tmp -C /usr/local/share/cedana-ui.new
+rm -rf /usr/local/share/cedana-ui /usr/local/share/cedana-ui.tar.gz.tmp
+mv /usr/local/share/cedana-ui.new /usr/local/share/cedana-ui
+cat <<UNIT >/etc/systemd/system/cedana-spoke.service
 [Unit]
 Description=Cedana spoke
 Wants=network-online.target
@@ -106,76 +106,43 @@ StandardError=append:/var/log/cedana-spoke.log
 [Install]
 WantedBy=multi-user.target
 UNIT
-    systemctl daemon-reload
-    systemctl enable --quiet cedana-spoke.service
-    systemctl restart cedana-spoke.service
+systemctl daemon-reload
+systemctl enable --quiet cedana-spoke.service
+systemctl restart cedana-spoke.service
 
-    # Cedana comes through the spoke's door, as root, who signs in on the spoke's socket.
-    session=""
-    for _ in $(seq 60); do
-        if [[ -s /var/lib/cedana-spoke/ca.crt ]] &&
-            session=$(curl -fsS --unix-socket /run/cedana/spoke.sock -X POST http://spoke/session |
-                python3 -c 'import json,sys; print(json.load(sys.stdin)["token"], end="")'); then
-            break
-        fi
-        echo "Waiting for the spoke..."
-        sleep 2
-    done
-    [[ -n "$session" ]] || {
-        echo "Error: the spoke doesn't answer; see /var/log/cedana-spoke.log" >&2
-        exit 1
-    }
-    export CEDANA_CONNECTION_URL="https://localhost:8443" CEDANA_CONNECTION_AUTH_TOKEN="$session"
-    CURL_CA=(--cacert /var/lib/cedana-spoke/ca.crt)
-fi
+# Cedana comes through the spoke's door, as root, who signs in on the spoke's socket.
+session=""
+for _ in $(seq 60); do
+    if [[ -s /var/lib/cedana-spoke/ca.crt ]] &&
+        session=$(curl -fsS --unix-socket /run/cedana/spoke.sock -X POST http://spoke/session |
+            python3 -c 'import json,sys; print(json.load(sys.stdin)["token"], end="")'); then
+        break
+    fi
+    echo "Waiting for the spoke..."
+    sleep 2
+done
+[[ -n "$session" ]] || {
+    echo "Error: the spoke doesn't answer; see /var/log/cedana-spoke.log" >&2
+    exit 1
+}
 
 ###############################
 # Download and install Cedana #
 ###############################
 
-# If they're not set in the environment, try to load values from an earlier install's door.env, or
-# from /etc/cedana/config.json
-if [[ "$MACHINE" == "1" ]]; then
-    : # the spoke's door, above
-elif [[ -z "${CEDANA_CONNECTION_URL:-}" && -s /etc/cedana/door.env ]]; then
-    # shellcheck disable=SC1091
-    . /etc/cedana/door.env
-elif [[ -f "/etc/cedana/config.json" ]]; then
-    if command -v jq &>/dev/null; then
-        # Use jq if available
-        [[ -z "${CEDANA_CONNECTION_URL:-}" ]] && CEDANA_CONNECTION_URL=$(jq -r '.connection.url // empty' /etc/cedana/config.json 2>/dev/null || true)
-        [[ -z "${CEDANA_CONNECTION_AUTH_TOKEN:-}" ]] && CEDANA_CONNECTION_AUTH_TOKEN=$(jq -r '.connection.auth_token // empty' /etc/cedana/config.json 2>/dev/null || true)
-    else
-        # Fallback to grep/sed if jq is not available
-        [[ -z "${CEDANA_CONNECTION_URL:-}" ]] && CEDANA_CONNECTION_URL=$(grep -oP '"url"\s*:\s*"\K[^"]+' /etc/cedana/config.json 2>/dev/null || true)
-        [[ -z "${CEDANA_CONNECTION_AUTH_TOKEN:-}" ]] && CEDANA_CONNECTION_AUTH_TOKEN=$(grep -oP '"auth_token"\s*:\s*"\K[^"]+' /etc/cedana/config.json 2>/dev/null || true)
-    fi
-else
-    # avoid unbound var errors
-    export CEDANA_CONNECTION_URL="${CEDANA_CONNECTION_URL:-}"
-    export CEDANA_CONNECTION_AUTH_TOKEN="${CEDANA_CONNECTION_AUTH_TOKEN:-}"
-fi
-
-if [[ -z "${CEDANA_CONNECTION_URL:-}" ]]; then
-    echo "Error: CEDANA_CONNECTION_URL environment variable is not set" >&2
-    exit 1
-fi
-if [[ -z "${CEDANA_CONNECTION_AUTH_TOKEN:-}" ]]; then
-    echo "Error: CEDANA_CONNECTION_AUTH_TOKEN environment variable is not set" >&2
-    exit 1
-fi
-
 fuser -k -TERM "$APP_PATH" || true
 sleep 5
 
-connection_token() { printf '%s' "$CEDANA_CONNECTION_AUTH_TOKEN"; }
-download connection_token \
-    "${CEDANA_CONNECTION_URL}/v1/registry/binaries/cedana/file?version=${VERSION}&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" \
-    "$APP_PATH.tmp" "${CURL_CA[@]}"
-if [[ "$MACHINE" == "1" && "${CEDANA_STORAGE:-}" == cedana://* ]]; then
+session_token() { printf '%s' "$session"; }
+# through_spoke <path> <file> [curl option...]: asks through the spoke's door, as root here
+through_spoke() {
+    download session_token "https://localhost:8443$1" "$2" --cacert /var/lib/cedana-spoke/ca.crt "${@:3}"
+}
+through_spoke "/v1/registry/binaries/cedana/file?version=${VERSION}&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" "$APP_PATH.tmp"
+if [[ "${CEDANA_STORAGE:-}" == cedana://* ]]; then
     # Said now, not at the first checkpoint. It asks where a file would go, and writes none.
     answer=$(mktemp)
-    download connection_token "${CEDANA_CONNECTION_URL}/v1/storage/files:upload" "$answer" "${CURL_CA[@]}" \
+    through_spoke /v1/storage/files:upload "$answer" \
         -H "Content-Type: application/json" -d '{"path": "install-check"}' ||
         echo "Warning: checkpoints will fail. Install with CEDANA_STORAGE set to other storage, or add storage to the agreement." >&2
     rm -f "$answer"
@@ -197,22 +164,11 @@ if ! {
     echo "export PATH=${CEDANA_PLUGINS_BIN_DIR}:\$PATH" >&2
 fi
 
-# Not the connection, whose token is root's: every user can read config.json. An earlier install's
-# is cleared from it. Root alone reads door.env, which the daemon's service and plugin installs take
-# the connection from; on a single machine the helper writes it, below.
-if [[ "$MACHINE" != "1" ]]; then
-    mkdir -p /etc/cedana
-    (umask 077 && printf 'CEDANA_CONNECTION_URL=%s\nCEDANA_CONNECTION_AUTH_TOKEN=%s\n' \
-        "$CEDANA_CONNECTION_URL" "$CEDANA_CONNECTION_AUTH_TOKEN" >/etc/cedana/door.env.tmp)
-    mv -f /etc/cedana/door.env.tmp /etc/cedana/door.env
-fi
-version=$(env -u CEDANA_CONNECTION_URL -u CEDANA_CONNECTION_AUTH_TOKEN \
-    "$APP_PATH" --config '{"connection":{"url":"","auth_token":""}}' --merge-config version)
+version=$("$APP_PATH" --merge-config version)
 echo "Installed Cedana version $version"
 
-if [[ "$MACHINE" == "1" ]]; then
-    # The helper first: what follows reaches the spoke through its door, with its token.
-    cat <<UNIT >/etc/systemd/system/cedana-machine-helper.service
+# The helper first: what follows reaches the spoke through its door.
+cat <<UNIT >/etc/systemd/system/cedana-machine-helper.service
 [Unit]
 Description=Cedana helper
 After=cedana-spoke.service
@@ -228,21 +184,17 @@ StandardError=append:/var/log/cedana-machine-helper.log
 [Install]
 WantedBy=multi-user.target
 UNIT
-    systemctl daemon-reload
-    systemctl enable --quiet cedana-machine-helper.service
-    systemctl restart cedana-machine-helper.service
-    for _ in $(seq 30); do
-        [[ -s /etc/cedana/door.env ]] && break
-        sleep 1
-    done
-    set -a
-    # shellcheck disable=SC1091
-    . /etc/cedana/door.env
-    set +a
-    # shellcheck disable=SC2086
-    $APP_PATH plugin install ${CEDANA_PLUGINS:-criu}
-    $APP_PATH machine setup
-    # It says hello again, now with the daemon's components.
-    systemctl restart cedana-machine-helper.service
-    echo "This machine is a Cedana cluster of one node. Its UI: ssh -L 3000:localhost:3000 <this machine>, then http://localhost:3000; sign in with the token of: cedana machine session"
-fi
+systemctl daemon-reload
+systemctl enable --quiet cedana-machine-helper.service
+rm -f /run/cedana/door.sock # an earlier helper's
+systemctl restart cedana-machine-helper.service
+for _ in $(seq 30); do
+    [[ -S /run/cedana/door.sock ]] && break
+    sleep 1
+done
+# shellcheck disable=SC2086
+$APP_PATH plugin install ${CEDANA_PLUGINS:-criu}
+$APP_PATH machine setup
+# It says hello again, now with the daemon's components.
+systemctl restart cedana-machine-helper.service
+echo "This machine is a Cedana cluster of one node. Its UI: ssh -L 3000:localhost:3000 <this machine>, then http://localhost:3000; sign in with the token of: cedana machine session"

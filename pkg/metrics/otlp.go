@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/pkg/door"
 	"github.com/cedana/cedana/pkg/logging"
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/rs/zerolog"
@@ -21,14 +22,10 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.4.0"
 )
 
-// endpoint returns the OTLP/HTTP URL a signal (traces, logs) is exported to:
-// the Cedana connection's, which takes the connection's auth token.
+// endpoint returns the OTLP/HTTP URL a signal (traces, logs) is exported to: the spoke's, through the
+// node's door.
 func endpoint(signal string) string {
-	return config.Global.Connection.URL + "/otlp/v1/" + signal
-}
-
-func headers() map[string]string {
-	return map[string]string{"Authorization": "Bearer " + config.Global.Connection.AuthToken}
+	return door.URL + "/otlp/v1/" + signal
 }
 
 // local logs telemetry's own failures (a refused export, a timeout) where the
@@ -57,7 +54,7 @@ var exporting atomic.Bool
 // Exporting is whether this process sends its telemetry anywhere (Init did not fail).
 func Exporting() bool { return exporting.Load() }
 
-// Init initializes OpenTelemetry logs and tracing, exported through the Cedana connection.
+// Init initializes OpenTelemetry logs and tracing, exported through the node's door.
 // Extra resource attributes (e.g. installed plugin versions, see
 // ResourceAttributes) are attached to every log and trace emitted.
 func Init(ctx context.Context, wg *sync.WaitGroup, service, version string, extra ...attribute.KeyValue) {
@@ -70,13 +67,13 @@ func Init(ctx context.Context, wg *sync.WaitGroup, service, version string, extr
 	initLocal(service)
 	initPropagator()
 
-	if config.Global.Connection.URL == "" || config.Global.Connection.AuthToken == "" {
-		handleErr(fmt.Errorf("connection URL or AuthToken unset in config/env"))
+	if !door.Usable() {
+		handleErr(fmt.Errorf("%s is not this user's to use", config.Global.Door))
 		return
 	}
 
 	// The OTLP exporters read OTEL_EXPORTER_OTLP_* from the environment before
-	// applying our options. We configure them from the connection,
+	// applying our options. We configure them for the door,
 	// so drop any inherited values to avoid conflicting or malformed settings.
 	for _, k := range []string{
 		"OTEL_EXPORTER_OTLP_ENDPOINT",

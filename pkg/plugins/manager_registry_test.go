@@ -5,14 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/pkg/door/doortest"
 	"github.com/cedana/cedana/pkg/utils"
 )
 
@@ -29,18 +28,8 @@ func testRegistry(t *testing.T, files, listed map[string]string, names *[]string
 		sum, _ := utils.FileCRC32Sum(path)
 		return sum
 	}
-	authorized := func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Header.Get("Authorization") != "Bearer token" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return false
-		}
-		return true
-	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/registry/binaries", func(w http.ResponseWriter, r *http.Request) {
-		if !authorized(w, r) {
-			return
-		}
 		*names = r.URL.Query()["names"]
 		var refused []string
 		for _, name := range *names {
@@ -74,14 +63,13 @@ func testRegistry(t *testing.T, files, listed map[string]string, names *[]string
 	})
 	mux.HandleFunc("/v1/registry/binaries/{name}/file", func(w http.ResponseWriter, r *http.Request) {
 		content, ok := files[r.PathValue("name")]
-		if !authorized(w, r) || !ok || r.URL.Query().Get("version") != "v1.0.0" {
+		if !ok || r.URL.Query().Get("version") != "v1.0.0" {
 			http.NotFound(w, r)
 			return
 		}
 		w.Write([]byte(content))
 	})
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
+	doortest.Serve(t, mux)
 
 	noted := notEntitledPath
 	t.Cleanup(func() { notEntitledPath = noted })
@@ -90,7 +78,7 @@ func testRegistry(t *testing.T, files, listed map[string]string, names *[]string
 	t.Cleanup(func() { LibDir, BinDir = libDir, binDir })
 	LibDir, BinDir = t.TempDir(), t.TempDir()
 
-	m := NewRegistryManager(config.Connection{URL: server.URL, AuthToken: "token"}, "v0.9.0")
+	m := NewRegistryManager("v0.9.0")
 	m.downloadDir = t.TempDir()
 	return m
 }

@@ -16,7 +16,7 @@ setup() {
         skip "needs root in a container, and a built cedana"
     fi
     TMP="$(mktemp -d)"
-    mkdir -p "$TMP/bin" /etc/cedana /etc/systemd/system
+    mkdir -p "$TMP/bin" /etc/cedana /etc/systemd/system /run/cedana
     export CURLS="$TMP/curls"
 
     cat >"$TMP/cedana" <<EOF2
@@ -34,46 +34,42 @@ case "\$*" in
 esac
 [[ "\$*" != *http_code* ]] || printf 200
 EOF2
-    # The spoke makes its CA, and the helper its door.env
+    # The spoke makes its CA, and the helper its door
     cat >"$TMP/bin/systemctl" <<'EOF2'
 #!/bin/bash
 case "$*" in
 "restart cedana-spoke.service") mkdir -p /var/lib/cedana-spoke && echo ca >/var/lib/cedana-spoke/ca.crt ;;
-"restart cedana-machine-helper.service") (umask 077 && echo CEDANA_CONNECTION_URL=http://door >/etc/cedana/door.env) ;;
+"restart cedana-machine-helper.service") rm -f /run/cedana/door.sock; python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("/run/cedana/door.sock")' ;;
 esac
 EOF2
     printf '#!/bin/bash\n' | tee "$TMP/bin/fuser" "$TMP/bin/sleep" >/dev/null
     chmod +x "$TMP/cedana" "$TMP"/bin/*
-    # An earlier install's config, with the connection in it and a setting of the user's
-    echo '{"connection": {"url": "https://old", "auth_token": "OLD-SECRET"}, "log_level": "debug"}' >"$CONFIG"
+    echo '{"log_level": "debug"}' >"$CONFIG" # an earlier install's, with a setting of the user's
     chmod 0644 "$CONFIG"
 }
 
 teardown() {
-    rm -rf "${TMP:-}" /etc/cedana /var/lib/cedana-spoke
+    rm -rf "${TMP:-}" /etc/cedana /var/lib/cedana-spoke /run/cedana/door.sock
 }
 
-@test "a single machine keeps root's session out of config.json, and clears an earlier one" {
+@test "an install keeps its secrets out of what users can read, and the user's settings" {
     run env PATH="$TMP/bin:$PATH" CEDANA_ENROLLMENT_TOKEN=cet_SECRET bash "$SCRIPT"
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(jq -c .connection "$CONFIG")" = '{"auth_token":"","url":""}' ]
     [ "$(jq -r .log_level "$CONFIG")" = debug ]
     run ! grep -r --exclude=enrollment-token SECRET /etc/cedana /etc/systemd/system /etc/profile.d
     [ "$(stat -c %a /etc/cedana/enrollment-token)" = 600 ]
     run ! grep SECRET "$CURLS" # every user can read a command line
 }
 
-@test "a given connection goes in door.env, for root alone, and is taken from there again" {
-    run env PATH="$TMP/bin:$PATH" CEDANA_CONNECTION_URL=https://door CEDANA_CONNECTION_AUTH_TOKEN=SECRET bash "$SCRIPT"
+@test "a second install needs no token, and a first one says it does" {
+    run env -u CEDANA_ENROLLMENT_TOKEN PATH="$TMP/bin:$PATH" bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"set CEDANA_ENROLLMENT_TOKEN"* ]]
+    (umask 077 && printf cet_SECRET >/etc/cedana/enrollment-token)
+    run env -u CEDANA_ENROLLMENT_TOKEN PATH="$TMP/bin:$PATH" bash "$SCRIPT"
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$(jq -c .connection "$CONFIG")" = '{"auth_token":"","url":""}' ]
-    [ "$(stat -c %a /etc/cedana/door.env)" = 600 ]
-    grep -qx CEDANA_CONNECTION_AUTH_TOKEN=SECRET /etc/cedana/door.env
-    run env -u CEDANA_CONNECTION_URL -u CEDANA_CONNECTION_AUTH_TOKEN PATH="$TMP/bin:$PATH" bash "$SCRIPT"
-    [ "$status" -eq 0 ]
-    grep -qx CEDANA_CONNECTION_URL=https://door /etc/cedana/door.env
 }
 
 @test "what Cedana Cloud refuses ends the install with its reason" {

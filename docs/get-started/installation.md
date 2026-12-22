@@ -88,7 +88,7 @@ Try `make help` to see all available targets.
 ## Install CRIU
 
 {% hint style="success" %}
-Installing a plugin from the online registry needs a connection to a cluster's spoke (see [authentication](authentication.md)); on Kubernetes the chart installs plugins itself. See [plugins](plugins.md) for more information.
+Plugins from the online registry come through a cluster's spoke (see [authentication](authentication.md)), so the machine must be in a cluster, if only [its own](#a-single-machine-as-a-cluster); on Kubernetes the chart installs plugins itself. See [plugins](plugins.md) for more information.
 {% endhint %}
 
 A modified version of CRIU is shipped as a plugin for Cedana, so you don't need to install it separately. You can simply do:

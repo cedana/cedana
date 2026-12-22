@@ -3,17 +3,18 @@ package cmd
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/pkg/door"
+	"github.com/cedana/cedana/pkg/door/doortest"
 )
 
 // Setup waits for a spoke that is not up, or whose cluster is being enrolled. One that says why it
 // has no registry to offer (an airgapped cluster, one Cedana Cloud refused) is not waited for.
 func TestAskSpoke(t *testing.T) {
 	const none = "Cedana Cloud's registry cannot be reached and this was not asked before: the cluster is not enrolled"
-	defer func(c config.Connection) { config.Global.Connection = c }(config.Global.Connection)
+	defer func(d string) { config.Global.Door = d }(config.Global.Door)
 	for _, c := range []struct {
 		name       string
 		status     int
@@ -28,20 +29,19 @@ func TestAskSpoke(t *testing.T) {
 		{"being enrolled", http.StatusServiceUnavailable, "5", "being enrolled", true, "being enrolled"},
 		{"not enrolled", http.StatusServiceUnavailable, "", none + "\n", false, none},
 	} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		doortest.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			if c.retryAfter != "" {
 				w.Header().Set("Retry-After", c.retryAfter)
 			}
 			w.WriteHeader(c.status)
 			w.Write([]byte(c.body))
 		}))
-		config.Global.Connection.URL = srv.URL
 		if wait, reason := askSpoke(context.Background()); wait != c.wait || reason != c.reason {
 			t.Errorf("%s: wait %v, %q; want %v, %q", c.name, wait, reason, c.wait, c.reason)
 		}
-		srv.Close()
 	}
-	config.Global.Connection.URL = "http://127.0.0.1:1"
+	config.Global.Door = t.TempDir() + "/none.sock"
+	door.Transport.CloseIdleConnections()
 	if wait, reason := askSpoke(context.Background()); !wait || reason == "" {
 		t.Errorf("a door that does not answer: wait %v, %q", wait, reason)
 	}

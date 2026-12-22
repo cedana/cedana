@@ -106,7 +106,7 @@ func TestExportFailuresStayOffStdio(t *testing.T) {
 func TestOTLPLogs(t *testing.T) {
 	var got collogspb.ExportLogsServiceRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer token" || r.Header.Get("Content-Type") != "application/x-protobuf" {
+		if r.Header.Get("Content-Type") != "application/x-protobuf" {
 			t.Errorf("headers = %v", r.Header)
 		}
 		z, err := gzip.NewReader(r.Body)
@@ -123,7 +123,6 @@ func TestOTLPLogs(t *testing.T) {
 	sw := &otlpWriter{
 		httpClient: srv.Client(),
 		endpoint:   srv.URL,
-		headers:    map[string]string{"Authorization": "Bearer token"},
 		resource:   map[string]string{string(semconv.ServiceNameKey): "cedana"},
 		services:   make(map[string]map[string]string),
 	}

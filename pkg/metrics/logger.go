@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cedana/cedana/pkg/door"
 	"github.com/cedana/cedana/pkg/logging"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/rs/zerolog"
@@ -72,7 +73,6 @@ func mapZerologLevelToOTel(level zerolog.Level) (string, int32) {
 type otlpWriter struct {
 	httpClient *http.Client
 	endpoint   string
-	headers    map[string]string
 	resource   map[string]string
 	services   map[string]map[string]string // Resource of each other service logged through us, by service/plugin
 	logBuffer  []logEntry
@@ -84,9 +84,8 @@ type otlpWriter struct {
 
 func initLogger(ctx context.Context, wg *sync.WaitGroup, resource *resource.Resource) error {
 	sw := &otlpWriter{
-		httpClient: &http.Client{Timeout: EXPORT_TIMEOUT},
+		httpClient: &http.Client{Transport: door.Transport, Timeout: EXPORT_TIMEOUT},
 		endpoint:   endpoint("logs"),
-		headers:    headers(),
 		resource:   make(map[string]string),
 		services:   make(map[string]map[string]string),
 		full:       make(chan struct{}, 1),
@@ -249,9 +248,6 @@ func (sw *otlpWriter) flushBuffer() {
 	}
 	req.Header.Set("Content-Type", "application/x-protobuf")
 	req.Header.Set("Content-Encoding", "gzip")
-	for k, v := range sw.headers {
-		req.Header.Set(k, v)
-	}
 
 	resp, err := sw.httpClient.Do(req)
 	if err != nil {

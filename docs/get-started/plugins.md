@@ -5,7 +5,7 @@ Plugins extend the support of Cedana's checkpoint/restore to various container r
 ## Online registry
 
 {% hint style="success" %}
-Released plugins come from Cedana's registry, through a cluster's spoke. See [authentication](authentication.md). Run `cedana plugin list` with `sudo`: only root can read the connection. For the daemon on its own, see [installation](installation.md#download-latest-release).
+Released plugins come from Cedana's registry, through a cluster's spoke. See [authentication](authentication.md). Run `cedana plugin list` with `sudo`: only root can reach the registry. For the daemon on its own, see [installation](installation.md#download-latest-release).
 {% endhint %}
 
 You can list all available plugins with:

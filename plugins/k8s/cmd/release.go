@@ -11,7 +11,7 @@ import (
 	"runtime"
 
 	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
-	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/pkg/door"
 	"github.com/cedana/cedana/pkg/script"
 	"github.com/cedana/cedana/pkg/utils"
 	k8scripts "github.com/cedana/cedana/plugins/k8s/scripts"
@@ -114,12 +114,11 @@ func installSteps() []string {
 // once it is checked against the registry's checksum and runs.
 func fetchCedana(ctx context.Context, version string) error {
 	q := url.Values{"version": {version}, "build": {"release"}, "arch": {runtime.GOARCH}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, config.Global.Connection.URL+"/v1/registry/binaries/cedana/file?"+q.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, door.URL+"/v1/registry/binaries/cedana/file?"+q.Encode(), nil)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+config.Global.Connection.AuthToken)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := (&http.Client{Transport: door.Transport}).Do(req)
 	if err != nil {
 		return fmt.Errorf("fetch cedana %s: %w", version, err)
 	}

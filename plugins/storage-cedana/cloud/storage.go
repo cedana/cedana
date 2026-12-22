@@ -12,20 +12,18 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/pkg/door"
 	cedana_io "github.com/cedana/cedana/pkg/io"
 	"github.com/cedana/cedana/pkg/utils"
 )
 
 const PATH_PREFIX = "cedana://"
 
-// Cedana managed storage
-type Storage struct {
-	config.Connection
-}
+// Cedana managed storage, whose files the spoke gives signed URLs for through the node's door
+type Storage struct{}
 
 func NewStorage(ctx context.Context) (cedana_io.Storage, error) {
-	return &Storage{config.Global.Connection}, nil
+	return &Storage{}, nil
 }
 
 func (s *Storage) Open(ctx context.Context, path string) (io.ReadCloser, error) {
@@ -116,7 +114,7 @@ func (s *Storage) list(ctx context.Context, path string, size int, token string)
 	if token != "" {
 		query.Set("pageToken", token)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.URL+"/v1/storage/files?"+query.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, door.URL+"/v1/storage/files?"+query.Encode(), nil)
 	if err != nil {
 		return nil, "", err
 	}
@@ -150,7 +148,7 @@ func (s *Storage) post(ctx context.Context, action string, in, res any) error {
 		return err
 	}
 	send := func() error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.URL+"/v1/storage/files:"+action, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, door.URL+"/v1/storage/files:"+action, bytes.NewReader(body))
 		if err != nil {
 			return err
 		}
@@ -163,10 +161,8 @@ func (s *Storage) post(ctx context.Context, action string, in, res any) error {
 	return retry(ctx, send)
 }
 
-// do sends req with the auth token, and decodes a successful response into res (if not nil)
+// do sends req, and decodes a successful response into res (if not nil)
 func (s *Storage) do(req *http.Request, res any) error {
-	req.Header.Set("Authorization", "Bearer "+s.AuthToken)
-
 	resp, err := apiClient.Do(req)
 	if err != nil {
 		return transient{err}

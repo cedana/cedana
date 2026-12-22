@@ -40,9 +40,8 @@ cloud_enrollment_token() {
     cloud_api POST /v1/enrollment-tokens '{}' | jq -er .token
 }
 
-# Enrolls a machine with no spoke, for a daemon that talks to Cedana Cloud itself, and exports
-# CEDANA_CONNECTION_URL and CEDANA_CONNECTION_AUTH_TOKEN for it, and CEDANA_CLOUD_ENROLLMENT_TOKEN
-# to deregister it with.
+# Enrolls a machine with no spoke, and serves its door from Cedana Cloud itself, where the daemon and
+# plugin installs look for the helper's. Exports CEDANA_CLOUD_ENROLLMENT_TOKEN to deregister it with.
 # @param $1: The cluster's id
 cloud_enroll() {
     local id="$1" enrollment credential
@@ -55,12 +54,23 @@ cloud_enroll() {
         error_log "Could not enroll cluster $id with Cedana Cloud"
         return 1
     }
-    export CEDANA_CONNECTION_URL="$CEDANA_CLOUD_URL" CEDANA_CONNECTION_AUTH_TOKEN="$credential"
+    mkdir -p /run/cedana
+    # Not bats' file descriptors: it would wait for them to close
+    CLOUD_CREDENTIAL="$credential" nohup python3 "$(dirname "${BASH_SOURCE[0]}")/door.py" \
+        /run/cedana/door.sock "$CEDANA_CLOUD_URL" </dev/null >/tmp/cedana-door.log 2>&1 3>&- 4>&- &
+    disown
+    for _ in $(seq 50); do
+        [ -S /run/cedana/door.sock ] && return 0
+        sleep 0.1
+    done
+    error_log "The test door did not open: $(cat /tmp/cedana-door.log)"
+    return 1
 }
 
 # Deregisters a cluster cloud_enroll enrolled, as uninstalling Cedana from it would
 # @param $1: The cluster's id
 cloud_deregister() {
+    pkill -f 'helpers/door.py /run/cedana/door.sock' || true
     curl -sf --max-time 30 -X POST "$CEDANA_CLOUD_URL/v1/clusters:deregister" \
         -H "Content-Type: application/json" \
         -d "$(jq -nc --arg t "$CEDANA_CLOUD_ENROLLMENT_TOKEN" --arg id "$1" '{enrollmentToken: $t, clusterId: $id}')" >/dev/null ||

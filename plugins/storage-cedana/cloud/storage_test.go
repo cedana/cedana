@@ -9,11 +9,11 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/pkg/door/doortest"
 )
 
-// Files are written to and read from the URLs the storage routes hand out, with the
-// connection's token; a path is a directory when something is listed under it
+// Files are written to and read from the URLs the storage routes hand out through the door;
+// a path is a directory when something is listed under it
 func TestStorage(t *testing.T) {
 	files := map[string][]byte{}
 	path := func(r *http.Request) string {
@@ -22,16 +22,18 @@ func TestStorage(t *testing.T) {
 		return body.Path
 	}
 	mux := http.NewServeMux()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/blob" && r.Header.Get("Authorization") != "Bearer token" {
-			http.Error(w, `{"code": 401, "message": "no token"}`, http.StatusUnauthorized)
+	refuse := false
+	doortest.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if refuse {
+			http.Error(w, `{"code": 403, "message": "not yours"}`, http.StatusForbidden)
 			return
 		}
 		mux.ServeHTTP(w, r)
 	}))
-	defer server.Close()
+	bucket := httptest.NewServer(mux)
+	defer bucket.Close()
 	url := func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]string{"url": server.URL + "/blob?path=" + path(r)})
+		json.NewEncoder(w).Encode(map[string]string{"url": bucket.URL + "/blob?path=" + path(r)})
 	}
 	mux.HandleFunc("POST /v1/storage/files:upload", url)
 	mux.HandleFunc("POST /v1/storage/files:download", url)
@@ -57,7 +59,7 @@ func TestStorage(t *testing.T) {
 	})
 
 	ctx := context.Background()
-	s := &Storage{config.Connection{URL: server.URL, AuthToken: "token"}}
+	s := &Storage{}
 
 	w, err := s.Create(ctx, "cedana://dir/file")
 	if err != nil {
@@ -94,19 +96,19 @@ func TestStorage(t *testing.T) {
 		t.Error("the file is still listed after Delete")
 	}
 
-	s.AuthToken = "wrong"
+	refuse = true
 	r, err = s.Open(ctx, "cedana://dir/file")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := io.ReadAll(r); err == nil {
-		t.Error("read with a refused token")
+		t.Error("read what the spoke refuses")
 	}
 }
 
 // An object with the directory's own key consumes a listing slot but has no child name.
 func TestDirectoryMarker(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	doortest.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("pageToken") == "" {
 			io.WriteString(w, `{"names":[],"nextPageToken":"next+page"}`)
 			return
@@ -116,8 +118,7 @@ func TestDirectoryMarker(t *testing.T) {
 		}
 		io.WriteString(w, `{"names":["child"]}`)
 	}))
-	defer srv.Close()
-	s := &Storage{config.Connection{URL: srv.URL}}
+	s := &Storage{}
 	if dir, err := s.IsDir(t.Context(), "cedana://dir"); err != nil || !dir {
 		t.Errorf("directory hidden by marker: %v, %v", dir, err)
 	}
@@ -128,14 +129,13 @@ func TestDirectoryMarker(t *testing.T) {
 
 // "cedana://" itself, where checkpoints go unless told otherwise, is a directory.
 func TestWholeStorage(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	doortest.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.URL.Query().Get("path"); got != "/" {
 			t.Errorf("listed %q, want /", got)
 		}
 		io.WriteString(w, `{"names":["a.tar"]}`)
 	}))
-	defer srv.Close()
-	s := &Storage{config.Connection{URL: srv.URL}}
+	s := &Storage{}
 	for _, path := range []string{"cedana://", "cedana:///"} {
 		if dir, err := s.IsDir(t.Context(), path); err != nil || !dir {
 			t.Errorf("IsDir(%s) = %v, %v", path, dir, err)

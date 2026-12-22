@@ -33,8 +33,6 @@ const (
 	HOST_ROOT = "/host"
 	// The helper pod's own identity, which the spoke checks with the cluster.
 	TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token"
-	// DOOR_TOKEN_PATH is where the door's token is kept on the host (mounted at /host).
-	DOOR_TOKEN_PATH = "/host/run/cedana/door-token"
 	// A container's own CRIU options (JSON, e.g. {"file_locks": true}), on top of the node's
 	// defaults for its dumps; cedana-oci-runtime applies them to its restores.
 	CRIU_OPTS_ENV = "CEDANA_CRIU_OPTS"

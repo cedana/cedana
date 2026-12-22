@@ -253,8 +253,7 @@ wait_for_slurm_fallback() {
 slurm_cloud_file() {
     # shellcheck disable=SC2016 # expanded by the node's shell
     docker exec -e ACTION="$1" -e FILE="${2#cedana://}" "$(slurm_spoke_container)" bash -c '
-        . /etc/cedana/door.env
-        curl -sSf -X POST "$CEDANA_CONNECTION_URL/v1/storage/files:$ACTION" -H "Authorization: Bearer $CEDANA_CONNECTION_AUTH_TOKEN" \
+        curl -sSf --unix-socket /run/cedana/door.sock -X POST "http://door/v1/storage/files:$ACTION" \
             -H "Content-Type: application/json" -d "{\"path\": \"$FILE\"}"'
 }
 

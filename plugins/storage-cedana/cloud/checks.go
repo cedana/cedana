@@ -6,53 +6,25 @@ import (
 	"net/http"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
-	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/pkg/door"
 	"github.com/cedana/cedana/pkg/types"
 )
 
 func CheckConfig() types.Check {
 	return func(ctx context.Context) []*daemon.HealthCheckComponent {
-		components := []*daemon.HealthCheckComponent{}
-
-		if config.Global.Connection.URL == "" {
-			components = append(components, &daemon.HealthCheckComponent{
-				Name:   "URL",
-				Data:   "not set",
-				Errors: []string{"Cedana URL is not set in the configuration"},
-			})
-		} else {
-			components = append(components, &daemon.HealthCheckComponent{
-				Name: "URL",
-				Data: config.Global.Connection.URL,
-			})
-		}
-
-		// Any route tells whether the token is accepted
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, config.Global.Connection.URL+"/v1/storage/files?path=/", nil)
+		// Any route tells whether storage answers this node
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, door.URL+"/v1/storage/files?path=/", nil)
 		if err == nil {
-			err = (&Storage{config.Global.Connection}).do(req, nil)
+			err = (&Storage{}).do(req, nil)
 		}
+		component := &daemon.HealthCheckComponent{Name: "access", Data: "ok"}
 		switch {
 		case err == nil:
-			components = append(components, &daemon.HealthCheckComponent{
-				Name: "auth token",
-				Data: "valid",
-			})
 		case errors.As(err, new(transient)):
-			// Storage did not answer, so the token was not checked
-			components = append(components, &daemon.HealthCheckComponent{
-				Name:   "auth token",
-				Data:   "unchecked",
-				Errors: []string{"storage is unreachable: " + err.Error()},
-			})
+			component.Data, component.Errors = "unreachable", []string{"storage is not reached through this node's helper: " + err.Error()}
 		default:
-			components = append(components, &daemon.HealthCheckComponent{
-				Name:   "auth token",
-				Data:   "invalid",
-				Errors: []string{err.Error()},
-			})
+			component.Data, component.Errors = "refused", []string{err.Error()}
 		}
-
-		return components
+		return []*daemon.HealthCheckComponent{component}
 	}
 }

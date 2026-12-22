@@ -18,6 +18,7 @@ import (
 
 	"github.com/cedana/cedana/pkg/client"
 	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/pkg/door"
 	"github.com/cedana/cedana/pkg/helper"
 	"github.com/cedana/cedana/pkg/metrics"
 	"github.com/cedana/cedana/pkg/script"
@@ -65,11 +66,11 @@ var setupCmd = &cobra.Command{
 		}()
 
 		if config.Global.K8s.Spoke != "" {
-			door, err := serveDoor(ctx)
+			server, err := serveDoor(ctx)
 			if err != nil {
 				return fmt.Errorf("serve the spoke's door on the node: %w", err)
 			}
-			defer door.Close()
+			defer server.Close()
 		}
 
 		if config.Global.Metrics {
@@ -135,30 +136,20 @@ var setupCmd = &cobra.Command{
 	},
 }
 
-// serveDoor serves the spoke's door on the node (see helper.Door), and makes it the connection of
-// this process and of what setup installs and starts: the plugin install and the host's config
-// take it from the environment. Returns once the spoke answers through it, as setup needs the door.
+// serveDoor serves the spoke's door on the node (see helper.Door), where what setup installs and
+// starts on the host looks for it. Returns once the spoke answers through it, as setup needs the door.
 func serveDoor(ctx context.Context) (*http.Server, error) {
 	host, _, err := net.SplitHostPort(config.Global.K8s.Spoke)
 	if err != nil {
 		return nil, err
 	}
-	listener, err := net.Listen("tcp", config.Global.K8s.Door)
+	config.Global.Door = k8s_helper.HOST_ROOT + config.Global.Door // the host's, as this container sees it
+	listener, err := door.Listen(config.Global.Door)
 	if err != nil {
 		return nil, err
 	}
-	token, err := helper.DoorToken(k8s_helper.DOOR_TOKEN_PATH)
-	if err != nil {
-		listener.Close()
-		return nil, fmt.Errorf("keep the door's token: %w", err)
-	}
-	door := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: helper.Door(net.JoinHostPort(host, config.Global.K8s.SpokeDoorPort), config.Global.K8s.SpokeCA, k8s_helper.PodToken, nil, token)}
-	go door.Serve(listener)
-
-	config.Global.Connection.URL = "http://" + config.Global.K8s.Door
-	config.Global.Connection.AuthToken = token
-	os.Setenv("CEDANA_CONNECTION_URL", config.Global.Connection.URL)
-	os.Setenv("CEDANA_CONNECTION_AUTH_TOKEN", token)
+	server := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: helper.Door(net.JoinHostPort(host, config.Global.K8s.SpokeDoorPort), config.Global.K8s.SpokeCA, k8s_helper.PodToken, nil)}
+	go server.Serve(listener)
 
 	// The spoke's CA reaches a new helper's volume a minute or two after it starts
 	for {
@@ -168,7 +159,7 @@ func serveDoor(ctx context.Context) (*http.Server, error) {
 		log.Info().Str("path", config.Global.K8s.SpokeCA).Msg("waiting for the spoke's CA certificate")
 		select {
 		case <-ctx.Done():
-			door.Close()
+			server.Close()
 			return nil, ctx.Err()
 		case <-time.After(5 * time.Second):
 		}
@@ -188,12 +179,12 @@ func serveDoor(ctx context.Context) (*http.Server, error) {
 		log.Info().Str("reason", reason).Msg("waiting for the spoke to answer")
 		select {
 		case <-ctx.Done():
-			door.Close()
+			server.Close()
 			return nil, ctx.Err()
 		case <-time.After(5 * time.Second):
 		}
 	}
-	return door, nil
+	return server, nil
 }
 
 // How long setup waits for the spoke before installing without its registry.
@@ -203,12 +194,11 @@ const SPOKE_WAIT = 5 * time.Minute
 // may go better: the door can't reach the spoke (502), or the spoke says when to (Retry-After: its
 // cluster is being enrolled). reason is why there is no listing, empty when there is one.
 func askSpoke(ctx context.Context) (wait bool, reason string) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, config.Global.Connection.URL+"/v1/registry/binaries", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, door.URL+"/v1/registry/binaries", nil)
 	if err != nil {
 		return false, err.Error()
 	}
-	req.Header.Set("Authorization", "Bearer "+config.Global.Connection.AuthToken)
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	resp, err := (&http.Client{Transport: door.Transport, Timeout: 30 * time.Second}).Do(req)
 	if err != nil {
 		return true, err.Error()
 	}

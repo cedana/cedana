@@ -52,8 +52,6 @@ ExecStart=$APP_PATH daemon start
 User=root
 Group=root
 Restart=no
-# How the daemon reaches the spoke's door, which the helper serves on SLURM and a single machine.
-EnvironmentFile=-/etc/cedana/door.env
 $POD_IDENTITY_ENV
 $CONTAINERD_ENV
 

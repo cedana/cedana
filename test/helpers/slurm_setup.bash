@@ -1247,13 +1247,13 @@ _setup_cedana_on_node() {
 
     docker exec "$c" bash -c '
         set -euo pipefail
-        rm -f /etc/cedana/door.env
+        rm -f /run/cedana/door.sock
         /usr/local/bin/cedana-slurm helper install --node-role "$1"
         for _ in $(seq 30); do
-            [ -s /etc/cedana/door.env ] && exit 0
+            [ -S /run/cedana/door.sock ] && exit 0
             sleep 1
         done
-        echo "the helper wrote no /etc/cedana/door.env in 30s" >&2
+        echo "the helper opened no /run/cedana/door.sock in 30s" >&2
         exit 1
     ' _ "$role" >&"${OUTPUT_FD}" 2>&1 ||
         {
@@ -1270,9 +1270,6 @@ _setup_cedana_on_node() {
         -e CEDANA_SLURM_NODE_ROLE="$role" \
         "$c" bash -c '
             set -euo pipefail
-            set -a
-            . /etc/cedana/door.env
-            set +a
             cedana slurm setup --node-role "$1"
         ' _ "$role" >&"${OUTPUT_FD}" 2>&1 ||
         {

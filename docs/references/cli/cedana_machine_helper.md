@@ -9,7 +9,6 @@ cedana machine helper [flags]
 ### Options
 
 ```
-      --door string         address the spoke's door is served on to the daemon (default "127.0.0.1:7373")
   -h, --help                help for helper
       --node string         this machine's name (default: its host name, as the spoke has it)
       --spoke string        the spoke's gRPC address (default "localhost:8091")

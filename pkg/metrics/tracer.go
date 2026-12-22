@@ -3,8 +3,10 @@ package metrics
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"sync"
 
+	"github.com/cedana/cedana/pkg/door"
 	"github.com/rs/zerolog/log"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace"
@@ -49,8 +51,7 @@ func initTracer(ctx context.Context, wg *sync.WaitGroup, resource *resource.Reso
 		ctx,
 		otlptracehttp.NewClient(
 			otlptracehttp.WithEndpointURL(endpoint("traces")),
-			otlptracehttp.WithHeaders(headers()),
-			otlptracehttp.WithTimeout(EXPORT_TIMEOUT),
+			otlptracehttp.WithHTTPClient(&http.Client{Transport: door.Transport, Timeout: EXPORT_TIMEOUT}),
 		))
 	if err != nil {
 		return fmt.Errorf("failed to create trace exporter: %w", err)

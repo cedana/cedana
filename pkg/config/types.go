@@ -19,8 +19,9 @@ type (
 		// Metrics is whether to send the logs and traces of every checkpoint and restore to the spoke, which keeps them in the cluster
 		Metrics bool `json:"metrics" key:"metrics" yaml:"metrics" mapstructure:"metrics" env_aliases:"CEDANA_METRICS_ENABLED"`
 
-		// Connection settings
-		Connection Connection `json:"connection" key:"connection" yaml:"connection" mapstructure:"connection"`
+		// Door is the Unix socket where the node's helper serves the cluster's spoke (plugins, Cedana Storage, logs and traces), which only root can open
+		Door string `json:"door" key:"door" yaml:"door" mapstructure:"door"`
+
 		// Checkpoint and storage settings
 		Checkpoint Checkpoint `json:"checkpoint" key:"checkpoint" yaml:"checkpoint" mapstructure:"checkpoint"`
 		// Database details
@@ -64,9 +65,6 @@ type (
 		// SpokeDoorPort is the port the spoke serves the registry, storage, telemetry and declarative
 		// restore on (HTTPS, same host as Spoke)
 		SpokeDoorPort string `json:"spoke_door_port" key:"spoke_door_port" yaml:"spoke_door_port" mapstructure:"spoke_door_port"`
-		// Door is the address on the node (host:port) where the helper serves the spoke's door to
-		// the daemon, which uses it as its connection URL
-		Door string `json:"door" key:"door" yaml:"door" mapstructure:"door"`
 	}
 
 	K8s struct {
@@ -84,16 +82,6 @@ type (
 		SpokeCA string `json:"spoke_ca" key:"spoke_ca" yaml:"spoke_ca" mapstructure:"spoke_ca"`
 		// SpokeDoorPort is the port the spoke serves the registry, storage and telemetry on (HTTPS, same host as Spoke)
 		SpokeDoorPort string `json:"spoke_door_port" key:"spoke_door_port" yaml:"spoke_door_port" mapstructure:"spoke_door_port"`
-		// Door is the address on the node (host:port) where the helper serves the spoke's door to the daemon,
-		// which uses it as its connection URL
-		Door string `json:"door" key:"door" yaml:"door" mapstructure:"door"`
-	}
-
-	Connection struct {
-		// URL is the spoke's door the daemon reaches Cedana Cloud through (from the helper on Kubernetes, door.env on SLURM and a single machine); empty for none
-		URL string `json:"url" key:"url" yaml:"url" mapstructure:"url"`
-		// AuthToken is the token for URL (the token of the node's door)
-		AuthToken string `json:"auth_token" key:"auth_token" yaml:"auth_token" mapstructure:"auth_token"`
 	}
 
 	Checkpoint struct {

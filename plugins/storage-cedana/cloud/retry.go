@@ -8,11 +8,13 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"time"
+
+	"github.com/cedana/cedana/pkg/door"
 )
 
 var (
-	// For the storage API: small answers, soon.
-	apiClient = &http.Client{Timeout: 30 * time.Second}
+	// For the storage API, through the node's door: small answers, soon.
+	apiClient = &http.Client{Transport: door.Transport, Timeout: 30 * time.Second}
 	// For the data itself, which takes as long as it takes once it flows; an answer that does
 	// not start is a stuck connection.
 	dataClient = &http.Client{Transport: func() http.RoundTripper {

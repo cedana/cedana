@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/flags"
-	"github.com/cedana/cedana/pkg/helper"
 	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/style"
@@ -41,11 +39,7 @@ var pluginCmd = &cobra.Command{
 	Use:   "plugin",
 	Short: "Manage plugins",
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) (err error) {
-		connection := config.Global.Connection
-		if connection.URL == "" { // SLURM and a single machine keep it out of the config
-			connection = helper.DoorConnection(helper.DOOR_ENV)
-		}
-		manager := plugins.NewRegistryManager(connection, rootCmd.Version)
+		manager := plugins.NewRegistryManager(rootCmd.Version)
 
 		ctx := context.WithValue(cmd.Context(), keys.PLUGIN_MANAGER_CONTEXT_KEY, manager)
 		cmd.SetContext(ctx)

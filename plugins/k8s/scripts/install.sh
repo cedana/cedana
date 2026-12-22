@@ -12,5 +12,5 @@ fi
 
 # Re-initialize config since it's a fresh install
 chroot /host "$APP_PATH" --merge-config version
-# It holds the token of the node's door, and any storage credentials: root's alone
+# It holds any storage credentials: root's alone
 chmod 0600 /host/etc/cedana/config.json
