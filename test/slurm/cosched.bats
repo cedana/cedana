@@ -69,7 +69,7 @@ teardown() {
     [ -n "$host_a" ]
     [ "$host_a" = "$host_b" ]
 
-    # The spoke takes a checkpoint of a job once its monitor has registered with the node's agent,
+    # The spoke takes a checkpoint of a job once its monitor has registered with the node's helper,
     # a moment after the job starts: checkpoint_slurm_job retries until then.
     local op_a op_b
     op_a=$(checkpoint_slurm_job "$job_a")

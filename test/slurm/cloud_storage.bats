@@ -20,7 +20,7 @@ setup_file() {
     CEDANA_CLOUD_ENROLLMENT_TOKEN="$(cloud_enrollment_token)"
     export CEDANA_CLOUD_ENROLLMENT_TOKEN LOCAL_STORAGE="$SLURM_SPOKE_STORAGE" SLURM_SPOKE_STORAGE="cedana://ci/$name"
     run_slurm_spoke "$CEDANA_CLOUD_ENROLLMENT_TOKEN" "$name"
-    wait_for_slurm_agents
+    wait_for_slurm_helpers
 }
 
 teardown_file() {
@@ -28,7 +28,7 @@ teardown_file() {
     cloud_deregister "$(docker exec "$(slurm_spoke_container)" cat /var/lib/cedana-spoke/cluster-id)"
     # As the other tests expect it
     SLURM_SPOKE_STORAGE="$LOCAL_STORAGE" run_slurm_spoke
-    wait_for_slurm_agents
+    wait_for_slurm_helpers
 }
 
 setup() {

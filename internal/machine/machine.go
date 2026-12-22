@@ -1,4 +1,4 @@
-// Package machine is a single machine's node agent: the shared one (nodeagent), dumping the jobs
+// Package machine is a single machine's helper: the shared one (pkg/helper), dumping the jobs
 // of the machine's daemon, beside the machine's spoke. It proves who it is the way every user of
 // the machine does: it signs in on the spoke's Unix socket, whose peer the kernel names (root,
 // here), and uses the session it is given.
@@ -21,8 +21,8 @@ import (
 	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
 	"buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/pkg/client"
+	"github.com/cedana/cedana/pkg/helper"
 	"github.com/cedana/cedana/pkg/metrics"
-	"github.com/cedana/cedana/pkg/nodeagent"
 	"github.com/cedana/cedana/pkg/profiling"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -30,9 +30,9 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Daemon is the daemon's client as the agent uses it: to reach storage, and to find and dump jobs.
+// Daemon is the daemon's client as the helper uses it: to reach storage, and to find and dump jobs.
 type Daemon interface {
-	nodeagent.Daemon
+	helper.Daemon
 	Get(ctx context.Context, args *daemon.GetReq, opts ...grpc.CallOption) (*daemon.GetResp, error)
 	Dump(ctx context.Context, args *daemon.DumpReq, opts ...grpc.CallOption) (*daemon.DumpResp, *profiling.Data, error)
 }
@@ -51,41 +51,41 @@ func ExecutionID(j *daemon.Job) string {
 }
 
 // Dump dumps the job of the work, leaving it running unless it is being preempted.
-func (j *Jobs) Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork) ([]nodeagent.Dumped, []*apiv1.Stage, error) {
+func (j *Jobs) Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork) ([]helper.Dumped, []*apiv1.Stage, error) {
 	started := time.Now()
 	ctx = metrics.WithOperation(ctx, op.GetId()) // the daemon's spans and logs name the operation
 	w := work.GetWorkload()
 	if len(w.GetExecutions()) != 1 || len(w.GetExecutions()[0].GetTasks()) != 1 {
-		return nil, nil, nodeagent.Failed(apiv1.FailureReason_FAILURE_REASON_INTERNAL, "the work names more than the one task of one run of a job")
+		return nil, nil, helper.Failed(apiv1.FailureReason_FAILURE_REASON_INTERNAL, "the work names more than the one task of one run of a job")
 	}
 	exec := w.GetExecutions()[0]
 	task := exec.GetTasks()[0]
 	jid := w.GetId()
 	resp, err := j.Daemon.Get(ctx, &daemon.GetReq{JID: jid})
 	if status.Code(err) == codes.NotFound {
-		return nil, nil, nodeagent.Failed(apiv1.FailureReason_FAILURE_REASON_NOT_FOUND, "no job %s on %s", jid, j.Node)
+		return nil, nil, helper.Failed(apiv1.FailureReason_FAILURE_REASON_NOT_FOUND, "no job %s on %s", jid, j.Node)
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("get job %s: %w", jid, err)
 	}
 	job := resp.GetJob()
 	if !job.GetState().GetIsRunning() {
-		return nil, nil, nodeagent.Failed(apiv1.FailureReason_FAILURE_REASON_NOT_CHECKPOINTABLE, "job %s is not running", jid)
+		return nil, nil, helper.Failed(apiv1.FailureReason_FAILURE_REASON_NOT_CHECKPOINTABLE, "job %s is not running", jid)
 	}
 	if run := ExecutionID(job); run != exec.GetId() {
-		return nil, nil, nodeagent.Failed(apiv1.FailureReason_FAILURE_REASON_ID_MISMATCH, "job %s runs as %s now, not %s", jid, run, exec.GetId())
+		return nil, nil, helper.Failed(apiv1.FailureReason_FAILURE_REASON_ID_MISMATCH, "job %s runs as %s now, not %s", jid, run, exec.GetId())
 	}
 	req := &daemon.DumpReq{
 		Name: work.GetCheckpointId(), Dir: work.GetStorage(), Details: &daemon.Details{JID: proto.String(jid)},
 		Criu:   &criu.CriuOpts{LeaveRunning: proto.Bool(op.GetTrigger() != apiv1.Trigger_TRIGGER_PREEMPTION)},
-		Labels: nodeagent.Labels(op, work, task, j.Node),
+		Labels: helper.Labels(op, work, task, j.Node),
 	}
 	dumped, data, err := j.Daemon.Dump(metrics.WithTask(ctx, task.GetId()), req)
-	stages := nodeagent.StagesOf(op.GetId(), data, task.GetId(), started)
+	stages := helper.StagesOf(op.GetId(), data, task.GetId(), started)
 	if err != nil {
 		return nil, stages, err
 	}
-	return []nodeagent.Dumped{{Task: task, Resp: dumped}}, stages, nil
+	return []helper.Dumped{{Task: task, Resp: dumped}}, stages, nil
 }
 
 // SignIn asks the spoke, on its Unix socket at path, for a session for this process's user, and
@@ -122,10 +122,10 @@ func SignIn(ctx context.Context, path string) (string, time.Time, error) {
 	return session.Token, session.Expires, nil
 }
 
-// SESSION_RENEW_BEFORE is how long before a session ends the agent signs in again.
+// SESSION_RENEW_BEFORE is how long before a session ends the helper signs in again.
 const SESSION_RENEW_BEFORE = time.Hour
 
-// Session is the agent's session with the spoke, signed in for on its socket and used for every
+// Session is the helper's session with the spoke, signed in for on its socket and used for every
 // call until shortly before it ends.
 type Session struct {
 	Socket string

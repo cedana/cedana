@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-1. A connection to a spoke, which released plugins come through (see [authentication](../get-started/authentication.md)): on Kubernetes the chart sets it, on SLURM and a single machine the node agent.
+1. A connection to a spoke, which released plugins come through (see [authentication](../get-started/authentication.md)): on Kubernetes the chart sets it, on SLURM and a single machine the helper.
 2. Install the **containerd** plugin with `sudo cedana plugin install containerd`.
 3. Install the **OCI runtime** plugin with `sudo cedana plugin install oci-runtime`, and the plugin for the underlying OCI runtime (see [Supported runtimes](#supported-runtimes)):
    - If the runtime binary is `runc` (default), install the lower-level **runc** plugin with `sudo cedana plugin install runc`.

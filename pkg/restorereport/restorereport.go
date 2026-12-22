@@ -1,5 +1,5 @@
-// Package restorereport is how what restores on a node tells the node's agent how each
-// restore it ran went: one JSON file per restored container in Dir, which the agent removes when
+// Package restorereport is how what restores on a node tells the node's helper how each
+// restore it ran went: one JSON file per restored container in Dir, which the helper removes when
 // the spoke acknowledges it. The runtime (cedana-oci-runtime) writes the same format.
 package restorereport
 

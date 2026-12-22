@@ -50,7 +50,7 @@ export CEDANA_ENROLLMENT_TOKEN=<token>
 curl -fsSL https://github.com/cedana/cedana/releases/latest/download/install-release.sh | sudo -E bash
 ```
 
-The installer runs the machine's spoke (`cedana-spoke --platform=machine`), which enrolls the machine with Cedana Cloud (`https://cloud.cedana.ai`, or `CEDANA_CLOUD_URL`), then installs Cedana and its plugins (`CEDANA_PLUGINS`, `criu` by default) through it, the node agent (`cedana machine agent`) and the daemon, each as a systemd service. Checkpoints go to the daemon's checkpoint directory (`/tmp` unless you [configure](configuration.md) another), or to `CEDANA_STORAGE`; a remote one, such as `cedana://`, needs its plugin too (`CEDANA_PLUGINS="criu storage/cedana"`). Your organization reaches the machine through its gateway unless `CEDANA_REMOTE_CONTROL=false`.
+The installer runs the machine's spoke (`cedana-spoke --platform=machine`), which enrolls the machine with Cedana Cloud (`https://cloud.cedana.ai`, or `CEDANA_CLOUD_URL`), then installs Cedana and its plugins (`CEDANA_PLUGINS`, `criu` by default) through it, the helper (`cedana machine helper`) and the daemon, each as a systemd service. Checkpoints go to the daemon's checkpoint directory (`/tmp` unless you [configure](configuration.md) another), or to `CEDANA_STORAGE`; a remote one, such as `cedana://`, needs its plugin too (`CEDANA_PLUGINS="criu storage/cedana"`). Your organization reaches the machine through its gateway unless `CEDANA_REMOTE_CONTROL=false`.
 
 The machine's workloads are the daemon's jobs, started with `cedana run` or `cedana manage` (see [managed process/container](../guides/managed.md)); each belongs to the user its process runs as. Through the spoke you checkpoint a running job and restore a stopped one in place, and checkpoint policies act on them at an interval or in a maintenance window. A machine is never preempted, so a policy's preemption trigger does nothing on it.
 
@@ -59,7 +59,7 @@ The UI is served on the machine's loopback. Reach it with `ssh -L 3000:localhost
 To uninstall, stop the services and deregister the machine. Cedana Cloud keeps its usage, and the same token enrolls it again later as long as `/var/lib/cedana-spoke` is still there: it holds the machine's cluster id, and Cedana Cloud refuses the token from another one. Pass `--cloud=$CEDANA_CLOUD_URL` if you installed with one.
 
 ```sh
-sudo systemctl disable --now cedana-machine-agent cedana cedana-spoke
+sudo systemctl disable --now cedana-machine-helper cedana cedana-spoke
 sudo cedana-spoke deregister --platform=machine --enrollment-token-file=/etc/cedana/enrollment-token
 ```
 

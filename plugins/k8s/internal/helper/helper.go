@@ -1,6 +1,6 @@
-// Package agent is the Kubernetes helper's node agent: the shared one (nodeagent), dumping a pod's
+// Package helper is the Kubernetes helper: the shared one (pkg/helper), dumping a pod's
 // containers through containerd.
-package agent
+package helper
 
 import (
 	"context"
@@ -18,8 +18,8 @@ import (
 	"buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/pkg/barrier"
 	"github.com/cedana/cedana/pkg/client"
+	"github.com/cedana/cedana/pkg/helper"
 	"github.com/cedana/cedana/pkg/metrics"
-	"github.com/cedana/cedana/pkg/nodeagent"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/restorereport"
 	"github.com/cedana/cedana/plugins/runc/pkg/runc"
@@ -54,7 +54,7 @@ var defaultDumpOpts = &criu.CriuOpts{
 // Daemon is the daemon's client as the helper uses it: to reach storage, and to find and dump
 // containers.
 type Daemon interface {
-	nodeagent.Daemon
+	helper.Daemon
 	Query(ctx context.Context, args *daemon.QueryReq, opts ...grpc.CallOption) (*daemon.QueryResp, error)
 	Dump(ctx context.Context, args *daemon.DumpReq, opts ...grpc.CallOption) (*daemon.DumpResp, *profiling.Data, error)
 }
@@ -70,9 +70,9 @@ type Pods struct {
 	Container func(bundle string) (name string, opts *criu.CriuOpts, err error)
 }
 
-// New returns this node's agent. It outlives the streams it holds: work started on one stream is
+// New returns this node's helper. It outlives the streams it holds: work started on one stream is
 // reported on the next when the first has broken.
-func New(cedana *client.Client, containerdAddress string) (*nodeagent.Agent, error) {
+func New(cedana *client.Client, containerdAddress string) (*helper.Helper, error) {
 	node := os.Getenv("NODE_NAME")
 	if node == "" {
 		var err error
@@ -80,11 +80,11 @@ func New(cedana *client.Client, containerdAddress string) (*nodeagent.Agent, err
 			return nil, err
 		}
 	}
-	return newAgent(cedana, node, &Pods{Daemon: cedana, Node: node, ContainerdAddress: containerdAddress, Container: container}), nil
+	return newHelper(cedana, node, &Pods{Daemon: cedana, Node: node, ContainerdAddress: containerdAddress, Container: container}), nil
 }
 
-func newAgent(d Daemon, node string, pods *Pods) *nodeagent.Agent {
-	return &nodeagent.Agent{
+func newHelper(d Daemon, node string, pods *Pods) *helper.Helper {
+	return &helper.Helper{
 		Daemon: d, Node: node, Dumper: pods, Credentials: podToken{},
 		RestoreReports: filepath.Join(HOST_ROOT, restorereport.Dir),
 	}
@@ -151,13 +151,13 @@ func PodToken() (string, error) {
 
 // Dump dumps the execution's containers on this node, each held right after CRIU has seized its
 // processes until every one's has, so they are all stopped at the same moment.
-func (p *Pods) Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork) (dumps []nodeagent.Dumped, stages []*apiv1.Stage, err error) {
+func (p *Pods) Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork) (dumps []helper.Dumped, stages []*apiv1.Stage, err error) {
 	started := time.Now()
 	id := op.GetId()
 	ctx = metrics.WithOperation(ctx, id) // the daemon's spans and logs name the operation
 	w := work.GetWorkload()
 	if len(w.GetExecutions()) != 1 {
-		return nil, nil, nodeagent.Failed(apiv1.FailureReason_FAILURE_REASON_INTERNAL, "the work names %d executions, not one", len(w.GetExecutions()))
+		return nil, nil, helper.Failed(apiv1.FailureReason_FAILURE_REASON_INTERNAL, "the work names %d executions, not one", len(w.GetExecutions()))
 	}
 	exec := w.GetExecutions()[0]
 	resp, err := p.Daemon.Query(ctx, &daemon.QueryReq{Type: "k8s", K8S: &k8s.QueryReq{
@@ -167,7 +167,7 @@ func (p *Pods) Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.Checkp
 		return nil, nil, fmt.Errorf("query the pod: %w", err)
 	}
 	if len(resp.GetK8S().GetPods()) == 0 {
-		return nil, nil, nodeagent.Failed(apiv1.FailureReason_FAILURE_REASON_NOT_FOUND, "no pod %s/%s on %s", w.GetNamespace(), exec.GetName(), p.Node)
+		return nil, nil, helper.Failed(apiv1.FailureReason_FAILURE_REASON_NOT_FOUND, "no pod %s/%s on %s", w.GetNamespace(), exec.GetName(), p.Node)
 	}
 	// The query can answer with more than one pod: one restored from this one's checkpoint still
 	// carries its name inside.
@@ -178,7 +178,7 @@ func (p *Pods) Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.Checkp
 		}
 	}
 	if pod.GetUID() != exec.GetId() {
-		return nil, nil, nodeagent.Failed(apiv1.FailureReason_FAILURE_REASON_ID_MISMATCH, "pod %s/%s is now %s, not %s", w.GetNamespace(), exec.GetName(), pod.GetUID(), exec.GetId())
+		return nil, nil, helper.Failed(apiv1.FailureReason_FAILURE_REASON_ID_MISMATCH, "pod %s/%s is now %s, not %s", w.GetNamespace(), exec.GetName(), pod.GetUID(), exec.GetId())
 	}
 	containers := map[string]*containerd.Containerd{}
 	criuOpts := map[string]*criu.CriuOpts{}
@@ -191,7 +191,7 @@ func (p *Pods) Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.Checkp
 	}
 
 	type result struct {
-		dumped nodeagent.Dumped
+		dumped helper.Dumped
 		stages []*apiv1.Stage
 		err    error
 	}
@@ -201,7 +201,7 @@ func (p *Pods) Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.Checkp
 	// Every container is found before any is dumped: a dump started is waited for.
 	for _, task := range exec.GetTasks() {
 		if containers[task.GetName()] == nil {
-			return nil, nil, nodeagent.Failed(apiv1.FailureReason_FAILURE_REASON_NOT_FOUND, "pod %s has no container %s on %s", exec.GetName(), task.GetName(), p.Node)
+			return nil, nil, helper.Failed(apiv1.FailureReason_FAILURE_REASON_NOT_FOUND, "pod %s has no container %s on %s", exec.GetName(), task.GetName(), p.Node)
 		}
 	}
 	results := make(chan result, len(exec.GetTasks()))
@@ -211,11 +211,11 @@ func (p *Pods) Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.Checkp
 		req := &daemon.DumpReq{
 			Name: work.GetCheckpointId() + "-" + task.GetName(), Type: "containerd", Dir: work.GetStorage(),
 			Criu: criuOpts[task.GetName()], Details: &daemon.Details{Containerd: c},
-			Labels: nodeagent.Labels(op, work, task, p.Node),
+			Labels: helper.Labels(op, work, task, p.Node),
 		}
 		go func() {
 			resp, data, err := p.Daemon.Dump(metrics.WithTask(ctx, task.GetId()), req)
-			results <- result{dumped: nodeagent.Dumped{Task: task, Resp: resp}, stages: nodeagent.StagesOf(id, data, task.GetId(), started), err: err}
+			results <- result{dumped: helper.Dumped{Task: task, Resp: resp}, stages: helper.StagesOf(id, data, task.GetId(), started), err: err}
 		}()
 	}
 	for range exec.GetTasks() {

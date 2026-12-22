@@ -1,4 +1,4 @@
-package nodeagent
+package helper
 
 import (
 	"context"
@@ -30,7 +30,7 @@ const SCAN_PARALLELISM = 16
 const SCAN_PAGE = 200
 
 // storage does the work in checkpoint storage and answers: once, or for a scan, a page at a time.
-func (a *Agent) storage(ctx context.Context, work *apiv1.StorageWork, send func(*apiv1.NodeMessage) error) {
+func (h *Helper) storage(ctx context.Context, work *apiv1.StorageWork, send func(*apiv1.NodeMessage) error) {
 	answer := func(result *apiv1.StorageResult) error {
 		return send(apiv1.NodeMessage_builder{Storage: result}.Build())
 	}
@@ -43,18 +43,18 @@ func (a *Agent) storage(ctx context.Context, work *apiv1.StorageWork, send func(
 			dir = config.Global.Checkpoint.Dir
 		}
 		result.SetDirectory(dir)
-		err = a.scan(ctx, result, answer)
+		err = h.scan(ctx, result, answer)
 	case work.HasDelete():
 		for _, path := range work.GetDelete().GetPaths() {
 			// Gone already is what was asked for.
-			if _, e := a.Daemon.DeletePath(ctx, &daemon.DeletePathReq{Path: path}); e != nil && status.Code(e) != codes.NotFound {
+			if _, e := h.Daemon.DeletePath(ctx, &daemon.DeletePathReq{Path: path}); e != nil && status.Code(e) != codes.NotFound {
 				err = errors.Join(err, e)
 			}
 		}
 	case work.HasCheck():
 		// Every task's dump has to restore here.
 		for _, path := range work.GetCheck().GetPaths() {
-			resp, e := a.Daemon.Compatibility(ctx, &daemon.CompatibilityReq{Path: path})
+			resp, e := h.Daemon.Compatibility(ctx, &daemon.CompatibilityReq{Path: path})
 			if e != nil {
 				err = errors.Join(err, e)
 				continue
@@ -64,7 +64,7 @@ func (a *Agent) storage(ctx context.Context, work *apiv1.StorageWork, send func(
 		}
 	case work.HasDeprecate():
 		for _, path := range work.GetDeprecate().GetPaths() {
-			if _, e := a.Daemon.Deprecate(ctx, &daemon.DeprecateReq{Path: path, By: work.GetDeprecate().GetBy()}); e != nil {
+			if _, e := h.Daemon.Deprecate(ctx, &daemon.DeprecateReq{Path: path, By: work.GetDeprecate().GetBy()}); e != nil {
 				err = errors.Join(err, e)
 			}
 		}
@@ -92,9 +92,9 @@ func under(dir, name string) string {
 
 // scan keeps only the current page and checkpoints still missing a task. Manifests
 // of one checkpoint need not be adjacent, or finish reading in the same order.
-func (a *Agent) scan(ctx context.Context, result *apiv1.StorageResult, answer func(*apiv1.StorageResult) error) error {
+func (h *Helper) scan(ctx context.Context, result *apiv1.StorageResult, answer func(*apiv1.StorageResult) error) error {
 	dir := result.GetDirectory()
-	list, err := a.Daemon.ListPath(ctx, &daemon.ListPathReq{Path: dir})
+	list, err := h.Daemon.ListPath(ctx, &daemon.ListPathReq{Path: dir})
 	if status.Code(err) == codes.Unimplemented {
 		// Still an error too, for a spoke that does not know unlisted: an empty scan would
 		// read as every checkpoint there gone.
@@ -141,7 +141,7 @@ func (a *Agent) scan(ctx context.Context, result *apiv1.StorageResult, answer fu
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			m, err := a.manifest(ctx, path)
+			m, err := h.manifest(ctx, path)
 			if err != nil {
 				// A failed storage read does not mean the checkpoint disappeared.
 				// A malformed manifest, unlike an unavailable one, is not usable.
@@ -164,7 +164,7 @@ func (a *Agent) scan(ctx context.Context, result *apiv1.StorageResult, answer fu
 			if ctx.Err() != nil {
 				return
 			}
-			c := addManifest(pending, a.Node, m)
+			c := addManifest(pending, h.Node, m)
 			executions := c.GetSource().GetWorkload().GetExecutions()
 			if m.GetLabels()[manifest.LabelCheckpoint] == "" || (len(executions) == 1 && len(c.GetTasks()) == len(executions[0].GetTasks())) {
 				delete(pending, c.GetId())
@@ -192,8 +192,8 @@ func names(file, id string) bool {
 
 var errInvalidManifest = errors.New("invalid manifest")
 
-func (a *Agent) manifest(ctx context.Context, path string) (*daemon.Manifest, error) {
-	file, err := a.Daemon.ReadPath(ctx, &daemon.ReadPathReq{Path: path})
+func (h *Helper) manifest(ctx context.Context, path string) (*daemon.Manifest, error) {
+	file, err := h.Daemon.ReadPath(ctx, &daemon.ReadPathReq{Path: path})
 	if err != nil {
 		return nil, err
 	}

@@ -285,10 +285,10 @@ setup_slurm_cluster() {
     # `-e key=value` on the CLI treats the value as string "false", which is
     # truthy in Jinja `when:`.
     local vars_file="/tmp/cedana-slurm-vars-$$.yml"
-    cat >"$vars_file" <<'EOF'
+    cat >"$vars_file" <<EOF
 slurm_cluster_name: cedana_test_cluster
 slurm_accounting_enabled: false
-nfs_shared_install: true
+nfs_shared_install: ${SLURM_SHARED_INSTALL:-true}
 EOF
 
     # SLURM is built from source by the ansible role, and the SPANK ABI is
@@ -330,7 +330,7 @@ EOF
 teardown_slurm_cluster() {
     debug_log "Tearing down SLURM cluster (Docker containers)..."
     # The NFS clients before their server, the controller: a process that has a file open over NFS
-    # (the daemon, the agent) can't exit once the server is gone, and its container is stuck.
+    # (the daemon, the helper) can't exit once the server is gone, and its container is stuck.
     # shellcheck disable=SC2046
     docker rm -f \
         $(seq 1 "$COMPUTE_NODES" | xargs -I{} printf 'slurm-compute-%02d ' {}) \
@@ -1095,10 +1095,10 @@ EOF
             return 1
         }
 
-    # The spoke first: every node's agent connects to it, and fetches its CA from it.
+    # The spoke first: every node's helper connects to it, and fetches its CA from it.
     start_slurm_spoke || return 1
 
-    # As install-release.sh does: config slurm.spoke, then the agent, then setup. Login nodes after
+    # As install-release.sh does: config slurm.spoke, then the helper, then setup. Login nodes after
     # the controller and the workers: the plugin directory is shared.
     debug_log "Setting up Cedana on every node (spoke $(slurm_spoke_address))..."
     _setup_cedana_on_node "$SLURM_CONTROLLER_CONTAINER" controller || return 1
@@ -1214,13 +1214,13 @@ SETUP_EOF
     _restart_slurm_daemons || return 1
 
     wait_for_slurm_ready 180 || return 1
-    wait_for_slurm_agents 120 || return 1
+    wait_for_slurm_helpers 120 || return 1
     info_log "Cedana installed and SLURM cluster is ready"
 }
 
 # Sets Cedana up on one node as install-release.sh does, from the binaries and plugins already in
-# the shared /usr/local: config slurm.spoke, then the node's agent, which serves the spoke's door,
-# then cedana slurm setup (the SPANK plugin, the daemon, and the agent again) through that door.
+# the shared /usr/local: config slurm.spoke, then the node's helper, which serves the spoke's door,
+# then cedana slurm setup (the SPANK plugin, the daemon, and the helper again) through that door.
 _setup_cedana_on_node() {
     local c="$1" role="$2"
 
@@ -1248,16 +1248,16 @@ _setup_cedana_on_node() {
     docker exec "$c" bash -c '
         set -euo pipefail
         rm -f /etc/cedana/door.env
-        /usr/local/bin/cedana-slurm agent install --node-role "$1"
+        /usr/local/bin/cedana-slurm helper install --node-role "$1"
         for _ in $(seq 30); do
             [ -s /etc/cedana/door.env ] && exit 0
             sleep 1
         done
-        echo "the agent wrote no /etc/cedana/door.env in 30s" >&2
+        echo "the helper wrote no /etc/cedana/door.env in 30s" >&2
         exit 1
     ' _ "$role" >&"${OUTPUT_FD}" 2>&1 ||
         {
-            error_log "The Cedana agent did not start on $c"
+            error_log "The Cedana helper did not start on $c"
             docker exec "$c" tail -30 /var/log/cedana-slurm.log 2>/dev/null || true
             return 1
         }

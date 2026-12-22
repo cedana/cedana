@@ -13,8 +13,8 @@ import (
 	"github.com/cedana/cedana/internal/machine"
 	"github.com/cedana/cedana/pkg/client"
 	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/pkg/helper"
 	"github.com/cedana/cedana/pkg/metrics"
-	"github.com/cedana/cedana/pkg/nodeagent"
 	"github.com/cedana/cedana/pkg/restorereport"
 	"github.com/cedana/cedana/pkg/script"
 	"github.com/cedana/cedana/pkg/utils"
@@ -31,8 +31,8 @@ const (
 	MACHINE_SPOKE_DOOR     = "localhost:8443"
 	MACHINE_SPOKE_CA       = "/var/lib/cedana-spoke/ca.crt"
 	MACHINE_SESSION_SOCKET = "/run/cedana/spoke.sock"
-	// Where the agent serves the spoke's door to the daemon, and the token the daemon reaches it
-	// with (from nodeagent.DOOR_ENV, which its service reads).
+	// Where the helper serves the spoke's door to the daemon, and the token the daemon reaches it
+	// with (from helper.DOOR_ENV, which its service reads).
 	MACHINE_DOOR            = "127.0.0.1:7373"
 	MACHINE_DOOR_TOKEN_PATH = "/etc/cedana/door-token"
 )
@@ -47,13 +47,13 @@ var (
 )
 
 func init() {
-	machineAgentCmd.Flags().StringVar(&machineNode, "node", "", "this machine's name (default: its host name, as the spoke has it)")
-	machineAgentCmd.Flags().StringVar(&machineSpoke, "spoke", MACHINE_SPOKE, "the spoke's gRPC address")
-	machineAgentCmd.Flags().StringVar(&machineSpokeDoor, "spoke-door", MACHINE_SPOKE_DOOR, "the spoke's door to Cedana Cloud and its telemetry")
-	machineAgentCmd.Flags().StringVar(&machineSpokeCA, "spoke-ca", MACHINE_SPOKE_CA, "the CA certificate the spoke's is signed by, in the spoke's data directory")
-	machineAgentCmd.Flags().StringVar(&machineDoor, "door", MACHINE_DOOR, "address the spoke's door is served on to the daemon")
+	machineHelperCmd.Flags().StringVar(&machineNode, "node", "", "this machine's name (default: its host name, as the spoke has it)")
+	machineHelperCmd.Flags().StringVar(&machineSpoke, "spoke", MACHINE_SPOKE, "the spoke's gRPC address")
+	machineHelperCmd.Flags().StringVar(&machineSpokeDoor, "spoke-door", MACHINE_SPOKE_DOOR, "the spoke's door to Cedana Cloud and its telemetry")
+	machineHelperCmd.Flags().StringVar(&machineSpokeCA, "spoke-ca", MACHINE_SPOKE_CA, "the CA certificate the spoke's is signed by, in the spoke's data directory")
+	machineHelperCmd.Flags().StringVar(&machineDoor, "door", MACHINE_DOOR, "address the spoke's door is served on to the daemon")
 	machineCmd.PersistentFlags().StringVar(&machineSessionSocket, "session-socket", MACHINE_SESSION_SOCKET, "the spoke's Unix socket, on which a user signs in")
-	machineCmd.AddCommand(machineAgentCmd)
+	machineCmd.AddCommand(machineHelperCmd)
 	machineCmd.AddCommand(machineSetupCmd)
 	machineCmd.AddCommand(machineSessionCmd)
 	rootCmd.AddCommand(machineCmd)
@@ -78,7 +78,7 @@ var machineSessionCmd = &cobra.Command{
 	},
 }
 
-// machineSetupCmd installs and starts the daemon's service, once the agent serves the spoke's door
+// machineSetupCmd installs and starts the daemon's service, once the helper serves the spoke's door
 // it reaches Cedana Cloud through (the service reads its door.env).
 var machineSetupCmd = &cobra.Command{
 	Use:   "setup",
@@ -99,21 +99,18 @@ var machineSetupCmd = &cobra.Command{
 	},
 }
 
-var machineAgentCmd = &cobra.Command{
-	Use:   "agent",
+var machineHelperCmd = &cobra.Command{
+	Use:   "helper",
 	Short: "Connect this machine to its spoke, and checkpoint the daemon's jobs it asks for",
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		if !utils.IsRootUser() {
-			return fmt.Errorf("the agent must be run as root")
+			return fmt.Errorf("the helper must be run as root")
 		}
 		ctx, cancel := context.WithCancel(cmd.Context())
 		wg := &sync.WaitGroup{}
 		defer wg.Wait()
 		defer cancel()
-		if config.Global.Metrics {
-			metrics.Init(ctx, wg, "cedana-helper", version.Version)
-		}
 		node := machineNode
 		if node == "" {
 			host, err := os.Hostname()
@@ -128,32 +125,36 @@ var machineAgentCmd = &cobra.Command{
 			return fmt.Errorf("serve the spoke's door to the daemon: %w", err)
 		}
 		defer door.Close()
+		if config.Global.Metrics { // its logs and traces go through the door it serves
+			config.Global.Connection = helper.DoorConnection(helper.DOOR_ENV)
+			metrics.Init(ctx, wg, "cedana-helper", version.Version)
+		}
 
 		daemon, err := client.New(config.Global.Address, config.Global.Protocol)
 		if err != nil {
 			return fmt.Errorf("the daemon's client: %w", err)
 		}
 		defer daemon.Close()
-		a := &nodeagent.Agent{
+		h := &helper.Helper{
 			Daemon: daemon, Node: node, Dumper: &machine.Jobs{Daemon: daemon, Node: node},
 			RestoreReports: restorereport.Dir, Credentials: session,
 		}
-		wg.Go(func() { a.Restores(ctx) })
-		log.Info().Str("node", node).Str("spoke", machineSpoke).Msg("agent started")
-		a.Supervise(ctx, machineSpoke, machineSpokeCA)
+		wg.Go(func() { h.Restores(ctx) })
+		log.Info().Str("node", node).Str("spoke", machineSpoke).Msg("helper started")
+		h.Supervise(ctx, machineSpoke, machineSpokeCA)
 		return nil
 	},
 }
 
 // serveMachineDoor serves the spoke's door to what runs on the machine (the daemon, plugin
-// installs), which hold no credential of their own: the agent sends its session.
+// installs), which hold no credential of their own: the helper sends its session.
 func serveMachineDoor(session *machine.Session) (*http.Server, error) {
-	token, err := nodeagent.DoorToken(MACHINE_DOOR_TOKEN_PATH)
+	token, err := helper.DoorToken(MACHINE_DOOR_TOKEN_PATH)
 	if err != nil {
 		return nil, fmt.Errorf("keep the door's token: %w", err)
 	}
 	env := fmt.Sprintf("CEDANA_CONNECTION_URL=http://%s\nCEDANA_CONNECTION_AUTH_TOKEN=%s\n", machineDoor, token)
-	if err := writePrivate(nodeagent.DOOR_ENV, []byte(env)); err != nil {
+	if err := writePrivate(helper.DOOR_ENV, []byte(env)); err != nil {
 		return nil, err
 	}
 	listener, err := net.Listen("tcp", machineDoor)
@@ -162,7 +163,7 @@ func serveMachineDoor(session *machine.Session) (*http.Server, error) {
 	}
 	credential := func() (string, error) { return session.Token(context.Background()) }
 	door := &http.Server{
-		Handler:           nodeagent.Door(machineSpokeDoor, machineSpokeCA, credential, session.Refused, token),
+		Handler:           helper.Door(machineSpokeDoor, machineSpokeCA, credential, session.Refused, token),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go door.Serve(listener)

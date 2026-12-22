@@ -66,6 +66,11 @@ on:
         description: "Suffix of the node image tags (cedana/cedana-slurm-node:<version><suffix>), from download.yml's output"
         required: false
         default: ""
+      slurm_installer_versions:
+        type: string
+        description: "test_slurm.yml's installer_versions. Empty skips the installer's test"
+        required: false
+        default: ""
       parallelism:
         type: number
         description: "Parallelism for running tests"
@@ -547,6 +552,7 @@ jobs:
       test_image_cuda: ${{ inputs.test_image_cuda }}
       slurm_versions: ${{ inputs.slurm_versions }}
       slurm_node_suffix: ${{ inputs.slurm_node_suffix }}
+      installer_versions: ${{ inputs.slurm_installer_versions }}
       debug: ${{ inputs.debug }}
       large: ${{ inputs.large }}
       # At least 4cpu, for its 80GB volume: the 2cpu disk fills up pulling the ~4GB

@@ -1,4 +1,4 @@
-package nodeagent
+package helper
 
 import (
 	"encoding/pem"
@@ -102,7 +102,7 @@ func TestDoorToken(t *testing.T) {
 	}
 }
 
-// The connection root's commands take from the agent's door.env, as the daemon's service does
+// The connection root's commands take from the helper's door.env, as the daemon's service does
 func TestDoorConnection(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "door.env")
 	if c := DoorConnection(path); c != (config.Connection{}) {

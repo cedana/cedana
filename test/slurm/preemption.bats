@@ -114,7 +114,7 @@ teardown() {
     job=$(_submit_without_signal)
     [ -n "$job" ]
     wait_for_slurm_job_state "$job" RUNNING 90
-    # Its monitor has registered with the node's agent by the time it logs the wrapper's start
+    # Its monitor has registered with the node's helper by the time it logs the wrapper's start
     _wait_monitor_logged "$job" 60 "attempt started" attempt=0
 
     slurm_submit_exec scancel -b -s USR1 "$job"
@@ -138,7 +138,7 @@ teardown() {
     job=$(_submit_without_signal)
     [ -n "$job" ]
     wait_for_slurm_job_state "$job" RUNNING 90
-    # Its monitor has registered with the node's agent by the time it logs the wrapper's start
+    # Its monitor has registered with the node's helper by the time it logs the wrapper's start
     _wait_monitor_logged "$job" 60 "attempt started" attempt=0
 
     preemptor=$(slurm_submit_exec sbatch --parsable -p high --exclusive --wrap 'sleep 20' -o /dev/null |

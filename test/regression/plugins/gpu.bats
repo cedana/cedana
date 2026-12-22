@@ -203,18 +203,18 @@ teardown_file() {
 
     sleep 1
 
+    pid=$(pid_for_jid "$jid")
     cedana dump job "$jid"
-    # Last match: a persistent daemon's log holds earlier tests too
-    dumped=$(grep 'GPU state checksum' "$log" | grep -o 'sha256:[0-9a-f]\{64\}' | tail -1)
+    # This process's, the last: a persistent daemon's log has the tests before and beside it too
+    dumped=$(grep "GPU state checksum.* PID=$pid " "$log" | grep -o 'sha256:[0-9a-f]\{64\}' | tail -1)
     if [ -z "$dumped" ]; then
         skip "no GPU state checksum (CEDANA_GPU_VERIFY=off)"
     fi
 
-    cedana restore job "$jid"
+    cedana restore job "$jid" --checksum-file "$BATS_TEST_TMPDIR/restored"
     watch_logs "$jid"
 
-    restored=$(grep 'GPU restore complete' "$log" | grep -o 'sha256:[0-9a-f]\{64\}' | tail -1)
-    assert_equal "$restored" "$dumped"
+    assert_equal "$(cat "$BATS_TEST_TMPDIR/restored")" "$dumped"
 
     run cedana job kill "$jid"
 }

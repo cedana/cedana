@@ -197,7 +197,7 @@ _capture_runtime_slurm_logs() {
         docker exec "$c" sh -c 'if command -v go >/dev/null 2>&1; then for f in /usr/local/bin/cedana /usr/local/bin/cedana-slurm /usr/local/lib/libcedana-storage-cedana.so /usr/local/lib/libcedana-storage-s3.so /usr/local/lib/libcedana-runc.so /usr/local/lib/libcedana-slurm.so; do [ -f "$f" ] || continue; echo "=== $f ==="; go version -m "$f" || true; done; else echo "go command unavailable in container"; fi' >"$cdir/go-version-m.txt" 2>&1 || true
         docker exec "$c" sh -c 'echo "=== /usr/local/lib plugins ==="; ls -la /usr/local/lib/libcedana-*.so 2>/dev/null || true; echo "=== CEDANA_* env ==="; env | sort | grep "^CEDANA_" || true' >"$cdir/plugin-inventory.txt" 2>&1 || true
 
-        _persist_container_log_file "$c" /var/log/cedana.log "$cdir"
+        _persist_container_log_file "$c" /var/log/cedana-daemon.log "$cdir"
         _persist_container_log_file "$c" /var/log/cedana-slurm.log "$cdir"
         _persist_container_log_file "$c" /var/log/cedana-spoke.log "$cdir"
         _persist_container_log_file "$c" /var/log/slurm/slurmctld.log "$cdir"
@@ -312,7 +312,7 @@ _dump_job_failure_info() {
     echo "=== cedana daemon log on compute nodes (last 30 lines) ==="
     for c in $(_slurm_compute_containers); do
         echo "--- $c ---"
-        docker exec "$c" tail -30 /var/log/cedana.log 2>/dev/null ||
+        docker exec "$c" tail -30 /var/log/cedana-daemon.log 2>/dev/null ||
             echo "(no log)"
     done
 
@@ -756,7 +756,7 @@ test_slurm_job() {
                     break
                 }
 
-            # The job's wrapper reports how its restore went, through its monitor and its node's agent
+            # The job's wrapper reports how its restore went, through its monitor and its node's helper
             if [ "${SLURM_RESTORE_EXPECT:-}" = fallback ]; then
                 wait_for_slurm_fallback "$restore_operation_id" 120 ||
                     {

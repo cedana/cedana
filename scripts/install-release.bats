@@ -34,12 +34,12 @@ case "\$*" in
 esac
 [[ "\$*" != *http_code* ]] || printf 200
 EOF2
-    # The spoke makes its CA, and the node agent its door.env
+    # The spoke makes its CA, and the helper its door.env
     cat >"$TMP/bin/systemctl" <<'EOF2'
 #!/bin/bash
 case "$*" in
 "restart cedana-spoke.service") mkdir -p /var/lib/cedana-spoke && echo ca >/var/lib/cedana-spoke/ca.crt ;;
-"restart cedana-machine-agent.service") (umask 077 && echo CEDANA_CONNECTION_URL=http://door >/etc/cedana/door.env) ;;
+"restart cedana-machine-helper.service") (umask 077 && echo CEDANA_CONNECTION_URL=http://door >/etc/cedana/door.env) ;;
 esac
 EOF2
     printf '#!/bin/bash\n' | tee "$TMP/bin/fuser" "$TMP/bin/sleep" >/dev/null

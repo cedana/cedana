@@ -25,4 +25,4 @@ Who you are on the machine is your Unix user. `cedana machine session` asks the 
 
 #### The daemon on its own
 
-The daemon needs no account and no spoke to checkpoint and restore. Plugins from the online registry, Cedana Storage and telemetry do need a connection to a spoke. You don't set it yourself: on Kubernetes the chart does, in the node's [configuration](configuration.md), and on SLURM and a single machine the node agent does, in `/etc/cedana/door.env`. Only root can read either, so use `sudo` for the `cedana plugin` commands that reach the registry.
+The daemon needs no account and no spoke to checkpoint and restore. Plugins from the online registry, Cedana Storage and telemetry do need a connection to a spoke. You don't set it yourself: on Kubernetes the chart does, in the node's [configuration](configuration.md), and on SLURM and a single machine the helper does, in `/etc/cedana/door.env`. Only root can read either, so use `sudo` for the `cedana plugin` commands that reach the registry.

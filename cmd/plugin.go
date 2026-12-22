@@ -9,8 +9,8 @@ import (
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/flags"
+	"github.com/cedana/cedana/pkg/helper"
 	"github.com/cedana/cedana/pkg/keys"
-	"github.com/cedana/cedana/pkg/nodeagent"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/style"
 	"github.com/cedana/cedana/pkg/utils"
@@ -43,7 +43,7 @@ var pluginCmd = &cobra.Command{
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) (err error) {
 		connection := config.Global.Connection
 		if connection.URL == "" { // SLURM and a single machine keep it out of the config
-			connection = nodeagent.DoorConnection(nodeagent.DOOR_ENV)
+			connection = helper.DoorConnection(helper.DOOR_ENV)
 		}
 		manager := plugins.NewRegistryManager(connection, rootCmd.Version)
 

@@ -1,4 +1,4 @@
-package nodeagent
+package helper
 
 import (
 	"bytes"
@@ -59,10 +59,10 @@ func (s *stream) recv() (*apiv1.Work, error) {
 }
 
 // serve holds a stream for a until it is stopped, and returns it and its end.
-func serve(a *Agent) (*stream, chan error) {
+func serve(h *Helper) (*stream, chan error) {
 	s := &stream{stop: make(chan struct{}), work: make(chan *apiv1.Work)}
 	done := make(chan error, 1)
-	go func() { done <- a.Serve(context.Background(), s.send, s.recv) }()
+	go func() { done <- h.Serve(context.Background(), s.send, s.recv) }()
 	return s, done
 }
 
@@ -81,17 +81,17 @@ func (s *stream) wait(t *testing.T, n int) []*apiv1.NodeMessage {
 }
 
 func TestCheckpointable(t *testing.T) {
-	a := &Agent{Daemon: noStorage{}, Node: "c1"}
-	a.SetCheckpointable([]string{"13", "12"}) // before any stream: told after the hello
+	h := &Helper{Daemon: noStorage{}, Node: "c1"}
+	h.SetCheckpointable([]string{"13", "12"}) // before any stream: told after the hello
 	s := &stream{stop: make(chan struct{})}
 	done := make(chan error)
-	go func() { done <- a.Serve(context.Background(), s.send, s.recv) }()
+	go func() { done <- h.Serve(context.Background(), s.send, s.recv) }()
 	sent := s.wait(t, 2)
 	if !sent[0].HasHello() || !slices.Equal(sent[1].GetCheckpointable().GetWorkloadIds(), []string{"12", "13"}) {
 		t.Fatalf("hello, then what the node can checkpoint: %v", sent)
 	}
-	a.SetCheckpointable([]string{"12", "13"}) // no change: nothing sent
-	a.SetCheckpointable([]string{"12"})
+	h.SetCheckpointable([]string{"12", "13"}) // no change: nothing sent
+	h.SetCheckpointable([]string{"12"})
 	if sent := s.wait(t, 3); !slices.Equal(sent[2].GetCheckpointable().GetWorkloadIds(), []string{"12"}) {
 		t.Fatalf("a change is sent at once: %v", sent[2])
 	}
@@ -101,12 +101,12 @@ func TestCheckpointable(t *testing.T) {
 }
 
 func TestReportsKeptUntilAcked(t *testing.T) {
-	a := &Agent{Daemon: noStorage{}, Node: "c1"}
+	h := &Helper{Daemon: noStorage{}, Node: "c1"}
 	ended := apiv1.Operation_builder{Id: "op-1", State: apiv1.OperationState_OPERATION_STATE_SUCCEEDED}.Build()
-	a.report(apiv1.NodeMessage_builder{Operation: ended}.Build()) // before any stream: kept
+	h.report(apiv1.NodeMessage_builder{Operation: ended}.Build()) // before any stream: kept
 
 	// The first stream breaks before the spoke acknowledges the report.
-	s, done := serve(a)
+	s, done := serve(h)
 	sent := s.wait(t, 2)
 	if sent[1].GetOperation().GetId() != "op-1" || sent[1].GetSeq() == 0 {
 		t.Fatalf("the kept report, numbered, after the hello: %v", sent)
@@ -115,7 +115,7 @@ func TestReportsKeptUntilAcked(t *testing.T) {
 	<-done
 
 	// The next stream has it again; acknowledged, it is not sent on the one after.
-	s, done = serve(a)
+	s, done = serve(h)
 	sent = s.wait(t, 2)
 	if sent[1].GetOperation().GetId() != "op-1" {
 		t.Fatalf("a report not acknowledged is sent again: %v", sent)
@@ -123,7 +123,7 @@ func TestReportsKeptUntilAcked(t *testing.T) {
 	s.work <- apiv1.Work_builder{Ack: sent[1].GetSeq()}.Build()
 	close(s.stop)
 	<-done
-	s, done = serve(a)
+	s, done = serve(h)
 	s.wait(t, 1)
 	time.Sleep(50 * time.Millisecond)
 	if got := s.wait(t, 1); len(got) != 1 {
@@ -153,8 +153,8 @@ func (manyCheckpoints) ReadPath(_ context.Context, req *daemon.ReadPathReq, _ ..
 }
 
 func TestScanPaged(t *testing.T) {
-	a := &Agent{Daemon: manyCheckpoints{n: 2*SCAN_PAGE + 1}, Node: "c1"}
-	s, done := serve(a)
+	h := &Helper{Daemon: manyCheckpoints{n: 2*SCAN_PAGE + 1}, Node: "c1"}
+	s, done := serve(h)
 	s.wait(t, 1)
 	s.work <- apiv1.Work_builder{Storage: apiv1.StorageWork_builder{Id: "scan-1", Scan: proto.String("/dir")}.Build()}.Build()
 	sent := s.wait(t, 4)[1:]
@@ -212,9 +212,9 @@ func TestUnder(t *testing.T) {
 }
 
 func TestScanForged(t *testing.T) {
-	a := &Agent{Daemon: forgedManifests{files: []string{"c-1.tar.manifest.json", "c-1-main.manifest.json", "c-2.tar.manifest.json", "c-11.manifest.json", "x-c-1.manifest.json"}}, Node: "n"}
+	h := &Helper{Daemon: forgedManifests{files: []string{"c-1.tar.manifest.json", "c-1-main.manifest.json", "c-2.tar.manifest.json", "c-11.manifest.json", "x-c-1.manifest.json"}}, Node: "n"}
 	var got *apiv1.StorageResult
-	a.storage(t.Context(), apiv1.StorageWork_builder{Scan: proto.String("/dir")}.Build(), func(m *apiv1.NodeMessage) error { got = m.GetStorage(); return nil })
+	h.storage(t.Context(), apiv1.StorageWork_builder{Scan: proto.String("/dir")}.Build(), func(m *apiv1.NodeMessage) error { got = m.GetStorage(); return nil })
 	if len(got.GetCheckpoints()) != 1 || len(got.GetCheckpoints()[0].GetTasks()) != 2 {
 		t.Fatalf("a manifest is of the checkpoint its file is named by: %v", got)
 	}
@@ -226,8 +226,8 @@ func TestScanForged(t *testing.T) {
 }
 
 func TestScanUnlisted(t *testing.T) {
-	a := &Agent{Daemon: unlistable{}, Node: "c1"}
-	s, done := serve(a)
+	h := &Helper{Daemon: unlistable{}, Node: "c1"}
+	s, done := serve(h)
 	s.wait(t, 1)
 	s.work <- apiv1.Work_builder{Storage: apiv1.StorageWork_builder{Id: "scan-1", Scan: proto.String("csx://")}.Build()}.Build()
 	r := s.wait(t, 2)[1].GetStorage()
@@ -257,10 +257,10 @@ func (d slowScan) ReadPath(ctx context.Context, req *daemon.ReadPathReq, opts ..
 
 func TestScanStreams(t *testing.T) {
 	release := make(chan struct{})
-	a := Agent{Daemon: slowScan{manyCheckpoints{n: SCAN_PAGE + 2}, release}, Node: "n"}
+	h := Helper{Daemon: slowScan{manyCheckpoints{n: SCAN_PAGE + 2}, release}, Node: "n"}
 	page := make(chan bool, 2)
-	a.send = func(msg *apiv1.NodeMessage) error { page <- msg.GetStorage().GetMore(); return nil }
-	go a.storage(t.Context(), apiv1.StorageWork_builder{Scan: proto.String("/dir")}.Build(), a.send)
+	h.send = func(msg *apiv1.NodeMessage) error { page <- msg.GetStorage().GetMore(); return nil }
+	go h.storage(t.Context(), apiv1.StorageWork_builder{Scan: proto.String("/dir")}.Build(), h.send)
 	select {
 	case more := <-page:
 		if !more {
@@ -289,8 +289,8 @@ func (heldDump) Dump(ctx context.Context, _ *apiv1.Operation, _ *apiv1.Checkpoin
 }
 
 func TestCheckpointCancelled(t *testing.T) {
-	a := &Agent{Daemon: noStorage{}, Dumper: heldDump{}, Node: "c1"}
-	s, done := serve(a)
+	h := &Helper{Daemon: noStorage{}, Dumper: heldDump{}, Node: "c1"}
+	s, done := serve(h)
 	s.wait(t, 1)
 	op := apiv1.Operation_builder{Id: "op-1", State: apiv1.OperationState_OPERATION_STATE_RUNNING}.Build()
 	s.work <- apiv1.Work_builder{Operation: op, Checkpoint: apiv1.CheckpointWork_builder{CheckpointId: "c-1"}.Build()}.Build()
@@ -310,8 +310,8 @@ func TestCheckpointCancelled(t *testing.T) {
 func TestRelease(t *testing.T) {
 	running := ""
 	installs := make(chan string, 2)
-	a := &Agent{Daemon: noStorage{}, Node: "n1", Release: func() string { return running }}
-	a.Upgrade = func(_ context.Context, w *apiv1.ReleaseWork) error {
+	h := &Helper{Daemon: noStorage{}, Node: "n1", Release: func() string { return running }}
+	h.Upgrade = func(_ context.Context, w *apiv1.ReleaseWork) error {
 		installs <- w.GetVersion()
 		if w.GetVersion() == "v9" {
 			return errors.New("no such release")
@@ -319,7 +319,7 @@ func TestRelease(t *testing.T) {
 		running = w.GetVersion()
 		return nil
 	}
-	s, done := serve(a)
+	s, done := serve(h)
 	hello := s.wait(t, 1)[0].GetHello()
 	if !hello.GetUpgrades() || hello.GetRelease() != "" {
 		t.Fatalf("the hello says the node takes releases and runs its install's: %v", hello)
@@ -348,9 +348,9 @@ func TestRelease(t *testing.T) {
 	<-done
 
 	// A platform whose nodes upgrade with their install says so.
-	s, done = serve(&Agent{Daemon: noStorage{}, Node: "n2"})
+	s, done = serve(&Helper{Daemon: noStorage{}, Node: "n2"})
 	if s.wait(t, 1)[0].GetHello().GetUpgrades() {
-		t.Error("an agent without Upgrade takes no releases")
+		t.Error("a helper without Upgrade takes no releases")
 	}
 	close(s.stop)
 	<-done
@@ -358,15 +358,15 @@ func TestRelease(t *testing.T) {
 
 func TestTellGPUs(t *testing.T) {
 	calls := 0
-	a := &Agent{Daemon: noStorage{}, Node: "n1", listGPUs: func(context.Context) ([]*apiv1.Gpu, error) {
+	h := &Helper{Daemon: noStorage{}, Node: "n1", listGPUs: func(context.Context) ([]*apiv1.Gpu, error) {
 		if calls++; calls == 1 {
 			return nil, errors.New("the driver is not loaded yet")
 		}
 		return parseGPUs("NVIDIA A100-SXM4-80GB, 81920, GPU-1\n"), nil
 	}}
 	sent := make(chan *apiv1.NodeMessage, 1)
-	a.send = func(msg *apiv1.NodeMessage) error { sent <- msg; return nil }
-	a.tellGPUs(t.Context(), time.Millisecond)
+	h.send = func(msg *apiv1.NodeMessage) error { sent <- msg; return nil }
+	h.tellGPUs(t.Context(), time.Millisecond)
 	gpus := (<-sent).GetHello().GetGpus()
 	if len(gpus) != 1 || gpus[0].GetMemoryBytes() != 80<<30 {
 		t.Errorf("the hello has the GPUs once the driver answers: %v", gpus)

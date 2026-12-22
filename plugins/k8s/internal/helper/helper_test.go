@@ -1,4 +1,4 @@
-package agent
+package helper
 
 import (
 	"bytes"
@@ -17,9 +17,9 @@ import (
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/runc"
 	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
 	"buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	"github.com/cedana/cedana/pkg/helper"
 	cedana_io "github.com/cedana/cedana/pkg/io"
 	"github.com/cedana/cedana/pkg/manifest"
-	"github.com/cedana/cedana/pkg/nodeagent"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/restorereport"
@@ -146,20 +146,20 @@ func work(pod, uid string, tasks ...string) *apiv1.Work {
 	}.Build()
 }
 
-// testAgent is node n1's agent, whose containers are named after their bundles.
-func testAgent(d fakeDaemon) *nodeagent.Agent {
-	return newAgent(d, "n1", &Pods{Daemon: d, Node: "n1", Container: func(bundle string) (string, *criu.CriuOpts, error) { return bundle, nil, nil }})
+// testHelper is node n1's helper, whose containers are named after their bundles.
+func testHelper(d fakeDaemon) *helper.Helper {
+	return newHelper(d, "n1", &Pods{Daemon: d, Node: "n1", Container: func(bundle string) (string, *criu.CriuOpts, error) { return bundle, nil, nil }})
 }
 
-// run gives the agent work, one piece after the other, and returns what it reported after its hello.
+// run gives the helper work, one piece after the other, and returns what it reported after its hello.
 func run(t *testing.T, d fakeDaemon, work ...*apiv1.Work) []*apiv1.NodeMessage {
 	t.Helper()
-	a := testAgent(d)
+	h := testHelper(d)
 	var mu sync.Mutex
 	var sent []*apiv1.NodeMessage
 	answered := make(chan struct{}, len(work))
 	given := 0
-	err := a.Serve(context.Background(),
+	err := h.Serve(context.Background(),
 		func(m *apiv1.NodeMessage) error {
 			mu.Lock()
 			sent = append(sent, m)
@@ -188,7 +188,7 @@ func run(t *testing.T, d fakeDaemon, work ...*apiv1.Work) []*apiv1.NodeMessage {
 	return sent[1:]
 }
 
-// serve gives the agent one checkpoint to write and returns what it reported.
+// serve gives the helper one checkpoint to write and returns what it reported.
 func serve(t *testing.T, d fakeDaemon, w *apiv1.Work) (manifest *apiv1.Checkpoint, end *apiv1.Operation) {
 	t.Helper()
 	if d.files == nil {
@@ -223,7 +223,7 @@ func TestCheckpoint(t *testing.T) {
 	for i, w := range want {
 		s := end.GetStages()[i]
 		took := s.GetDuration().AsDuration()
-		// The first begins when the agent took the operation up, just before the daemon did
+		// The first begins when the helper took the operation up, just before the daemon did
 		if s.GetName() != w.name || took.Round(time.Second).Seconds() != w.seconds || s.GetBytes() != w.bytes || s.GetTaskId() == "" {
 			t.Errorf("stage %d: %v, want %v", i, s, w)
 		}
@@ -289,9 +289,9 @@ func TestCheckpointStorage(t *testing.T) {
 
 // A stream that breaks does not hold up the next one, and what was in flight reports there.
 func TestReportsOnTheNextStream(t *testing.T) {
-	a := testAgent(fakeDaemon{files: &sync.Map{}})
+	h := testHelper(fakeDaemon{files: &sync.Map{}})
 	broken, given := errors.New("stream broke"), false
-	err := a.Serve(context.Background(),
+	err := h.Serve(context.Background(),
 		func(m *apiv1.NodeMessage) error {
 			if m.HasHello() {
 				return nil
@@ -309,7 +309,7 @@ func TestReportsOnTheNextStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	ended, closed := make(chan *apiv1.Operation, 1), make(chan struct{})
-	go a.Serve(context.Background(),
+	go h.Serve(context.Background(),
 		func(m *apiv1.NodeMessage) error {
 			if m.HasOperation() {
 				ended <- m.GetOperation()
@@ -406,11 +406,11 @@ func TestCheckpointFailures(t *testing.T) {
 // the restore, and is then removed.
 func TestRestoreReports(t *testing.T) {
 	dir := t.TempDir()
-	a := testAgent(fakeDaemon{files: &sync.Map{}})
-	a.RestoreReports = dir
+	h := testHelper(fakeDaemon{files: &sync.Map{}})
+	h.RestoreReports = dir
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go a.Restores(ctx)
+	go h.Restores(ctx)
 
 	now := time.Now().UTC()
 	for _, r := range []restorereport.Report{
@@ -431,7 +431,7 @@ func TestRestoreReports(t *testing.T) {
 
 	got, acks, closed := make(chan *apiv1.NodeMessage, 4), make(chan uint64, 4), make(chan struct{})
 	defer close(closed)
-	go a.Serve(ctx, func(m *apiv1.NodeMessage) error {
+	go h.Serve(ctx, func(m *apiv1.NodeMessage) error {
 		if m.GetHello() != nil && !m.GetHello().GetRestoreReports() {
 			t.Error("the hello does not say restores are reported")
 		}

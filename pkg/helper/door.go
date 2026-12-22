@@ -1,4 +1,4 @@
-package nodeagent
+package helper
 
 import (
 	"context"
@@ -38,7 +38,7 @@ func DoorToken(path string) (string, error) {
 	return token, os.Rename(tmp, path)
 }
 
-// DOOR_ENV is where SLURM's agent and a single machine's write the connection to the door they serve,
+// DOOR_ENV is where SLURM's helper and a single machine's write the connection to the door they serve,
 // for root alone: config.json, which every user can read, does not have it.
 const DOOR_ENV = "/etc/cedana/door.env"
 
@@ -58,9 +58,9 @@ func DoorConnection(path string) (c config.Connection) {
 }
 
 // Door returns a handler that forwards every request to the spoke's door (its registry, storage and
-// telemetry routes) at address, as this node's agent: what runs on the node (the daemon, plugin
+// telemetry routes) at address, as this node's helper: what runs on the node (the daemon, plugin
 // installs) holds no credential of its own. A request must carry token as its bearer token. The
-// spoke must present a certificate signed by the CA in caPath, and is sent the agent's credential,
+// spoke must present a certificate signed by the CA in caPath, and is sent the helper's credential,
 // made for each request. refused, if not nil, is told of a credential the spoke refused, so that it
 // is not made again from what it was made from.
 func Door(address, caPath string, credential func() (string, error), refused func(credential string), token string) http.Handler {

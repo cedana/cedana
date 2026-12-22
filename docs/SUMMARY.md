@@ -88,7 +88,7 @@
   - [cedana k8s setup](references/cli/cedana_k8s_setup.md)
   - [cedana kill](references/cli/cedana_kill.md)
   - [cedana machine](references/cli/cedana_machine.md)
-  - [cedana machine agent](references/cli/cedana_machine_agent.md)
+  - [cedana machine helper](references/cli/cedana_machine_helper.md)
   - [cedana machine session](references/cli/cedana_machine_session.md)
   - [cedana machine setup](references/cli/cedana_machine_setup.md)
   - [cedana manage](references/cli/cedana_manage.md)

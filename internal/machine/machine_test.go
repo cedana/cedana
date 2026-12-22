@@ -12,8 +12,8 @@ import (
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
+	"github.com/cedana/cedana/pkg/helper"
 	"github.com/cedana/cedana/pkg/manifest"
-	"github.com/cedana/cedana/pkg/nodeagent"
 	"github.com/cedana/cedana/pkg/profiling"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -22,7 +22,7 @@ import (
 
 // fakeDaemon has one job, "train", and records the dumps it is asked for.
 type fakeDaemon struct {
-	nodeagent.Daemon
+	helper.Daemon
 	running bool
 	dumps   []*daemon.DumpReq
 }
@@ -87,7 +87,7 @@ func TestDump(t *testing.T) {
 	}
 }
 
-// The agent signs in on the spoke's socket, keeps its session until shortly before it ends, and
+// The helper signs in on the spoke's socket, keeps its session until shortly before it ends, and
 // signs in again once the spoke refuses it.
 func TestSession(t *testing.T) {
 	dir, err := os.MkdirTemp("", "machine")

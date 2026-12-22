@@ -25,7 +25,7 @@ Use this machine as a cluster of one node, with its own spoke
 ### SEE ALSO
 
 * [cedana](cedana.md)	 - Root command for Cedana
-* [cedana machine agent](cedana_machine_agent.md)	 - Connect this machine to its spoke, and checkpoint the daemon's jobs it asks for
+* [cedana machine helper](cedana_machine_helper.md)	 - Connect this machine to its spoke, and checkpoint the daemon's jobs it asks for
 * [cedana machine session](cedana_machine_session.md)	 - Print a 12-hour session for the spoke, as you: to sign in to its UI or call its API
 * [cedana machine setup](cedana_machine_setup.md)	 - Install the daemon's dependencies and start it as a service, for the machine's spoke
 

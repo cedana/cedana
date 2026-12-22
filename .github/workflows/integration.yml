@@ -78,6 +78,7 @@ jobs:
       helm_chart_version: ${{ steps.parse.outputs.helm_chart_version }}
       slurm_version: ${{ steps.parse.outputs.slurm_version }}
       samples_version: ${{ steps.parse.outputs.samples_version }}
+      slurm_installer_versions: ${{ steps.parse.outputs.slurm_installer_versions }}
     steps:
       - name: Parse
         id: parse
@@ -93,6 +94,14 @@ jobs:
             [[ "$kv" =~ ^[a-z_]+_version=[A-Za-z0-9._/-]+$ ]] || { echo "::error::invalid version: $kv"; exit 1; }
             echo "$kv" >> "$GITHUB_OUTPUT"
           done
+          # The same versions, as cedana-slurm's install-release.sh takes them
+          {
+            printf 'slurm_installer_versions='
+            jq -r '{VERSION: .slurm_version, CEDANA_VERSION: .cedana_version, CEDANA_PLUGINS_CRIU_VERSION: .criu_version,
+              CEDANA_PLUGINS_GPU_VERSION: .gpu_version, CEDANA_PLUGINS_STREAMER_VERSION: .streamer_version,
+              CEDANA_PROPAGATOR_VERSION: .propagator_version, CEDANA_UI_VERSION: (.ui_version // .cedana_version)}
+              | [to_entries[] | select(.value != null and .value != "none") | "\(.key)=\(.value)"] | join(" ")' <<<"$VERSIONS"
+          } >> "$GITHUB_OUTPUT"
           for ref in "$(jq -r .cedana_ref <<<"$PLAN")" "$(jq -r '.slurm_ref // ""' <<<"$PLAN")"; do
             [[ -z "$ref" || "$ref" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::invalid ref: $ref"; exit 1; }
           done
@@ -152,6 +161,7 @@ jobs:
       slurm: ${{ fromJSON(inputs.plan).slurm }}
       slurm_versions: ${{ needs.download.outputs.slurm_versions }}
       slurm_node_suffix: ${{ needs.download.outputs.slurm_node_suffix }}
+      slurm_installer_versions: ${{ needs.manifest.outputs.slurm_installer_versions }}
       post_summary_slack: ""
 
   kubernetes:
@@ -202,4 +212,5 @@ jobs:
       test_image_cuda: ${{ needs.test_image.outputs.image_cuda }}
       slurm_versions: ${{ needs.download.outputs.slurm_versions }}
       slurm_node_suffix: ${{ needs.download.outputs.slurm_node_suffix }}
+      installer_versions: ${{ needs.manifest.outputs.slurm_installer_versions }}
       post_summary: true # the summary (matrix image, failed tests) marshal posts on the PRs

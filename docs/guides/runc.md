@@ -6,7 +6,7 @@ Containers checkpointed or restored with Cedana remain fully manageable with the
 
 ## Prerequisites
 
-1. A connection to a spoke, which released plugins come through (see [authentication](../get-started/authentication.md)): on Kubernetes the chart sets it, on SLURM and a single machine the node agent.
+1. A connection to a spoke, which released plugins come through (see [authentication](../get-started/authentication.md)): on Kubernetes the chart sets it, on SLURM and a single machine the helper.
 2. Install the **runc** plugin with `sudo cedana plugin install runc`.
 3. Ensure the daemon is running, see [installation](../get-started/installation.md).
 4. Do a health check to ensure the plugin is ready, see [health checks](../get-started/health.md).

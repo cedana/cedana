@@ -6,7 +6,7 @@ Checkpoint/restore with GPUs is currently only supported for NVIDIA GPUs.
 
 ## Prerequisites
 
-1. A connection to a spoke, which released plugins come through (see [authentication](../get-started/authentication.md)): on Kubernetes the chart sets it, on SLURM and a single machine the node agent.
+1. A connection to a spoke, which released plugins come through (see [authentication](../get-started/authentication.md)): on Kubernetes the chart sets it, on SLURM and a single machine the helper.
 2. Install a GPU plugin.
 
 - **Option 1: GPU Plugin**

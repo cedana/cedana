@@ -1,9 +1,10 @@
-// Package nodeagent is a node's side of the stream to its cluster's spoke: it takes the checkpoint
+// Package helper is a node's side of the stream to its cluster's spoke: it takes the checkpoint
 // work the spoke sends, has its platform's Dumper dump the tasks on this node, and reports how it
 // went. It also does the spoke's work in checkpoint storage, sends the restores the node's runtime
-// reports, and serves the door through which the node reaches the spoke. Kubernetes' helper,
-// SLURM's agent and a single machine's agent (cedana machine agent) are its platforms.
-package nodeagent
+// reports, and serves the door through which the node reaches the spoke. Its
+// platforms are Kubernetes (cedana k8s setup), SLURM (cedana-slurm helper) and a single machine
+// (cedana machine helper).
+package helper
 
 import (
 	"context"
@@ -65,13 +66,13 @@ type Dumped struct {
 	Resp *daemon.DumpResp
 }
 
-type Agent struct {
+type Helper struct {
 	Daemon Daemon
 	Node   string
 	Dumper Dumper
-	// Where the node's runtime leaves its restore reports, as the agent sees it.
+	// Where the node's runtime leaves its restore reports, as the helper sees it.
 	RestoreReports string
-	// How the agent proves who it is to the spoke: its platform's identity for a node.
+	// How the helper proves who it is to the spoke: its platform's identity for a node.
 	Credentials credentials.PerRPCCredentials
 	// Upgrade installs a release the spoke gives the node; nil on a platform whose nodes upgrade
 	// only with their install. Release is the picked release the node runs, empty for its
@@ -99,13 +100,13 @@ type unacked struct {
 }
 
 // Run holds the stream to the spoke at address until it breaks or ctx is done. The spoke must
-// present a certificate signed by the CA in caPath; the agent sends it its Credentials.
-func (a *Agent) Run(ctx context.Context, address, caPath string) error {
+// present a certificate signed by the CA in caPath; the helper sends it its Credentials.
+func (h *Helper) Run(ctx context.Context, address, caPath string) error {
 	roots, err := spokeRoots(caPath)
 	if err != nil {
 		return err
 	}
-	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(credentials.NewClientTLSFromCert(roots, "")), grpc.WithPerRPCCredentials(a.Credentials),
+	conn, err := grpc.NewClient(address, grpc.WithTransportCredentials(credentials.NewClientTLSFromCert(roots, "")), grpc.WithPerRPCCredentials(h.Credentials),
 		// A spoke that went away without closing the stream is noticed within a minute.
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 30 * time.Second, Timeout: 20 * time.Second}))
 	if err != nil {
@@ -116,7 +117,7 @@ func (a *Agent) Run(ctx context.Context, address, caPath string) error {
 	if err != nil {
 		return err
 	}
-	return a.Serve(ctx, stream.Send, stream.Recv)
+	return h.Serve(ctx, stream.Send, stream.Recv)
 }
 
 // Reconnecting to the spoke: the wait grows from SPOKE_MIN_BACKOFF to SPOKE_MAX_BACKOFF, and starts
@@ -130,11 +131,11 @@ const (
 // Supervise holds the stream to the spoke (Run) until ctx is done, connecting again whenever it
 // breaks. Each wait is drawn at random up to the backoff, so that the nodes of a cluster whose
 // spoke restarted do not all come back at once.
-func (a *Agent) Supervise(ctx context.Context, address, caPath string) {
+func (h *Helper) Supervise(ctx context.Context, address, caPath string) {
 	backoff := SPOKE_MIN_BACKOFF
 	for {
 		started := time.Now()
-		err := a.Run(ctx, address, caPath)
+		err := h.Run(ctx, address, caPath)
 		if ctx.Err() != nil {
 			return
 		}
@@ -160,7 +161,7 @@ func (a *Agent) Supervise(ctx context.Context, address, caPath string) {
 	}
 }
 
-// How long the agent keeps a report the spoke has not acknowledged, across streams: about as long
+// How long the helper keeps a report the spoke has not acknowledged, across streams: about as long
 // as the spoke waits for a node before it gives the operation up.
 const REPORT_FOR = 10 * time.Minute
 
@@ -170,12 +171,12 @@ const GPUS_AGAIN = 5 * time.Minute
 // Serve says hello, sends again every report the spoke has not acknowledged, and then does the
 // work that arrives, until recv fails. It does not wait for work in flight: that goes on, under
 // ctx, and reports on the stream held when it ends.
-func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, recv func() (*apiv1.Work, error)) error {
-	hello := a.hello(ctx)
+func (h *Helper) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, recv func() (*apiv1.Work, error)) error {
+	hello := h.hello(ctx)
 	if err := send(apiv1.NodeMessage_builder{Hello: hello}.Build()); err != nil {
 		return err
 	}
-	log.Info().Str("node", a.Node).Msg("connected to the spoke")
+	log.Info().Str("node", h.Node).Msg("connected to the spoke")
 	var sending sync.Mutex // a stream takes one message at a time
 	send = func(send func(*apiv1.NodeMessage) error) func(*apiv1.NodeMessage) error {
 		return func(msg *apiv1.NodeMessage) error {
@@ -184,35 +185,35 @@ func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, 
 			return send(msg)
 		}
 	}(send)
-	a.telling.Lock()
-	a.mu.Lock()
-	checkpointable := a.checkpointable
-	a.mu.Unlock()
+	h.telling.Lock()
+	h.mu.Lock()
+	checkpointable := h.checkpointable
+	h.mu.Unlock()
 	if checkpointable != nil {
 		if err := send(apiv1.NodeMessage_builder{Checkpointable: apiv1.Checkpointable_builder{WorkloadIds: checkpointable}.Build()}.Build()); err != nil {
-			a.telling.Unlock()
+			h.telling.Unlock()
 			return err
 		}
 	}
-	a.mu.Lock()
-	a.send = send
-	if a.cancels == nil {
-		a.cancels = map[string]context.CancelCauseFunc{}
+	h.mu.Lock()
+	h.send = send
+	if h.cancels == nil {
+		h.cancels = map[string]context.CancelCauseFunc{}
 	}
-	again := a.keptReports()
-	a.mu.Unlock()
-	a.telling.Unlock()
+	again := h.keptReports()
+	h.mu.Unlock()
+	h.telling.Unlock()
 	defer func() {
-		a.mu.Lock()
-		a.send = nil
-		a.mu.Unlock()
+		h.mu.Lock()
+		h.send = nil
+		h.mu.Unlock()
 	}()
 	// A scan belongs to the stream that requested it. Never finish a partial
 	// listing on a new stream where an earlier page might have been lost.
 	storageCtx, stopStorage := context.WithCancel(ctx)
 	defer stopStorage()
 	if len(hello.GetGpus()) == 0 {
-		go a.tellGPUs(storageCtx, GPUS_AGAIN)
+		go h.tellGPUs(storageCtx, GPUS_AGAIN)
 	}
 	for _, msg := range again {
 		if err := send(msg); err != nil {
@@ -225,46 +226,46 @@ func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, 
 			return err
 		}
 		if seq := work.GetAck(); seq != 0 {
-			a.acked(seq)
+			h.acked(seq)
 			continue
 		}
 		id := work.GetOperation().GetId()
 		switch {
 		case work.GetCancel():
-			a.mu.Lock()
-			if cancel := a.cancels[id]; cancel != nil {
+			h.mu.Lock()
+			if cancel := h.cancels[id]; cancel != nil {
 				cancel(errCancelled)
 			}
-			a.mu.Unlock()
+			h.mu.Unlock()
 		case work.HasStorage():
-			go a.storage(storageCtx, work.GetStorage(), send)
-		case work.HasRelease() && a.Upgrade != nil:
-			a.mu.Lock()
-			busy := a.upgrading
-			a.upgrading = true
-			a.mu.Unlock()
+			go h.storage(storageCtx, work.GetStorage(), send)
+		case work.HasRelease() && h.Upgrade != nil:
+			h.mu.Lock()
+			busy := h.upgrading
+			h.upgrading = true
+			h.mu.Unlock()
 			if !busy {
-				go a.upgrade(ctx, work.GetRelease())
+				go h.upgrade(ctx, work.GetRelease())
 			}
 		case work.HasCheckpoint():
 			opCtx, cancel := context.WithCancelCause(ctx)
-			a.mu.Lock()
-			a.cancels[id] = cancel
-			a.mu.Unlock()
+			h.mu.Lock()
+			h.cancels[id] = cancel
+			h.mu.Unlock()
 			go func() {
 				defer cancel(nil)
-				a.checkpoint(opCtx, work.GetOperation(), work.GetCheckpoint())
-				a.mu.Lock()
-				delete(a.cancels, id)
-				a.mu.Unlock()
+				h.checkpoint(opCtx, work.GetOperation(), work.GetCheckpoint())
+				h.mu.Lock()
+				delete(h.cancels, id)
+				h.mu.Unlock()
 			}()
 		}
 	}
 }
 
 // gpus are the node's NVIDIA GPUs, none when its driver doesn't answer.
-func (a *Agent) gpus(ctx context.Context) []*apiv1.Gpu {
-	list := a.listGPUs
+func (h *Helper) gpus(ctx context.Context) []*apiv1.Gpu {
+	list := h.listGPUs
 	if list == nil {
 		list = nvidiaGPUs
 	}
@@ -276,8 +277,8 @@ func (a *Agent) gpus(ctx context.Context) []*apiv1.Gpu {
 }
 
 // tellGPUs says hello again once the node's GPUs can be listed, for a driver that loads after the
-// agent starts: the spoke meters their memory from it.
-func (a *Agent) tellGPUs(ctx context.Context, every time.Duration) {
+// helper starts: the spoke meters their memory from it.
+func (h *Helper) tellGPUs(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for {
@@ -286,10 +287,10 @@ func (a *Agent) tellGPUs(ctx context.Context, every time.Duration) {
 			return
 		case <-ticker.C:
 		}
-		if len(a.gpus(ctx)) == 0 {
+		if len(h.gpus(ctx)) == 0 {
 			continue
 		}
-		if err := a.sendNow(apiv1.NodeMessage_builder{Hello: a.hello(ctx)}.Build()); err != nil {
+		if err := h.sendNow(apiv1.NodeMessage_builder{Hello: h.hello(ctx)}.Build()); err != nil {
 			log.Warn().Err(err).Msg("the spoke was not told the node's GPUs; it hears them on the next stream")
 		}
 		return
@@ -328,38 +329,38 @@ func parseGPUs(out string) (gpus []*apiv1.Gpu) {
 }
 
 // hello is what the node says of itself to the spoke.
-func (a *Agent) hello(ctx context.Context) *apiv1.NodeHello {
-	h := apiv1.NodeHello_builder{
-		Node: a.Node, Versions: map[string]string{"cedana": version.Version}, Parts: a.parts(ctx), RestoreReports: true,
-		Upgrades: a.Upgrade != nil, Gpus: a.gpus(ctx),
+func (h *Helper) hello(ctx context.Context) *apiv1.NodeHello {
+	hello := apiv1.NodeHello_builder{
+		Node: h.Node, Versions: map[string]string{"cedana": version.Version}, Parts: h.parts(ctx), RestoreReports: true,
+		Upgrades: h.Upgrade != nil, Gpus: h.gpus(ctx),
 	}.Build()
-	if a.Release != nil {
-		h.SetRelease(a.Release())
+	if h.Release != nil {
+		hello.SetRelease(h.Release())
 	}
-	return h
+	return hello
 }
 
 // upgrade installs a release the spoke gave, says how it went, and once it worked, says hello
 // again with what the node runs now.
-func (a *Agent) upgrade(ctx context.Context, work *apiv1.ReleaseWork) {
+func (h *Helper) upgrade(ctx context.Context, work *apiv1.ReleaseWork) {
 	defer func() {
-		a.mu.Lock()
-		a.upgrading = false
-		a.mu.Unlock()
+		h.mu.Lock()
+		h.upgrading = false
+		h.mu.Unlock()
 	}()
 	log.Info().Str("release", work.GetVersion()).Msg("installing the release the spoke gave")
 	result := apiv1.ReleaseResult_builder{Version: work.GetVersion()}.Build()
-	if err := a.Upgrade(ctx, work); err != nil {
+	if err := h.Upgrade(ctx, work); err != nil {
 		log.Error().Err(err).Str("release", work.GetVersion()).Msg("the release was not installed")
 		result.SetError(err.Error())
 	} else {
 		log.Info().Str("release", work.GetVersion()).Msg("release installed")
 	}
-	if err := a.sendNow(apiv1.NodeMessage_builder{Release: result}.Build()); err != nil {
+	if err := h.sendNow(apiv1.NodeMessage_builder{Release: result}.Build()); err != nil {
 		log.Warn().Err(err).Msg("the spoke was not told how the release install went")
 	}
 	if result.GetError() == "" {
-		if err := a.sendNow(apiv1.NodeMessage_builder{Hello: a.hello(ctx)}.Build()); err != nil {
+		if err := h.sendNow(apiv1.NodeMessage_builder{Hello: h.hello(ctx)}.Build()); err != nil {
 			log.Warn().Err(err).Msg("the spoke was not told the release the node runs; it hears it on the next stream")
 		}
 	}
@@ -367,19 +368,19 @@ func (a *Agent) upgrade(ctx context.Context, work *apiv1.ReleaseWork) {
 
 // SetCheckpointable tells the spoke which workloads on this node it can checkpoint, where the node
 // is what knows (on SLURM, the jobs submitted with --cedana). It is told again on each new stream.
-func (a *Agent) SetCheckpointable(workloadIDs []string) {
+func (h *Helper) SetCheckpointable(workloadIDs []string) {
 	slices.Sort(workloadIDs)
-	a.telling.Lock()
-	defer a.telling.Unlock()
-	a.mu.Lock()
-	if a.checkpointable != nil && slices.Equal(a.checkpointable, workloadIDs) {
-		a.mu.Unlock()
+	h.telling.Lock()
+	defer h.telling.Unlock()
+	h.mu.Lock()
+	if h.checkpointable != nil && slices.Equal(h.checkpointable, workloadIDs) {
+		h.mu.Unlock()
 		return
 	}
-	a.checkpointable = append([]string{}, workloadIDs...)
-	ids := a.checkpointable
-	a.mu.Unlock()
-	if err := a.sendNow(apiv1.NodeMessage_builder{Checkpointable: apiv1.Checkpointable_builder{WorkloadIds: ids}.Build()}.Build()); err != nil && err != errNotConnected {
+	h.checkpointable = append([]string{}, workloadIDs...)
+	ids := h.checkpointable
+	h.mu.Unlock()
+	if err := h.sendNow(apiv1.NodeMessage_builder{Checkpointable: apiv1.Checkpointable_builder{WorkloadIds: ids}.Build()}.Build()); err != nil && err != errNotConnected {
 		log.Warn().Err(err).Msg("could not tell the spoke what this node can checkpoint; it is told on the next stream")
 	}
 }
@@ -391,9 +392,9 @@ const RESTORE_REPORTS_KEPT = 24 * time.Hour
 // Restores sends the spoke what this node's runtime reported of each restore it ran
 // (restorereport), and removes each report once the spoke has it, until ctx is done. Reports wait
 // while there is no stream.
-func (a *Agent) Restores(ctx context.Context) {
+func (h *Helper) Restores(ctx context.Context) {
 	for {
-		files, _ := restorereport.Pending(a.RestoreReports)
+		files, _ := restorereport.Pending(h.RestoreReports)
 		for _, f := range files {
 			r, err := restorereport.Read(f)
 			if err != nil {
@@ -401,27 +402,27 @@ func (a *Agent) Restores(ctx context.Context) {
 				os.Remove(f)
 				continue
 			}
-			a.mu.Lock()
-			sent := a.restoring[f]
-			a.mu.Unlock()
+			h.mu.Lock()
+			sent := h.restoring[f]
+			h.mu.Unlock()
 			if time.Since(r.StartedAt) > RESTORE_REPORTS_KEPT {
 				log.Warn().Str("operation_id", r.Operation).Msg("a restore report never reached the spoke; removed")
-				a.restored(f)
+				h.restored(f)
 				continue
 			}
 			if sent {
 				continue
 			}
-			a.mu.Lock()
-			if a.restoring == nil {
-				a.restoring = map[string]bool{}
+			h.mu.Lock()
+			if h.restoring == nil {
+				h.restoring = map[string]bool{}
 			}
-			a.restoring[f] = true
-			a.mu.Unlock()
+			h.restoring[f] = true
+			h.mu.Unlock()
 			logRestore(r)
-			a.deliver(apiv1.NodeMessage_builder{Operation: restoreOperation(r)}.Build(), r.StartedAt.Add(RESTORE_REPORTS_KEPT), func() {
+			h.deliver(apiv1.NodeMessage_builder{Operation: restoreOperation(r)}.Build(), r.StartedAt.Add(RESTORE_REPORTS_KEPT), func() {
 				log.Info().Str("operation_id", r.Operation).Str("task", r.Task).Str("outcome", r.Outcome).Msg("restore reported")
-				a.restored(f)
+				h.restored(f)
 			})
 		}
 		select {
@@ -445,7 +446,10 @@ func logRestore(r restorereport.Report) {
 	default:
 		event, what = log.Error(), "restore failed"
 	}
-	event.Str(logging.SERVICE_FIELD, r.Service).Str("operation_id", r.Operation).Str("task", r.Task).Str("error", r.Error).
+	if r.Error != "" {
+		event = event.Str("error", r.Error)
+	}
+	event.Str(logging.SERVICE_FIELD, r.Service).Str("operation_id", r.Operation).Str("task", r.Task).
 		Msgf("%s in %s", what, time.Duration(r.DurationMs)*time.Millisecond)
 }
 
@@ -482,8 +486,8 @@ func restoreOperation(r restorereport.Report) *apiv1.Operation {
 
 // parts are the components on this node, from the daemon's health check. Without them the node
 // still works: the spoke just cannot show them.
-func (a *Agent) parts(ctx context.Context) map[string]*apiv1.Part {
-	resp, err := a.Daemon.HealthCheck(ctx, &daemon.HealthCheckReq{})
+func (h *Helper) parts(ctx context.Context) map[string]*apiv1.Part {
+	resp, err := h.Daemon.HealthCheck(ctx, &daemon.HealthCheckReq{})
 	if err != nil {
 		log.Warn().Err(err).Msg("this node's components could not be read from the daemon")
 		return nil
@@ -522,14 +526,14 @@ func Failed(reason apiv1.FailureReason, format string, a ...any) error {
 var errCancelled = errors.New("cancelled")
 
 // checkpoint dumps this node's tasks of the execution and reports the outcome.
-func (a *Agent) checkpoint(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork) {
-	dumps, stages, err := a.Dumper.Dump(ctx, op, work)
-	a.finish(ctx, op, work, dumps, stages, err)
+func (h *Helper) checkpoint(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork) {
+	dumps, stages, err := h.Dumper.Dump(ctx, op, work)
+	h.finish(ctx, op, work, dumps, stages, err)
 }
 
 // finish reports the outcome of a checkpoint: the checkpoint as this node left it, when it wrote
 // any of it, then the operation's end with the stages and storage metrics of each dump.
-func (a *Agent) finish(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork, dumps []Dumped, stages []*apiv1.Stage, err error) {
+func (h *Helper) finish(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork, dumps []Dumped, stages []*apiv1.Stage, err error) {
 	id := op.GetId()
 	log := log.With().Str("operation_id", id).Str("checkpoint_id", work.GetCheckpointId()).Logger()
 	report := proto.CloneOf(op)
@@ -553,10 +557,10 @@ func (a *Agent) finish(ctx context.Context, op *apiv1.Operation, work *apiv1.Che
 		report.SetMessage(err.Error())
 		log.Error().Err(err).Msg("checkpoint failed")
 	}
-	if c := a.written(ctx, op, work, dumps, err != nil); c != nil {
-		a.report(apiv1.NodeMessage_builder{Checkpoint: c}.Build())
+	if c := h.written(ctx, op, work, dumps, err != nil); c != nil {
+		h.report(apiv1.NodeMessage_builder{Checkpoint: c}.Build())
 	}
-	a.report(apiv1.NodeMessage_builder{Operation: report}.Build())
+	h.report(apiv1.NodeMessage_builder{Operation: report}.Build())
 }
 
 // Labels are what a task's dump keeps in its manifest: once the workload is gone, they say where
@@ -580,14 +584,14 @@ func Labels(op *apiv1.Operation, work *apiv1.CheckpointWork, task *apiv1.Task, n
 // manifest is what storage holds. One without is still being stored, or failed when the checkpoint
 // did: its manifest is written last, once its data is stored, so the next scan of storage finds
 // what became of it.
-func (a *Agent) written(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork, dumps []Dumped, broke bool) *apiv1.Checkpoint {
+func (h *Helper) written(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork, dumps []Dumped, broke bool) *apiv1.Checkpoint {
 	if len(dumps) == 0 {
 		return nil
 	}
 	var manifests []*daemon.Manifest
 	var unfinished []Dumped
 	for _, d := range dumps {
-		m, err := a.manifest(ctx, manifest.Path(d.Resp.GetPaths()[0]))
+		m, err := h.manifest(ctx, manifest.Path(d.Resp.GetPaths()[0]))
 		if err != nil {
 			log.Debug().Err(err).Str("path", d.Resp.GetPaths()[0]).Msg("no manifest yet")
 			unfinished = append(unfinished, d)
@@ -596,7 +600,7 @@ func (a *Agent) written(ctx context.Context, op *apiv1.Operation, work *apiv1.Ch
 		manifests = append(manifests, m)
 	}
 	var c *apiv1.Checkpoint
-	if checkpoints := checkpointsOf(a.Node, manifests); len(checkpoints) == 1 {
+	if checkpoints := checkpointsOf(h.Node, manifests); len(checkpoints) == 1 {
 		c = checkpoints[0]
 	} else {
 		w := work.GetWorkload()
@@ -615,7 +619,7 @@ func (a *Agent) written(ctx context.Context, op *apiv1.Operation, work *apiv1.Ch
 	}
 	for _, d := range unfinished {
 		c.SetTasks(append(c.GetTasks(), apiv1.TaskCheckpoint_builder{
-			TaskId: d.Task.GetId(), TaskName: d.Task.GetName(), Node: a.Node, Path: d.Resp.GetPaths()[0],
+			TaskId: d.Task.GetId(), TaskName: d.Task.GetName(), Node: h.Node, Path: d.Resp.GetPaths()[0],
 			StorageState: state, StorageTier: tierOf(d.Resp.GetStorageTier()),
 		}.Build()))
 	}
@@ -640,33 +644,33 @@ func storageMetrics(dumps []Dumped) (metrics []*apiv1.StorageMetric) {
 }
 
 // restored forgets the restore report in file f: the spoke has it, or has given the restore up.
-func (a *Agent) restored(f string) {
+func (h *Helper) restored(f string) {
 	os.Remove(f)
-	a.mu.Lock()
-	delete(a.restoring, f)
-	a.mu.Unlock()
+	h.mu.Lock()
+	delete(h.restoring, f)
+	h.mu.Unlock()
 }
 
 // report delivers an operation or checkpoint report: an end the spoke never hears leaves the
 // operation open until its deadline.
-func (a *Agent) report(msg *apiv1.NodeMessage) {
-	a.deliver(msg, time.Now().Add(REPORT_FOR), nil)
+func (h *Helper) report(msg *apiv1.NodeMessage) {
+	h.deliver(msg, time.Now().Add(REPORT_FOR), nil)
 }
 
 // deliver sends msg on the stream held now, if there is one, and keeps it until the spoke
 // acknowledges it (then calls acked, if not nil) or until, past which the spoke has given up on
 // it. Serve sends it again on each new stream: a message sent on a stream that broke may never
 // have reached the spoke.
-func (a *Agent) deliver(msg *apiv1.NodeMessage, until time.Time, acked func()) {
-	a.mu.Lock()
-	a.seq++
-	msg.SetSeq(a.seq)
-	if a.unacked == nil {
-		a.unacked = map[uint64]*unacked{}
+func (h *Helper) deliver(msg *apiv1.NodeMessage, until time.Time, acked func()) {
+	h.mu.Lock()
+	h.seq++
+	msg.SetSeq(h.seq)
+	if h.unacked == nil {
+		h.unacked = map[uint64]*unacked{}
 	}
-	a.unacked[a.seq] = &unacked{msg: msg, until: until, acked: acked}
-	send := a.send
-	a.mu.Unlock()
+	h.unacked[h.seq] = &unacked{msg: msg, until: until, acked: acked}
+	send := h.send
+	h.mu.Unlock()
 	if send != nil {
 		if err := send(msg); err != nil {
 			log.Debug().Err(err).Uint64("seq", msg.GetSeq()).Msg("report not sent; it is sent again on the next stream")
@@ -676,15 +680,15 @@ func (a *Agent) deliver(msg *apiv1.NodeMessage, until time.Time, acked func()) {
 
 // keptReports are the reports the spoke has not acknowledged, oldest first, to send on a new
 // stream. Those it has given up on are dropped. Called with mu held.
-func (a *Agent) keptReports() []*apiv1.NodeMessage {
+func (h *Helper) keptReports() []*apiv1.NodeMessage {
 	now := time.Now()
-	seqs := slices.Sorted(maps.Keys(a.unacked))
+	seqs := slices.Sorted(maps.Keys(h.unacked))
 	msgs := make([]*apiv1.NodeMessage, 0, len(seqs))
 	for _, seq := range seqs {
-		u := a.unacked[seq]
+		u := h.unacked[seq]
 		if now.After(u.until) {
 			log.Error().Str("operation_id", u.msg.GetOperation().GetId()).Str("checkpoint_id", u.msg.GetCheckpoint().GetId()).Msg("a report never reached the spoke; dropped")
-			delete(a.unacked, seq)
+			delete(h.unacked, seq)
 			continue
 		}
 		msgs = append(msgs, u.msg)
@@ -693,21 +697,21 @@ func (a *Agent) keptReports() []*apiv1.NodeMessage {
 }
 
 // acked forgets the report with seq: the spoke has it.
-func (a *Agent) acked(seq uint64) {
-	a.mu.Lock()
-	u := a.unacked[seq]
-	delete(a.unacked, seq)
-	a.mu.Unlock()
+func (h *Helper) acked(seq uint64) {
+	h.mu.Lock()
+	u := h.unacked[seq]
+	delete(h.unacked, seq)
+	h.mu.Unlock()
 	if u != nil && u.acked != nil {
 		u.acked()
 	}
 }
 
 // sendNow sends msg on the stream held now, if there is one.
-func (a *Agent) sendNow(msg *apiv1.NodeMessage) error {
-	a.mu.Lock()
-	send := a.send
-	a.mu.Unlock()
+func (h *Helper) sendNow(msg *apiv1.NodeMessage) error {
+	h.mu.Lock()
+	send := h.send
+	h.mu.Unlock()
 	if send == nil {
 		return errNotConnected
 	}

@@ -54,9 +54,9 @@ type (
 		// plugin's plugstack.conf line. Can also be set with CEDANA_SLURM_UNPRIVILEGED=1.
 		Unprivileged bool `json:"unprivileged" key:"unprivileged" yaml:"unprivileged" mapstructure:"unprivileged"`
 		// Spoke is the gRPC address (host:port) of the cluster's spoke, which runs on one compute node.
-		// The node agent connects to it for checkpoint requests
+		// The helper connects to it for checkpoint requests
 		Spoke string `json:"spoke" key:"spoke" yaml:"spoke" mapstructure:"spoke"`
-		// SpokeCA is the path of the CA certificate that signed the spoke's. The node agent fetches it
+		// SpokeCA is the path of the CA certificate that signed the spoke's. The helper fetches it
 		// from the spoke, and trusts it once MUNGE says the spoke's root vouched for it
 		SpokeCA string `json:"spoke_ca" key:"spoke_ca" yaml:"spoke_ca" mapstructure:"spoke_ca"`
 		// SpokeAPIPort is the port of the spoke's API (HTTPS, same host as Spoke), which serves its CA
@@ -64,7 +64,7 @@ type (
 		// SpokeDoorPort is the port the spoke serves the registry, storage, telemetry and declarative
 		// restore on (HTTPS, same host as Spoke)
 		SpokeDoorPort string `json:"spoke_door_port" key:"spoke_door_port" yaml:"spoke_door_port" mapstructure:"spoke_door_port"`
-		// Door is the address on the node (host:port) where the node agent serves the spoke's door to
+		// Door is the address on the node (host:port) where the helper serves the spoke's door to
 		// the daemon, which uses it as its connection URL
 		Door string `json:"door" key:"door" yaml:"door" mapstructure:"door"`
 	}

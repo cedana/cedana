@@ -5,7 +5,7 @@
 ######################################
 #
 # A SLURM cluster's Cedana API is its spoke, which runs on one compute node (SLURM_SPOKE_CONTAINER).
-# Every node's agent (cedana-slurm agent) connects to it, and callers prove who they are with
+# Every node's helper (cedana-slurm helper) connects to it, and callers prove who they are with
 # MUNGE: a fresh `munge -s cedana-spoke` credential per request, as the bearer token. Calls here are
 # made from inside the spoke's node, as root, who administers the cluster.
 
@@ -132,8 +132,8 @@ EOF
     debug_log "The spoke answers on $container (${waited}s)"
 }
 
-# Waits until the agent of every compute node is connected to the spoke.
-wait_for_slurm_agents() {
+# Waits until the helper of every compute node is connected to the spoke.
+wait_for_slurm_helpers() {
     local timeout="${1:-120}" c node waited=0 missing
     while [ "$waited" -lt "$timeout" ]; do
         missing=""
@@ -147,7 +147,7 @@ wait_for_slurm_agents() {
         sleep 3
         waited=$((waited + 3))
     done
-    error_log "The agents of$missing did not connect to the spoke within ${timeout}s"
+    error_log "The helpers of$missing did not connect to the spoke within ${timeout}s"
     slurm_spoke_api GET /nodes || true
     for c in $(_slurm_compute_containers); do
         docker exec "$c" tail -30 /var/log/cedana-slurm.log 2>/dev/null || true
@@ -180,7 +180,7 @@ slurm_spoke_api() {
 }
 
 # Asks the spoke to checkpoint a job, and prints the operation's id. A job is checkpointable once
-# its monitor has registered with its node's agent, a moment after it starts: until then the spoke
+# its monitor has registered with its node's helper, a moment after it starts: until then the spoke
 # refuses, so this retries for a while.
 checkpoint_slurm_job() {
     local job="$1" deadline=$((SECONDS + ${2:-60})) out

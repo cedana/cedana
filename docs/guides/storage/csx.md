@@ -5,7 +5,7 @@ The **storage/csx** plugin lets the Cedana daemon checkpoint and restore through
 
 ## Prerequisites
 
-1. A connection to a spoke, which released plugins come through (see [authentication](../../get-started/authentication.md)): on Kubernetes the chart sets it, on SLURM and a single machine the node agent.
+1. A connection to a spoke, which released plugins come through (see [authentication](../../get-started/authentication.md)): on Kubernetes the chart sets it, on SLURM and a single machine the helper.
 2. Install the **storage/csx** plugin with `sudo cedana plugin install storage/csx`.
 3. Install the **csx** binary with `sudo cedana plugin install csx`.
 4. Ensure the Cedana daemon is running. See [installation](../../get-started/installation.md).

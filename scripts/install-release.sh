@@ -197,7 +197,7 @@ fi
 
 # Not the connection, whose token is root's: every user can read config.json. An earlier install's
 # is cleared from it. Root alone reads door.env, which the daemon's service and plugin installs take
-# the connection from; on a single machine the node agent writes it, below.
+# the connection from; on a single machine the helper writes it, below.
 if [[ "$MACHINE" != "1" ]]; then
     mkdir -p /etc/cedana
     (umask 077 && printf 'CEDANA_CONNECTION_URL=%s\nCEDANA_CONNECTION_AUTH_TOKEN=%s\n' \
@@ -209,26 +209,26 @@ version=$(env -u CEDANA_CONNECTION_URL -u CEDANA_CONNECTION_AUTH_TOKEN \
 echo "Installed Cedana version $version"
 
 if [[ "$MACHINE" == "1" ]]; then
-    # The node agent first: what follows reaches the spoke through its door, with its token.
-    cat <<UNIT >/etc/systemd/system/cedana-machine-agent.service
+    # The helper first: what follows reaches the spoke through its door, with its token.
+    cat <<UNIT >/etc/systemd/system/cedana-machine-helper.service
 [Unit]
-Description=Cedana node agent
+Description=Cedana helper
 After=cedana-spoke.service
 
 [Service]
-ExecStart=$APP_PATH machine agent
+ExecStart=$APP_PATH machine helper
 User=root
 Restart=always
 RestartSec=5
-StandardOutput=append:/var/log/cedana-machine-agent.log
-StandardError=append:/var/log/cedana-machine-agent.log
+StandardOutput=append:/var/log/cedana-machine-helper.log
+StandardError=append:/var/log/cedana-machine-helper.log
 
 [Install]
 WantedBy=multi-user.target
 UNIT
     systemctl daemon-reload
-    systemctl enable --quiet cedana-machine-agent.service
-    systemctl restart cedana-machine-agent.service
+    systemctl enable --quiet cedana-machine-helper.service
+    systemctl restart cedana-machine-helper.service
     for _ in $(seq 30); do
         [[ -s /etc/cedana/door.env ]] && break
         sleep 1
@@ -241,6 +241,6 @@ UNIT
     $APP_PATH plugin install ${CEDANA_PLUGINS:-criu}
     $APP_PATH machine setup
     # It says hello again, now with the daemon's components.
-    systemctl restart cedana-machine-agent.service
+    systemctl restart cedana-machine-helper.service
     echo "This machine is a Cedana cluster of one node. Its UI: ssh -L 3000:localhost:3000 <this machine>, then http://localhost:3000; sign in with the token of: cedana machine session"
 fi

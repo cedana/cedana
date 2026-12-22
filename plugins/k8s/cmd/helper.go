@@ -18,11 +18,11 @@ import (
 
 	"github.com/cedana/cedana/pkg/client"
 	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/pkg/helper"
 	"github.com/cedana/cedana/pkg/metrics"
-	"github.com/cedana/cedana/pkg/nodeagent"
 	"github.com/cedana/cedana/pkg/script"
 	"github.com/cedana/cedana/pkg/version"
-	"github.com/cedana/cedana/plugins/k8s/internal/agent"
+	k8s_helper "github.com/cedana/cedana/plugins/k8s/internal/helper"
 	k8scripts "github.com/cedana/cedana/plugins/k8s/scripts"
 	"github.com/cedana/cedana/scripts"
 	"github.com/rs/zerolog"
@@ -135,7 +135,7 @@ var setupCmd = &cobra.Command{
 	},
 }
 
-// serveDoor serves the spoke's door on the node (see nodeagent.Door), and makes it the connection of
+// serveDoor serves the spoke's door on the node (see helper.Door), and makes it the connection of
 // this process and of what setup installs and starts: the plugin install and the host's config
 // take it from the environment. Returns once the spoke answers through it, as setup needs the door.
 func serveDoor(ctx context.Context) (*http.Server, error) {
@@ -147,12 +147,12 @@ func serveDoor(ctx context.Context) (*http.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	token, err := nodeagent.DoorToken(agent.DOOR_TOKEN_PATH)
+	token, err := helper.DoorToken(k8s_helper.DOOR_TOKEN_PATH)
 	if err != nil {
 		listener.Close()
 		return nil, fmt.Errorf("keep the door's token: %w", err)
 	}
-	door := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: nodeagent.Door(net.JoinHostPort(host, config.Global.K8s.SpokeDoorPort), config.Global.K8s.SpokeCA, agent.PodToken, nil, token)}
+	door := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: helper.Door(net.JoinHostPort(host, config.Global.K8s.SpokeDoorPort), config.Global.K8s.SpokeCA, k8s_helper.PodToken, nil, token)}
 	go door.Serve(listener)
 
 	config.Global.Connection.URL = "http://" + config.Global.K8s.Door
@@ -306,7 +306,7 @@ func runHelper(ctx context.Context) {
 	log.Info().Str("spoke", config.Global.K8s.Spoke).Msgf("starting helper")
 
 	wg := &sync.WaitGroup{}
-	wg.Go(func() { superviseAgent(ctx) })
+	wg.Go(func() { superviseHelper(ctx) })
 	wg.Go(func() { tailDaemonLogs(ctx) })
 
 	<-ctx.Done()
@@ -320,21 +320,21 @@ func runHelper(ctx context.Context) {
 	wg.Wait()
 }
 
-// superviseAgent keeps this node connected to its cluster's spoke until ctx is done.
-func superviseAgent(ctx context.Context) {
+// superviseHelper keeps this node connected to its cluster's spoke until ctx is done.
+func superviseHelper(ctx context.Context) {
 	if config.Global.K8s.Spoke == "" {
 		log.Warn().Msg("no spoke configured (k8s.spoke): this node takes no checkpoint requests")
 		return
 	}
-	a, err := agent.New(cedana, containerdAddress)
+	h, err := k8s_helper.New(cedana, containerdAddress)
 	if err != nil {
 		log.Error().Err(err).Msg("this node's name is not known: it takes no checkpoint requests")
 		return
 	}
-	a.Upgrade = upgrade
-	a.Release = func() string { return keptRelease().GetVersion() }
-	go a.Restores(ctx)
-	a.Supervise(ctx, config.Global.K8s.Spoke, config.Global.K8s.SpokeCA)
+	h.Upgrade = upgrade
+	h.Release = func() string { return keptRelease().GetVersion() }
+	go h.Restores(ctx)
+	h.Supervise(ctx, config.Global.K8s.Spoke, config.Global.K8s.SpokeCA)
 }
 
 // tailDaemonLogs prints the daemon's logs until ctx is done, reopening the
