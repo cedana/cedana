@@ -29,7 +29,7 @@ slurm_spoke_address() {
     echo "$(slurm_spoke_container):$SLURM_SPOKE_GRPC_PORT"
 }
 
-# Starts the spoke on its node as a service, unenrolled: it serves this cluster alone. The binary
+# Installs the spoke on its node and starts it as a service, unenrolled: it serves this cluster alone. The binary
 # comes from CEDANA_SPOKE_BIN, or else is taken out of the propagator image CEDANA_SPOKE_IMAGE.
 # With CEDANA_UI_IMAGE, it also serves the UI's files, taken out of that cedana-ui image.
 start_slurm_spoke() {
@@ -51,7 +51,6 @@ start_slurm_spoke() {
         return 1
     fi
 
-    local ui_flag=""
     if [ -n "${CEDANA_UI_IMAGE:-}" ]; then
         local id ui
         ui="$(mktemp -d)"
@@ -64,26 +63,44 @@ start_slurm_spoke() {
             error_log "Could not take the UI out of $CEDANA_UI_IMAGE"
             return 1
         }
-        ui_flag="--ui-dir=$SLURM_SPOKE_UI_DIR --ui-listen=127.0.0.1:$SLURM_SPOKE_UI_PORT"
     fi
 
-    info_log "Starting the spoke on $container..."
     docker cp "$spoke" "$container:/usr/local/sbin/cedana-spoke" &&
         docker exec "$container" chmod 0755 /usr/local/sbin/cedana-spoke || {
         error_log "Could not install the spoke on $container"
         return 1
     }
-    docker exec -e STORAGE="$SLURM_SPOKE_STORAGE" -e HOST="$container" -e PORT="$SLURM_SPOKE_GRPC_PORT" -e UI="$ui_flag" \
+    run_slurm_spoke
+}
+
+# Runs the spoke installed on its node, in place of the one running there: with the storage
+# SLURM_SPOKE_STORAGE and, given an enrollment token, enrolled with Cedana Cloud (cloud.bash).
+#   run_slurm_spoke [enrollment token] [cluster name]
+# shellcheck disable=SC2120 # the cedana:// tests pass them
+run_slurm_spoke() {
+    local container
+    container="$(slurm_spoke_container)"
+    info_log "Starting the spoke on $container..."
+    docker exec -e STORAGE="$SLURM_SPOKE_STORAGE" -e HOST="$container" -e PORT="$SLURM_SPOKE_GRPC_PORT" \
+        -e UI_DIR="$SLURM_SPOKE_UI_DIR" -e UI_LISTEN="127.0.0.1:$SLURM_SPOKE_UI_PORT" -e TOKEN="${1:-}" -e NAME="${2:-}" -e CLOUD="${CEDANA_CLOUD_URL:-}" \
         "$container" bash -c '
         set -euo pipefail
         mkdir -p /etc/cedana
+        UI="" ENROLL=""
+        [ -d "$UI_DIR" ] && UI="--ui-dir=$UI_DIR --ui-listen=$UI_LISTEN"
+        if [ -n "$TOKEN" ]; then
+            (umask 077 && printf "%s" "$TOKEN" >/etc/cedana/enrollment-token)
+            ENROLL="--cloud=$CLOUD --enrollment-token-file=/etc/cedana/enrollment-token --cluster-name=$NAME"
+        else
+            rm -f /etc/cedana/enrollment-token /var/lib/cedana-spoke/credential.json
+        fi
         cat >/etc/systemd/system/cedana-spoke.service <<EOF
 [Unit]
 Description=Cedana spoke
 After=network-online.target munge.service
 
 [Service]
-ExecStart=/usr/local/sbin/cedana-spoke --platform=slurm --grpc-listen=:${PORT} --host-names=${HOST} --storage=${STORAGE} ${UI}
+ExecStart=/usr/local/sbin/cedana-spoke --platform=slurm --grpc-listen=:${PORT} --host-names=${HOST} --storage=${STORAGE} ${ENROLL} ${UI}
 User=root
 Restart=always
 RestartSec=5
@@ -231,10 +248,29 @@ wait_for_slurm_fallback() {
     return 1
 }
 
+# Calls a node's door on a file of Cedana Cloud's storage, as root, and prints the answer.
+#   slurm_cloud_file <upload|download|delete> <path>
+slurm_cloud_file() {
+    # shellcheck disable=SC2016 # expanded by the node's shell
+    docker exec -e ACTION="$1" -e FILE="${2#cedana://}" "$(slurm_spoke_container)" bash -c '
+        . /etc/cedana/door.env
+        curl -sSf -X POST "$CEDANA_CONNECTION_URL/v1/storage/files:$ACTION" -H "Authorization: Bearer $CEDANA_CONNECTION_AUTH_TOKEN" \
+            -H "Content-Type: application/json" -d "{\"path\": \"$FILE\"}"'
+}
+
+# Prints where a checkpoint's dump is.
+slurm_checkpoint_path() {
+    slurm_spoke_api GET "/checkpoints/$1" | jq -er '.tasks[0].path'
+}
+
 # Breaks a checkpoint's dump in the nodes' storage, keeping its manifest, so the spoke still places
 # its restore and the engine's restore of it fails.
 break_slurm_checkpoint() {
     local id="$1" c broken=0
+    if [[ "$SLURM_SPOKE_STORAGE" == cedana://* ]]; then
+        slurm_cloud_file delete "$(slurm_checkpoint_path "$id")" >/dev/null
+        return
+    fi
     for c in $(_slurm_compute_containers); do
         # shellcheck disable=SC2016 # expanded by the node's shell
         docker exec -e STORAGE="$SLURM_SPOKE_STORAGE" -e ID="$id" "$c" bash -c '

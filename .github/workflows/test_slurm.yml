@@ -73,6 +73,10 @@ env:
   AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
   AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
   AWS_REGION: ${{ vars.AWS_REGION }}
+  CEDANA_CLOUD_URL: ${{ vars.CEDANA_CLOUD_URL }}
+  CEDANA_CLOUD_TOKEN_URL: ${{ vars.CEDANA_CLOUD_TOKEN_URL }}
+  CEDANA_CLOUD_CLIENT_ID: ${{ secrets.CEDANA_CLOUD_CLIENT_ID }}
+  CEDANA_CLOUD_CLIENT_SECRET: ${{ secrets.CEDANA_CLOUD_CLIENT_SECRET }}
   FORMATTER: junit
   TERM: dumb
   RETRIES: 1 # some tests are still flaky
@@ -549,6 +553,7 @@ jobs:
           sudo cp ./cedana /usr/local/bin/cedana
           sudo -E cedana plugin install criu
           sudo -E cedana plugin install runc
+          sudo -E cedana plugin install storage/cedana
           if [ "$GPU" = "true" ]; then
             sudo -E cedana plugin install gpu
           fi

@@ -7,7 +7,6 @@ CEDANA_PLUGINS_CRIU_VERSION=${CEDANA_PLUGINS_CRIU_VERSION:-"latest"}
 CEDANA_PLUGINS_SLURM_WLM_VERSION=${CEDANA_PLUGINS_SLURM_WLM_VERSION:-"latest"}
 CEDANA_PLUGINS_GPU_VERSION=${CEDANA_PLUGINS_GPU_VERSION:-"latest"}
 CEDANA_PLUGINS_STREAMER_VERSION=${CEDANA_PLUGINS_STREAMER_VERSION:-"latest"}
-CEDANA_CHECKPOINT_DIR=${CEDANA_CHECKPOINT_DIR:-"/tmp"}
 CEDANA_CHECKPOINT_STREAMS=${CEDANA_CHECKPOINT_STREAMS:-0}
 
 # Detect the SLURM version string installed on this machine (e.g. "25.11.5").
@@ -75,20 +74,11 @@ else
     PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE gpu"
 fi
 
-# Try to load values from /etc/cedana/config.json if they're not set in environment
-if [[ -f "/etc/cedana/config.json" ]]; then
-    if command -v jq &>/dev/null; then
-        # Use jq if available
-        [[ -z "${CEDANA_CHECKPOINT_DIR:-}" ]] && CEDANA_CHECKPOINT_DIR=$(jq -r '.checkpoint.dir // empty' /etc/cedana/config.json 2>/dev/null || true)
-    else
-        # Fallback to grep if jq is not available. Newlines are stripped so both
-        # pretty-printed and minified JSON work, and the [^{}]* bound keeps the
-        # match inside the "checkpoint" object.
-        [[ -z "${CEDANA_CHECKPOINT_DIR:-}" ]] && CEDANA_CHECKPOINT_DIR=$(tr -d '\n' </etc/cedana/config.json | grep -oP '"checkpoint"\s*:\s*\{[^{}]*"dir"\s*:\s*"\K[^"]*' | head -1 || true)
-    fi
-else
-    # avoid unbound var errors
-    export CEDANA_CHECKPOINT_DIR="${CEDANA_CHECKPOINT_DIR:-}"
+# Where checkpoints are kept, from the config when the environment doesn't say (setup run again).
+# Newlines are stripped so both pretty-printed and minified JSON work, and the [^{}]* bound keeps
+# the match inside the "checkpoint" object.
+if [[ -z "${CEDANA_CHECKPOINT_DIR:-}" ]]; then
+    CEDANA_CHECKPOINT_DIR=$(tr -d '\n' 2>/dev/null </etc/cedana/config.json | grep -oP '"checkpoint"\s*:\s*\{[^{}]*"dir"\s*:\s*"\K[^"]*' | head -1 || true)
 fi
 
 # check if a storage plugin is required
