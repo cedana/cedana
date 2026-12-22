@@ -8,10 +8,11 @@ If you're using Cedana on an Amazon EKS cluster, you'll likely get higher perfor
 
 ## Prerequisites
 
-1. An enrolled Kubernetes or SLURM cluster, or [single machine](../../get-started/installation.md#a-single-machine-as-a-cluster), whose nodes get access through the spoke and need no credential configured. The files themselves don't pass through the spoke: for each file (each part, when uploading a large one) Cedana Cloud gives the node a link that works for 15 minutes, and the node uploads or downloads it directly, so nodes need outbound HTTPS to Amazon S3. On SLURM a job is restored as its user, who gets links only to the files of a checkpoint they may restore. Cedana Storage does not work with the daemon on its own.
-2. Install the **storage/cedana** plugin with `sudo cedana plugin install storage/cedana`.
-3. Ensure the daemon is running, see [installation](../../get-started/installation.md).
-4. Do a health check to ensure the plugin is ready, see [health checks](../../get-started/health.md).
+1. An agreement with Cedana that includes `storage` (the Cedana UI's Billing page lists what yours includes). Without it a checkpoint to `cedana://` is refused before the workload is touched, and a daemon asked directly fails as it stores the checkpoint; checkpoints already there can still be restored, listed and deleted.
+2. An enrolled Kubernetes or SLURM cluster, or [single machine](../../get-started/installation.md#a-single-machine-as-a-cluster), whose nodes get access through the spoke and need no credential configured. The files themselves don't pass through the spoke: for each file (each part, when uploading a large one) Cedana Cloud gives the node a link that works for 15 minutes, and the node uploads or downloads it directly, so nodes need outbound HTTPS to Amazon S3. On SLURM a job is restored as its user, who gets links only to the files of a checkpoint they may restore. Cedana Storage does not work with the daemon on its own.
+3. Install the **storage/cedana** plugin with `sudo cedana plugin install storage/cedana`.
+4. Ensure the daemon is running, see [installation](../../get-started/installation.md).
+5. Do a health check to ensure the plugin is ready, see [health checks](../../get-started/health.md).
 
 ## Checkpoint
 
