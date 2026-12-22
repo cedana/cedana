@@ -13,7 +13,9 @@ import (
 	"maps"
 	"math/rand/v2"
 	"os"
+	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -74,9 +76,10 @@ type Agent struct {
 	Upgrade func(ctx context.Context, work *apiv1.ReleaseWork) error
 	Release func() string
 
-	send           func(*apiv1.NodeMessage) error // of the stream held now, one message at a time; nil between streams
-	mu             sync.Mutex                     // guards all below but telling; not held while sending
-	telling        sync.Mutex                     // the spoke hears what the node can checkpoint in order; taken before mu
+	listGPUs       func(context.Context) ([]*apiv1.Gpu, error) // nvidiaGPUs when nil
+	send           func(*apiv1.NodeMessage) error              // of the stream held now, one message at a time; nil between streams
+	mu             sync.Mutex                                  // guards all below but telling; not held while sending
+	telling        sync.Mutex                                  // the spoke hears what the node can checkpoint in order; taken before mu
 	cancels        map[string]context.CancelCauseFunc
 	checkpointable []string // what the node last said it can checkpoint; nil when its platform does not say
 	seq            uint64   // of the last report
@@ -158,11 +161,15 @@ func (a *Agent) Supervise(ctx context.Context, address, caPath string) {
 // as the spoke waits for a node before it gives the operation up.
 const REPORT_FOR = 10 * time.Minute
 
+// How often a node without GPUs looks again, for a driver that was not loaded yet.
+const GPUS_AGAIN = 5 * time.Minute
+
 // Serve says hello, sends again every report the spoke has not acknowledged, and then does the
 // work that arrives, until recv fails. It does not wait for work in flight: that goes on, under
 // ctx, and reports on the stream held when it ends.
 func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, recv func() (*apiv1.Work, error)) error {
-	if err := send(apiv1.NodeMessage_builder{Hello: a.hello(ctx)}.Build()); err != nil {
+	hello := a.hello(ctx)
+	if err := send(apiv1.NodeMessage_builder{Hello: hello}.Build()); err != nil {
 		return err
 	}
 	log.Info().Str("node", a.Node).Msg("connected to the spoke")
@@ -201,6 +208,9 @@ func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, 
 	// listing on a new stream where an earlier page might have been lost.
 	storageCtx, stopStorage := context.WithCancel(ctx)
 	defer stopStorage()
+	if len(hello.GetGpus()) == 0 {
+		go a.tellGPUs(storageCtx, GPUS_AGAIN)
+	}
 	for _, msg := range again {
 		if err := send(msg); err != nil {
 			return err
@@ -249,11 +259,76 @@ func (a *Agent) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error, 
 	}
 }
 
+// gpus are the node's NVIDIA GPUs, none when its driver doesn't answer.
+func (a *Agent) gpus(ctx context.Context) []*apiv1.Gpu {
+	list := a.listGPUs
+	if list == nil {
+		list = nvidiaGPUs
+	}
+	gpus, err := list(ctx)
+	if err != nil {
+		log.Warn().Err(err).Msg("could not list the node's GPUs")
+	}
+	return gpus
+}
+
+// tellGPUs says hello again once the node's GPUs can be listed, for a driver that loads after the
+// agent starts: the spoke meters their memory from it.
+func (a *Agent) tellGPUs(ctx context.Context, every time.Duration) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if len(a.gpus(ctx)) == 0 {
+			continue
+		}
+		if err := a.sendNow(apiv1.NodeMessage_builder{Hello: a.hello(ctx)}.Build()); err != nil {
+			log.Warn().Err(err).Msg("the spoke was not told the node's GPUs; it hears them on the next stream")
+		}
+		return
+	}
+}
+
+// nvidiaGPUs lists the GPUs nvidia-smi shows; none on a node without it.
+func nvidiaGPUs(ctx context.Context) ([]*apiv1.Gpu, error) {
+	if _, err := exec.LookPath("nvidia-smi"); err != nil {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=name,memory.total,uuid", "--format=csv,noheader,nounits").Output()
+	if err != nil {
+		return nil, fmt.Errorf("nvidia-smi: %w", err)
+	}
+	return parseGPUs(string(out)), nil
+}
+
+// parseGPUs reads nvidia-smi's "name, MiB, uuid" lines. One without a memory size is left out: the
+// spoke then counts the node as unmetered instead of metering it as nothing.
+func parseGPUs(out string) (gpus []*apiv1.Gpu) {
+	for line := range strings.Lines(out) {
+		f := strings.Split(line, ",")
+		if len(f) != 3 {
+			continue
+		}
+		mib, err := strconv.ParseInt(strings.TrimSpace(f[1]), 10, 64)
+		if err != nil || mib <= 0 {
+			continue
+		}
+		gpus = append(gpus, apiv1.Gpu_builder{Model: strings.TrimSpace(f[0]), MemoryBytes: mib << 20, Uuid: strings.TrimSpace(f[2])}.Build())
+	}
+	return gpus
+}
+
 // hello is what the node says of itself to the spoke.
 func (a *Agent) hello(ctx context.Context) *apiv1.NodeHello {
 	h := apiv1.NodeHello_builder{
 		Node: a.Node, Versions: map[string]string{"cedana": version.Version}, Parts: a.parts(ctx), RestoreReports: true,
-		Upgrades: a.Upgrade != nil,
+		Upgrades: a.Upgrade != nil, Gpus: a.gpus(ctx),
 	}.Build()
 	if a.Release != nil {
 		h.SetRelease(a.Release())

@@ -311,3 +311,27 @@ func TestRelease(t *testing.T) {
 	close(s.stop)
 	<-done
 }
+
+func TestTellGPUs(t *testing.T) {
+	calls := 0
+	a := &Agent{Daemon: noStorage{}, Node: "n1", listGPUs: func(context.Context) ([]*apiv1.Gpu, error) {
+		if calls++; calls == 1 {
+			return nil, errors.New("the driver is not loaded yet")
+		}
+		return parseGPUs("NVIDIA A100-SXM4-80GB, 81920, GPU-1\n"), nil
+	}}
+	sent := make(chan *apiv1.NodeMessage, 1)
+	a.send = func(msg *apiv1.NodeMessage) error { sent <- msg; return nil }
+	a.tellGPUs(t.Context(), time.Millisecond)
+	gpus := (<-sent).GetHello().GetGpus()
+	if len(gpus) != 1 || gpus[0].GetMemoryBytes() != 80<<30 {
+		t.Errorf("the hello has the GPUs once the driver answers: %v", gpus)
+	}
+}
+
+func TestParseGPUs(t *testing.T) {
+	got := parseGPUs("NVIDIA A10G, 23028, GPU-a\nNVIDIA A10G, [N/A], GPU-b\nNo devices were found\n")
+	if len(got) != 1 || got[0].GetModel() != "NVIDIA A10G" || got[0].GetMemoryBytes() != 23028<<20 || got[0].GetUuid() != "GPU-a" {
+		t.Errorf("parseGPUs = %v", got)
+	}
+}
