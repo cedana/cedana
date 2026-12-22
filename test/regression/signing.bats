@@ -150,6 +150,30 @@ teardown_file() {
 }
 
 # bats test_tags=restore
+@test "restore refuses a signed checkpoint that another user can change" {
+    setpriv --reuid nobody --regid "$(id -g nobody)" --clear-groups sh -c 'while true; do date; sleep 1; done' &
+    pid=$!
+    name=$(unix_nano)
+
+    cedana dump process $pid --name "$name" --dir /tmp --compression none
+
+    # A signed dump leaves the checkpoint root's, whoever the process ran as
+    run find "/tmp/$name" ! -user root
+    assert_output ""
+
+    chown nobody "/tmp/$name"
+
+    run cedana restore process --path "/tmp/$name"
+    assert_failure
+    assert_output --partial "is not a directory only root can change"
+
+    run ps --pid $pid
+    assert_failure
+
+    rm -rf "/tmp/$name"
+}
+
+# bats test_tags=restore
 @test "restore refuses an unsigned checkpoint" {
     "$WORKLOADS"/date-loop.sh &
     pid=$!

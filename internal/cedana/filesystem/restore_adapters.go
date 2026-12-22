@@ -34,6 +34,7 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 		path := req.GetPath()
 
 		var isDir bool
+		var extracted bool // from an archive, to a temporary directory
 		var imagesDirectory string
 
 		path, cleanup, err := storage.ReadPath(ctx, path)
@@ -64,6 +65,7 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 			profiling.AddIO(ctx, size)
 		} else {
 			// Create a temporary directory for the restore
+			extracted = true
 			imagesDirectory = filepath.Join(os.TempDir(), fmt.Sprintf("restore-%d", time.Now().UnixNano()))
 
 			if err := os.Mkdir(imagesDirectory, DUMP_DIR_PERMS); err != nil {
@@ -111,20 +113,22 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 
 		// Nothing has read the checkpoint's contents yet
 		if mode := config.Global.Checkpoint.Signing; mode == "warn" || mode == "require" {
-			// A dump directory belongs to the dumped process's user, who could change a file
-			// between the check below and its use, also through a descriptor opened earlier.
-			if !rootOnly(imagesDirectory) {
-				log.Info().Str("path", imagesDirectory).Msg("checkpoint is writable by others than root, verifying and restoring from a private copy")
-				private, err := privateCopy(imagesDirectory)
-				defer os.RemoveAll(private)
-				if err != nil {
-					return nil, status.Errorf(codes.Internal, "failed to copy checkpoint: %v", err)
-				}
-				imagesDirectory = private
+			// Whoever else can write to the checkpoint could change a file between its check
+			// and its use. A signed dump leaves it root's (makeRootOnly); one extracted above
+			// is as its archive had it, in a directory of the daemon's own.
+			var signed *manifest.Manifest
+			var err error
+			if extracted {
+				err = makeRootOnly(imagesDirectory)
 			}
-			// An incremental GPU checkpoint is restored on top of the ones before it, which stay
-			// where they were dumped: those are verified as well
-			signed, err := manifest.VerifyChain(imagesDirectory, config.Global.Checkpoint.TrustedKeys, true, rootOnly)
+			if err == nil && !rootOnly(imagesDirectory) {
+				err = fmt.Errorf("checkpoint %s is not a directory only root can change", imagesDirectory)
+			}
+			if err == nil {
+				// An incremental GPU checkpoint is restored on top of the ones before it, which
+				// stay where they were dumped: those are verified as well
+				signed, err = manifest.VerifyChain(imagesDirectory, config.Global.Checkpoint.TrustedKeys, true, rootOnly)
+			}
 			if err == nil {
 				ctx = context.WithValue(ctx, keys.GPU_EXPECTED_FILES_CONTEXT_KEY, signed.GPUFiles)
 				log.Info().Str("name", signed.Name).Str("host", signed.Host).Time("created", signed.Created).Msg("checkpoint signature verified")
@@ -157,18 +161,6 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 
 		return next(ctx, opts, resp, req)
 	}
-}
-
-// privateCopy copies the checkpoint in dir to a new directory that only root can change,
-// for the caller to remove. A link is copied as a link, to the same target (storage that
-// keeps a checkpoint's files elsewhere leaves links, and so does CRIU, to the parent):
-// manifest.Verify judges it in the copy as it would in dir.
-func privateCopy(dir string) (string, error) {
-	private, err := os.MkdirTemp("", "restore-verified-")
-	if err != nil {
-		return "", err
-	}
-	return private, os.CopyFS(private, os.DirFS(dir))
 }
 
 // rootOnly reports whether only root can change the checkpoint in dir: the directory (see

@@ -3,6 +3,7 @@ package filesystem
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -34,38 +35,44 @@ func TestRootOnly(t *testing.T) {
 	}
 }
 
-// A checkpoint whose storage keeps its files elsewhere holds links: the private copy a
-// verified restore is made from must hold the same links, not fail on them.
-func TestPrivateCopyKeepsLinks(t *testing.T) {
+// A signed dump gives the checkpoint to root, links as links: storage that keeps a
+// checkpoint's files elsewhere leaves links, and their targets are that storage's.
+func TestMakeRootOnly(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("only root can give files to root")
+	}
 	dir := t.TempDir()
+	os.Chmod(dir, 0o755)
+	for parent := filepath.Dir(dir); parent != os.TempDir() && parent != "/"; parent = filepath.Dir(parent) {
+		os.Chmod(parent, 0o755)
+	}
 	backing := filepath.Join(t.TempDir(), "gpu-mem-0-0")
-	if err := os.WriteFile(backing, []byte("memory"), 0o600); err != nil {
-		t.Fatal(err)
+	os.WriteFile(backing, []byte("memory"), 0o666)
+	os.Chmod(backing, 0o666)
+	os.Chown(backing, 1000, 1000)
+	os.Symlink(backing, filepath.Join(dir, "gpu-mem-0-0"))
+	os.Mkdir(filepath.Join(dir, "sub"), 0o777)
+	for _, name := range []string{"pages-1.img", "sub/gpu-meta"} {
+		os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o666)
+		os.Chmod(filepath.Join(dir, name), 0o666)
+		os.Chown(filepath.Join(dir, name), 1000, 1000)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "inventory.img"), []byte("image"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	links := map[string]string{"gpu-mem-0-0": backing, "parent": "../before"}
-	for name, target := range links {
-		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
-			t.Fatal(err)
-		}
+	os.Chown(dir, 1000, 1000)
+	if rootOnly(dir) {
+		t.Fatal("a checkpoint of another user counts as root-only")
 	}
 
-	private, err := privateCopy(dir)
-	defer os.RemoveAll(private)
-	if err != nil {
-		t.Fatalf("a checkpoint with links was not copied: %v", err)
+	if err := makeRootOnly(dir); err != nil {
+		t.Fatal(err)
 	}
-	for name, target := range links {
-		if got, err := os.Readlink(filepath.Join(private, name)); err != nil || got != target {
-			t.Errorf("%s: copied as a link to %q (%v), not to %q", name, got, err, target)
-		}
+	if !rootOnly(dir) {
+		t.Fatal("the checkpoint is not root-only")
 	}
-	if data, err := os.ReadFile(filepath.Join(private, "gpu-mem-0-0")); err != nil || string(data) != "memory" {
-		t.Errorf("the linked file reads %q through the copy: %v", data, err)
+	if info, _ := os.Stat(filepath.Join(dir, "pages-1.img")); info.Mode().Perm() != 0o644 {
+		t.Errorf("pages-1.img is left %v", info.Mode().Perm())
 	}
-	if data, _ := os.ReadFile(filepath.Join(private, "inventory.img")); string(data) != "image" {
-		t.Errorf("inventory.img was copied as %q", data)
+	info, _ := os.Stat(backing)
+	if info.Sys().(*syscall.Stat_t).Uid != 1000 || info.Mode().Perm() != 0o666 {
+		t.Error("the target of a link was changed")
 	}
 }

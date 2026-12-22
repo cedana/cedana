@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,6 +116,11 @@ func DumpFilesystem(next types.Dump) types.Dump {
 			key := config.Global.Checkpoint.SigningKey
 			if key == "" {
 				return nil
+			}
+			// The job's user owns what its GPU controller wrote. A restore verifies only a
+			// checkpoint that nobody but root can change after its signature is checked.
+			if err := makeRootOnly(imagesDirectory); err != nil {
+				return fmt.Errorf("failed to give checkpoint to root: %w", err)
 			}
 			if err := manifest.Sign(imagesDirectory, req.Name, key, gpuDump.Wait()); err != nil {
 				return fmt.Errorf("failed to sign checkpoint: %w", err)
@@ -268,4 +274,23 @@ func isFuseFS(path string, stat bool) (bool, error) {
 	}
 
 	return false, nil
+}
+
+// makeRootOnly gives the checkpoint in dir, and everything in it, to root, writable by root
+// alone. A link is given as a link: its target is not touched. The directories above dir are
+// whoever set checkpoint.dir's to keep.
+func makeRootOnly(dir string) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := os.Lchown(path, 0, 0); err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil || info.Mode()&fs.ModeSymlink != 0 || info.Mode().Perm()&0o022 == 0 {
+			return err
+		}
+		return os.Chmod(path, info.Mode().Perm()&^0o022)
+	})
 }

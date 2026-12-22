@@ -74,6 +74,10 @@ gpu_mem_file() {
     assert_exists "$mem"
     assert_exists "$(dirname "$mem")/sha256.$(basename "$mem")"
 
+    # The controller's files too are left root's, for a restore to verify where they are
+    run find "/tmp/$name" ! -user root
+    assert_output ""
+
     # The daemon signed the controller's hashes of the file, in place of hashing it again
     run grep -c '"hashed_by"' "/tmp/$name/cedana-manifest.json"
     assert_success
