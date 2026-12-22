@@ -23,7 +23,8 @@ type Storage interface {
 }
 
 // Tiers of checkpoint storage, lowest to highest. A storage plugin declares its own as its
-// StorageTier. Memory and local disk are on the machine that wrote a dump alone.
+// StorageTier. Memory and local disk are on the machine that wrote a dump alone; NFS stands for
+// every filesystem that machines share.
 const (
 	TierMemory    = "memory"
 	TierLocalDisk = "local_disk"
