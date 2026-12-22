@@ -271,20 +271,8 @@ var destroyCmd = &cobra.Command{
 	Use:   "destroy",
 	Short: "Destroy and cleanup cedana on host",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		ctx, cancel := context.WithCancel(cmd.Context())
-		wg := &sync.WaitGroup{}
-
-		defer func() {
-			cancel()
-			wg.Wait()
-		}()
-
-		if config.Global.Metrics {
-			metrics.Init(ctx, wg, "cedana-helper", version.Version)
-		}
-
 		err := script.Run(
-			log.With().Str("operation", "destroy").Logger().Level(zerolog.DebugLevel).WithContext(ctx),
+			log.With().Str("operation", "destroy").Logger().Level(zerolog.DebugLevel).WithContext(cmd.Context()),
 			script.Chroot("/host", scripts.ResetService),
 			k8scripts.Uninstall,
 		)

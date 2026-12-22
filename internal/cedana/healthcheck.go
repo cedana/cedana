@@ -10,6 +10,7 @@ import (
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/internal/cedana/criu"
 	"github.com/cedana/cedana/internal/cedana/streamer"
+	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/plugins"
@@ -104,6 +105,10 @@ func (s *Cedana) pluginChecklist() types.Checklist {
 	// Add health checks from other plugins
 	features.HealthChecks.IfAvailable(func(Name string, pluginChecks types.Checks) error {
 		pluginChecks.Name = Name
+		// Storage that checkpoints don't go to has no configuration to check
+		if scheme, ok := strings.CutPrefix(Name, "storage/"); ok && !strings.HasPrefix(config.Global.Checkpoint.Dir, scheme+"://") {
+			pluginChecks.List = nil
+		}
 		pluginChecks.List = slices.Insert(pluginChecks.List, 0, checkPluginVersion(s.plugins, Name))
 		checklist = append(checklist, pluginChecks)
 		return nil
