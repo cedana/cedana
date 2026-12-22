@@ -34,3 +34,4 @@ rm -rf /dev/shm/*cedana*
 # Remove all binaries and libraries from the host's filesystem
 rm -f /usr/local/lib/*cedana*
 rm -f /usr/local/bin/*cedana*
+rm -f /usr/local/bin/criu /usr/local/bin/test-preemption.sh # installed by the criu and slurm/tests plugins
