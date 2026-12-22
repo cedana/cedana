@@ -179,7 +179,7 @@ func rootOnly(dir string) bool {
 		}
 		stat, ok := info.Sys().(*syscall.Stat_t)
 		writable := info.Mode().Perm()&0o022 != 0 && info.Mode()&fs.ModeSymlink == 0
-		if !ok || stat.Uid != 0 || writable {
+		if !ok || !manifest.OwnUser(stat.Uid) || writable {
 			return fs.ErrPermission
 		}
 		return nil

@@ -278,13 +278,14 @@ func isFuseFS(path string, stat bool) (bool, error) {
 
 // makeRootOnly gives the checkpoint in dir, and everything in it, to root, writable by root
 // alone. A link is given as a link: its target is not touched. The directories above dir are
-// whoever set checkpoint.dir's to keep.
+// whoever set checkpoint.dir's to keep. Without root (a dump without the daemon, by the
+// job's own user) the checkpoint is left that user's, writable by that user alone.
 func makeRootOnly(dir string) error {
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if err := os.Lchown(path, 0, 0); err != nil {
+		if err := os.Lchown(path, os.Geteuid(), os.Getegid()); err != nil {
 			return err
 		}
 		info, err := d.Info()
