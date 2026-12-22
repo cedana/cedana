@@ -1,6 +1,6 @@
 ## Authentication
 
-Nodes never hold a Cedana credential. A cluster has one, and its nodes reach Cedana (plugins, Cedana Storage, telemetry) only through the cluster's spoke.
+Nodes never hold a Cedana credential. A cluster has one, and its nodes reach Cedana only through the cluster's spoke: it serves them plugins and keeps their telemetry. For [Cedana Storage](../guides/storage/cedana.md) it gets them short-lived links, with which nodes upload and download checkpoints directly.
 
 #### Kubernetes
 

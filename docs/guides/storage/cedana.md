@@ -1,6 +1,6 @@
 # Cedana Storage
 
-Cedana Storage (`cedana://`) keeps checkpoints in Cedana Cloud's object storage, which nodes reach through their cluster's spoke. This is the fastest way to get started with remote checkpoint/restore, as it only needs a connection to Cedana (see [authentication](../../get-started/authentication.md)).
+Cedana Storage (`cedana://`) keeps checkpoints in Cedana Cloud's object storage, which nodes are let into through their cluster's spoke. This is the fastest way to get started with remote checkpoint/restore, as it only needs a connection to Cedana (see [authentication](../../get-started/authentication.md)).
 
 {% hint style="warning" %}
 If you're using Cedana on an Amazon EKS cluster, you'll likely get higher performance using [Amazon S3](s3.md).
@@ -8,7 +8,7 @@ If you're using Cedana on an Amazon EKS cluster, you'll likely get higher perfor
 
 ## Prerequisites
 
-1. A connection to Cedana: an enrolled cluster, on Kubernetes or SLURM, or a single machine (see [authentication](../../get-started/authentication.md)); its nodes reach Cedana Storage through the spoke and need nothing configured.
+1. A connection to Cedana: an enrolled cluster, on Kubernetes or SLURM, or a single machine (see [authentication](../../get-started/authentication.md)); its nodes get access through the spoke and need no credential configured. The files themselves don't pass through the spoke: for each one Cedana Cloud gives the node a link that works for 15 minutes, and the node uploads or downloads it directly, so nodes need outbound HTTPS to Amazon S3.
 2. Elsewhere, the connection URL and token in the [configuration](../../get-started/configuration.md).
 3. Install the **storage/cedana** plugin with `sudo cedana plugin install storage/cedana`.
 4. Ensure the daemon is running, see [installation](../../get-started/installation.md).
