@@ -27,30 +27,19 @@ func NewOptimizedCompressionWriter(baseWriter io.Writer, compression string, isF
 	}
 
 	pr, pw := io.Pipe()
+	bufferedPipeWriter := bufio.NewWriterSize(pw, 1024*1024)
+	compressor, err := NewCompressionWriter(bufferedPipeWriter, compression) // Points to buffer
+	if err != nil {
+		return nil, err
+	}
 	done := make(chan error, 1)
 
 	go func() {
-		defer func() {
-			if closer, ok := baseWriter.(io.Closer); ok {
-				closer.Close()
-			}
-		}()
 		buf := make([]byte, 1024*1024)
 		_, err := io.CopyBuffer(baseWriter, pr, buf)
+		pr.CloseWithError(err) // what is still written fails, instead of waiting for a reader
 		done <- err
 	}()
-
-	bufferedPipeWriter := bufio.NewWriterSize(pw, 1024*1024)
-
-	var compressor io.WriteCloser
-	switch compression {
-	case "lz4":
-		compressor = lz4.NewWriter(bufferedPipeWriter) // Points to buffer
-	case "gzip", "gz":
-		compressor = gzip.NewWriter(bufferedPipeWriter) // Points to buffer
-	default:
-		compressor = NopWriteCloser{bufferedPipeWriter} // Points to buffer
-	}
 
 	return &asyncStackCloser{
 		WriteCloser: compressor,
@@ -138,7 +127,7 @@ func ExtForCompression(compression string) (string, error) {
 	switch compression {
 	case "lz4":
 		return ".lz4", nil
-	case "gzip":
+	case "gzip", "gz":
 		return ".gz", nil
 	case "zlib":
 		return ".zlib", nil

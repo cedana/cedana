@@ -2,6 +2,7 @@ package io
 
 import (
 	"archive/tar"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -29,10 +30,11 @@ func Tar(src string, dst io.Writer, compression string, isFuse bool) (err error)
 	if err != nil {
 		return err
 	}
-	defer writer.Close()
+	// Closing writes what is still buffered, so its error is the write's
+	defer func() { err = errors.Join(err, writer.Close()) }()
 
 	tarWriter := tar.NewWriter(writer)
-	defer tarWriter.Close()
+	defer func() { err = errors.Join(err, tarWriter.Close()) }()
 
 	err = filepath.Walk(src, func(file string, fi os.FileInfo, err error) error {
 		if err != nil {
