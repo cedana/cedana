@@ -198,18 +198,18 @@ func pluginRestoreStorage(next types.Restore) types.Restore {
 			log.Warn().Str("path", dir).Msg(warning)
 		}
 
-		streams, err := streamer.IsStreamable(ctx, storage, dir)
+		images, err := streamer.StreamedImages(ctx, storage, dir, m)
 		if err != nil {
 			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to detect restore filesystem to use: %v", err))
 		}
 
-		if streams == 1 {
+		if len(images) == 1 {
 			return nil, status.Error(codes.Internal, "A minimum of 2 streams is required by streaming.")
 		}
 
 		filesystem := filesystem.RestoreFilesystem
-		if streams > 1 {
-			filesystem = streamer.RestoreFilesystem(streams)
+		if len(images) > 1 {
+			filesystem = streamer.RestoreFilesystem(images)
 		}
 
 		return next.With(filesystem)(ctx, opts, resp, req)

@@ -19,9 +19,11 @@ import (
 	"time"
 
 	"buf.build/gen/go/cedana/cedana-image-streamer/protocolbuffers/go/img_streamer"
+	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/config"
 	cedana_io "github.com/cedana/cedana/pkg/io"
 	"github.com/cedana/cedana/pkg/logging"
+	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/rs/zerolog"
@@ -46,12 +48,13 @@ const (
 	STOP_LISTENER_MSG  = "stop-listener"
 	SERVICE            = "cedana-image-streamer"
 	ERROR_MSG_PREFIX   = "cedana-image-streamer Error:"
-	IMG_FILE_PATTERN   = "^img-*"
 	IMG_FILE_FORMATTER = "img-%d"
 	CONNECTION_TIMEOUT = 5 * time.Minute
 	PIPE_SIZE          = 4 * utils.MEBIBYTE
 	RETRY_INTERVAL     = 25 * time.Millisecond
 )
+
+var IMG_FILE_PATTERN = regexp.MustCompile(`^img-\d+`)
 
 // Implementation of the afero.Fs filesystem interface that uses streaming as the backend
 // using the streamer plugin.
@@ -73,8 +76,7 @@ func socketDir(dir *os.File) string {
 	return fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), dir.Fd())
 }
 
-// For READ_ONLY mode, compression is automatically determined.
-// For WRITE_ONLY mode, compression may be specified.
+// The compression of each image, one a stream, is that of its path's extension.
 // Returns a wait function that *must* be called to tell the streamer to shutdown,
 // and wait for it to finish streaming and exit gracefully. The wait function returns
 // any IO errors that occurred during the streaming process.
@@ -83,23 +85,18 @@ func NewStreamingFs(
 	streamerBinary string,
 	imagesDir string,
 	storage cedana_io.Storage,
-	storagePath string,
-	streams int32,
+	paths []string,
 	mode Mode,
-	compressions ...string,
 ) (fs *Fs, wait func() error, err error) {
 	_, end := profiling.StartTimingCategory(ctx, "streamer", NewStreamingFs, "startup")
 	defer end()
 
+	streams := int32(len(paths))
 	if streams < 2 {
 		return nil, nil, fmt.Errorf("invalid number of streams: %d", streams)
 	}
-	var compression string
-	if len(compressions) > 0 {
-		compression = compressions[0]
-	}
 
-	log := log.With().Str("plugin", "streamer").Str("path", storagePath).Int32("streams", streams).Str("mode", mode.String()).Logger()
+	log := log.With().Str("plugin", "streamer").Str("path", filepath.Dir(paths[0])).Int32("streams", streams).Str("mode", mode.String()).Logger()
 
 	// Create pipes for reading and writing data to/from the streamer to dir
 	var readFds, writeFds []*os.File
@@ -120,18 +117,14 @@ func NewStreamingFs(
 	io := &sync.WaitGroup{}
 	io.Add(int(streams))
 	ioErr := make(chan error, streams)
-	paths, err := imgPaths(ctx, storage, storagePath, mode, streams)
-	if err != nil {
-		return nil, nil, err
-	}
 	for i := range streams {
+		compression, err := cedana_io.CompressionFromExt(paths[i])
+		if err != nil {
+			return nil, nil, err
+		}
 		switch mode {
 		case READ_ONLY:
 			defer readFds[i].Close()
-			compression, err := cedana_io.CompressionFromExt(paths[i])
-			if err != nil {
-				return nil, nil, err
-			}
 			file, err := storage.Open(ctx, paths[i])
 			if err != nil {
 				return nil, nil, err
@@ -158,12 +151,7 @@ func NewStreamingFs(
 			}()
 		case WRITE_ONLY:
 			defer writeFds[i].Close()
-			ext, err := cedana_io.ExtForCompression(compression)
-			if err != nil {
-				return nil, nil, err
-			}
-			path := paths[i] + ext
-			file, err := storage.Create(ctx, path)
+			file, err := storage.Create(ctx, paths[i])
 			if err != nil {
 				return nil, nil, err
 			}
@@ -597,66 +585,55 @@ func (fs *Fs) stopListener() error {
 	return nil
 }
 
-// Returns a list of image paths found in the image directory.
-// Returns an error if the number of images found is not equal to the number of streams specified.
-func imgPaths(ctx context.Context, storage cedana_io.Storage, dir string, mode Mode, streams int32) ([]string, error) {
-	switch mode {
-	case READ_ONLY:
-		list, err := storage.ReadDir(ctx, dir)
-		if err != nil {
-			return nil, err
-		}
-
-		matches := make([]string, 0, len(list))
-		for _, entry := range list {
-			entry := filepath.Base(entry)
-			if regexp.MustCompile(IMG_FILE_PATTERN).MatchString(entry) {
-				matches = append(matches, dir+"/"+entry)
-			}
-		}
-
-		if len(matches) != int(streams) {
-			return nil, fmt.Errorf("expected %d images, got %d. please specify correct number of streams", streams, len(matches))
-		}
-
-		return matches, nil
-	case WRITE_ONLY:
-		paths := make([]string, streams)
-		for i := range streams {
-			paths[i] = dir + "/" + fmt.Sprintf(IMG_FILE_FORMATTER, i)
-		}
-		return paths, nil
-	default:
-		return nil, fmt.Errorf("invalid mode: %d", mode)
+// imgNames are the images a dump of that many streams is stored in.
+func imgNames(streams int32, compression string) ([]string, error) {
+	ext, err := cedana_io.ExtForCompression(compression)
+	if err != nil {
+		return nil, err
 	}
+	names := make([]string, streams)
+	for i := range streams {
+		names[i] = fmt.Sprintf(IMG_FILE_FORMATTER, i) + ext
+	}
+	return names, nil
 }
 
-func IsStreamable(ctx context.Context, storage cedana_io.Storage, dir string) (streams int32, err error) {
-	if storage == nil {
-		return 0, fmt.Errorf("storage is nil")
+// imgPaths are the paths of the images in dir. filepath.Join would remove a slash of a remote one.
+func imgPaths(dir string, names []string) []string {
+	paths := make([]string, len(names))
+	for i, name := range names {
+		paths[i] = dir + "/" + name
 	}
+	return paths
+}
 
-	isDir, err := storage.IsDir(ctx, dir)
-	if err != nil {
-		return 0, fmt.Errorf("failed to check if path is a directory: %w", err)
+// StreamedImages are the images of the dump at path if it was streamed, and none otherwise. The
+// manifest names them; storage is listed only for a dump whose manifest does not, as whoever
+// restores a dump may not be let list its storage.
+func StreamedImages(ctx context.Context, storage cedana_io.Storage, path string, m *daemon.Manifest) (names []string, err error) {
+	if _, tarball := cedana_io.TarCompressionFromPath(path); tarball {
+		return nil, nil
 	}
-
-	if !isDir {
-		return 0, nil
-	}
-
-	list, err := storage.ReadDir(ctx, dir)
-	if err != nil {
-		return 0, fmt.Errorf("failed to read dir: %w", err)
-	}
-
-	matches := 0
-	for _, entry := range list {
-		entry := filepath.Base(entry)
-		if regexp.MustCompile(IMG_FILE_PATTERN).MatchString(entry) {
-			matches++
+	if streams := m.GetLabels()[manifest.LabelStreams]; streams != "" {
+		names = strings.Split(streams, ",")
+	} else {
+		isDir, err := storage.IsDir(ctx, path)
+		if err != nil {
+			return nil, fmt.Errorf("failed to check if path is a directory: %w", err)
+		}
+		if !isDir {
+			return nil, nil
+		}
+		names, err = storage.ReadDir(ctx, path)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read dir: %w", err)
 		}
 	}
-
-	return int32(matches), nil
+	images := make([]string, 0, len(names))
+	for _, name := range names {
+		if name = filepath.Base(name); IMG_FILE_PATTERN.MatchString(name) {
+			images = append(images, name)
+		}
+	}
+	return images, nil
 }

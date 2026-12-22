@@ -2,14 +2,19 @@ package streamer
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/internal/cedana/filesystem"
+	cedana_io "github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/spf13/afero"
 )
 
@@ -60,7 +65,7 @@ func TestGlob(t *testing.T) {
 
 	ctx := context.Background()
 	storage := &filesystem.Storage{}
-	streams := int32(2)
+	images := imgPaths(shardDir, []string{"img-0", "img-1"})
 
 	t.Log("Phase 1: Capture - writing files to streamer")
 	dumpFs, waitDump, err := NewStreamingFs(
@@ -68,10 +73,8 @@ func TestGlob(t *testing.T) {
 		streamerBinary,
 		captureDir,
 		storage,
-		shardDir,
-		streams,
+		images,
 		WRITE_ONLY,
-		"none",
 	)
 	if err != nil {
 		t.Fatalf("failed to create streaming fs for dump: %v", err)
@@ -126,8 +129,7 @@ func TestGlob(t *testing.T) {
 		streamerBinary,
 		serveDir,
 		storage,
-		shardDir,
-		streams,
+		images,
 		READ_ONLY,
 	)
 	if err != nil {
@@ -240,5 +242,47 @@ func TestGlob(t *testing.T) {
 		} else {
 			t.Logf("%s: content verified", filename)
 		}
+	}
+}
+
+// unlisted is storage whose user may not list it
+type unlisted struct{ filesystem.Storage }
+
+func (*unlisted) IsDir(context.Context, string) (bool, error) {
+	return false, errors.New("may not list")
+}
+
+// A dump's images are the ones its manifest names, or in one without, those storage lists.
+func TestStreamedImages(t *testing.T) {
+	dir := t.TempDir()
+	names, err := imgNames(2, "lz4")
+	if err != nil || !slices.Equal(names, []string{"img-0.lz4", "img-1.lz4"}) {
+		t.Fatalf("names %v, %v", names, err)
+	}
+	for _, name := range append(names, "other") {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	streamed := &daemon.Manifest{Labels: map[string]string{manifest.LabelStreams: strings.Join(names, ",")}}
+	for _, c := range []struct {
+		what    string
+		storage cedana_io.Storage
+		path    string
+		m       *daemon.Manifest
+		want    []string
+	}{
+		{"named, not listed", &unlisted{}, "cedana://ci/c1", streamed, names},
+		{"a tarball, not listed", &unlisted{}, "cedana://ci/c1.tar.lz4", &daemon.Manifest{}, nil},
+		{"not named", &filesystem.Storage{}, dir, &daemon.Manifest{}, names},
+		{"names of files elsewhere", &unlisted{}, "cedana://ci/c1", &daemon.Manifest{Labels: map[string]string{manifest.LabelStreams: "../img-0,../../x"}}, []string{"img-0"}},
+	} {
+		got, err := StreamedImages(context.Background(), c.storage, c.path, c.m)
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, %v", c.what, got, err)
+		}
+	}
+	if _, err := StreamedImages(context.Background(), &unlisted{}, "cedana://ci/c1", &daemon.Manifest{}); err == nil {
+		t.Error("a dump that names none was read without being listed")
 	}
 }

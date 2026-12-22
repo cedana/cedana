@@ -15,7 +15,8 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func RestoreFilesystem(streams int32) types.Adapter[types.Restore] {
+// images are the dump's, as StreamedImages names them.
+func RestoreFilesystem(images []string) types.Adapter[types.Restore] {
 	return func(next types.Restore) types.Restore {
 		return func(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req *daemon.RestoreReq) (code func() <-chan int, err error) {
 			storage := opts.Storage
@@ -84,8 +85,7 @@ func RestoreFilesystem(streams int32) types.Adapter[types.Restore] {
 				imgStreamer.BinaryPaths()[0],
 				socketDir(dir),
 				storage,
-				req.Path,
-				streams,
+				imgPaths(req.Path, images),
 				READ_ONLY,
 			)
 			if err != nil {

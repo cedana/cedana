@@ -3,6 +3,7 @@ package manifest
 // Labels a cluster agent puts on the dumps of a checkpoint, so that the checkpoint can be put
 // back together from the manifests in storage alone.
 const (
+	LabelStreams        = "cedana.ai/streams"         // the files of a streamed dump, comma-separated; the dump itself adds it
 	LabelCheckpoint     = "cedana.ai/checkpoint"      // id; the dumps of one checkpoint share it
 	LabelCheckpointName = "cedana.ai/checkpoint-name" //
 	LabelOperation      = "cedana.ai/operation"       // id of the operation that wrote it
