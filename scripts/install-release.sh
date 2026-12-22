@@ -34,6 +34,26 @@ else
     exit 1
 fi
 
+# download <token command> <url> <file> [curl option...]: fetches the URL with the token the command
+# prints, or fails with the reason the answer gives, such as what the organization's agreement does not
+# include. It waits while the spoke is enrolling the cluster.
+download() {
+    local token=$1 url=$2 file=$3 code=""
+    shift 3
+    for _ in $(seq 24); do
+        # The token goes in by a file descriptor: every user can read a command line. It is made
+        # anew for each try, as MUNGE's works once.
+        code=$(curl -sSL -w '%{http_code}' -H @<(printf 'Authorization: Bearer %s' "$($token)") "$@" "$url" -o "$file") || true
+        [[ "$code" != 200 ]] || return 0
+        grep -q 'being enrolled' "$file" 2>/dev/null || break
+        echo "Waiting for the spoke to enroll the cluster..." >&2
+        sleep 5
+    done
+    echo "Error: $(grep -oP '"message"\s*:\s*"\K[^"]+' "$file" 2>/dev/null || head -c 500 "$file" 2>/dev/null || true) ($code)" >&2
+    rm -f "$file"
+    return 1
+}
+
 ##################################
 # A single machine: its own spoke #
 ##################################
@@ -52,9 +72,8 @@ if [[ -n "${CEDANA_ENROLLMENT_TOKEN:-}" || -s /etc/cedana/enrollment-token ]]; t
     # The spoke and its UI come from Cedana Cloud for the enrollment token, which the spoke then
     # enrolls the machine with. Only root reads the token.
     fetch_cloud() {
-        # The token goes in by a file descriptor: every user can read a command line.
-        curl -fSL -H @<(printf 'Authorization: Bearer %s' "$(cat /etc/cedana/enrollment-token)") \
-            "${CEDANA_CLOUD_URL}/v1/registry/binaries/$1/file?version=$2&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" -o "$3"
+        download "cat /etc/cedana/enrollment-token" \
+            "${CEDANA_CLOUD_URL}/v1/registry/binaries/$1/file?version=$2&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" "$3"
     }
     mkdir -p /usr/local/sbin
     fetch_cloud cedana-spoke "$CEDANA_PROPAGATOR_VERSION" /usr/local/sbin/cedana-spoke.tmp
@@ -147,10 +166,18 @@ fi
 fuser -k -TERM "$APP_PATH" || true
 sleep 5
 
-curl -fSL "${CURL_CA[@]}" \
+connection_token() { printf '%s' "$CEDANA_CONNECTION_AUTH_TOKEN"; }
+download connection_token \
     "${CEDANA_CONNECTION_URL}/v1/registry/binaries/cedana/file?version=${VERSION}&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" \
-    -H @<(printf 'Authorization: Bearer %s' "$CEDANA_CONNECTION_AUTH_TOKEN") \
-    -o "$APP_PATH.tmp"
+    "$APP_PATH.tmp" "${CURL_CA[@]}"
+if [[ "$MACHINE" == "1" && "${CEDANA_STORAGE:-}" == cedana://* ]]; then
+    # Said now, not at the first checkpoint. It asks where a file would go, and writes none.
+    answer=$(mktemp)
+    download connection_token "${CEDANA_CONNECTION_URL}/v1/storage/files:upload" "$answer" "${CURL_CA[@]}" \
+        -H "Content-Type: application/json" -d '{"path": "install-check"}' ||
+        echo "Warning: checkpoints will fail. Install with CEDANA_STORAGE set to other storage, or add storage to the agreement." >&2
+    rm -f "$answer"
+fi
 mv -f "$APP_PATH.tmp" "$APP_PATH"
 chmod +x "$APP_PATH"
 

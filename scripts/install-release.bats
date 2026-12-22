@@ -32,6 +32,7 @@ case "\$*" in
 *cedana-ui.tar.gz*) tar -czf "\$out" -T /dev/null ;;
 *) cp "$TMP/cedana" "\$out" ;;
 esac
+[[ "\$*" != *http_code* ]] || printf 200
 EOF2
     # The spoke makes its CA, and the node agent its door.env
     cat >"$TMP/bin/systemctl" <<'EOF2'
@@ -73,4 +74,15 @@ teardown() {
     run env -u CEDANA_CONNECTION_URL -u CEDANA_CONNECTION_AUTH_TOKEN PATH="$TMP/bin:$PATH" bash "$SCRIPT"
     [ "$status" -eq 0 ]
     grep -qx CEDANA_CONNECTION_URL=https://door /etc/cedana/door.env
+}
+
+@test "what Cedana Cloud refuses ends the install with its reason" {
+    cat >"$TMP/bin/curl" <<'EOF2'
+#!/bin/bash
+echo '{"code":7, "message":"the agreement has ended", "details":[]}' >"${*: -1}"
+printf 403
+EOF2
+    run env PATH="$TMP/bin:$PATH" CEDANA_ENROLLMENT_TOKEN=cet_SECRET bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Error: the agreement has ended (403)"* ]]
 }
