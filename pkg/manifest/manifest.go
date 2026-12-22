@@ -81,10 +81,16 @@ type Signature struct {
 // at keyPath, into dir. gpuChecksum is what the GPU plugin returned from its dump, if there
 // was one: the files it reports having hashed are not hashed again.
 func Sign(dir, name, keyPath, gpuChecksum string) error {
-	pk, sk, err := loadPrivateKey(keyPath)
+	key, err := LoadSigningKey(keyPath)
 	if err != nil {
 		return err
 	}
+	return key.Sign(dir, name, gpuChecksum)
+}
+
+// Sign is the package's Sign with a key that is already loaded
+func (key *SigningKey) Sign(dir, name, gpuChecksum string) error {
+	pk, sk := key.pk, key.sk
 
 	// Hashes that the plugin does not vouch for could have been left here by anyone. They
 	// are removed: the plugin checks a file against whatever hashes it finds beside it, and
@@ -302,7 +308,15 @@ func hashDir(dir string, chunkSize int64, hashed map[string]bool, storageLinks b
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || unsigned(rel) {
+		if d.IsDir() {
+			return nil
+		}
+		if unsigned(rel) {
+			// CRIU opens its log and stats by name, as root, and follows a link there
+			// (the manifest and its signature are never read or written through one)
+			if !d.Type().IsRegular() && rel != MANIFEST_FILE && rel != SIGNATURE_FILE {
+				return fmt.Errorf("checkpoint file %s is not a regular file", rel)
+			}
 			return nil
 		}
 		info, err := d.Info()

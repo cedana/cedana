@@ -111,10 +111,18 @@ func DumpFilesystem(next types.Dump) types.Dump {
 		gpuDump := &gpu.DumpChecksum{}
 		ctx = context.WithValue(ctx, keys.GPU_DUMP_CHECKSUM_CONTEXT_KEY, gpuDump)
 
+		// Loaded before anything is dumped: a key that is missing or unusable fails here,
+		// with the process untouched
+		var key *manifest.SigningKey
+		if path := config.Global.Checkpoint.SigningKey; path != "" {
+			if key, err = manifest.LoadSigningKey(path); err != nil {
+				return nil, status.Errorf(codes.FailedPrecondition, "%v", err)
+			}
+		}
+
 		// Signs the checkpoint, once all its files are written (if a signing key is configured)
 		sign := func() error {
-			key := config.Global.Checkpoint.SigningKey
-			if key == "" {
+			if key == nil {
 				return nil
 			}
 			// The job's user owns what its GPU controller wrote. A restore verifies only a
@@ -122,7 +130,7 @@ func DumpFilesystem(next types.Dump) types.Dump {
 			if err := makeRootOnly(imagesDirectory); err != nil {
 				return fmt.Errorf("failed to give checkpoint to root: %w", err)
 			}
-			if err := manifest.Sign(imagesDirectory, req.Name, key, gpuDump.Wait()); err != nil {
+			if err := key.Sign(imagesDirectory, req.Name, gpuDump.Wait()); err != nil {
 				return fmt.Errorf("failed to sign checkpoint: %w", err)
 			}
 			return nil
@@ -146,6 +154,11 @@ func DumpFilesystem(next types.Dump) types.Dump {
 				}
 
 				if err := sign(); err != nil {
+					// An async dump has returned by now, and its process may be gone: the
+					// images are all that is left of it
+					if async {
+						return fmt.Errorf("%w (the unsigned images are kept in %s)", err, imagesDirectory)
+					}
 					os.RemoveAll(imagesDirectory)
 					return err
 				}

@@ -43,6 +43,21 @@ func KeyID(pk *mldsa65.PublicKey) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// SigningKey is a private key, loaded: a dump loads it before it starts, so that a key
+// that is missing or unusable fails the dump while its process can still go on.
+type SigningKey struct {
+	pk *mldsa65.PublicKey
+	sk *mldsa65.PrivateKey
+}
+
+func LoadSigningKey(path string) (*SigningKey, error) {
+	pk, sk, err := loadPrivateKey(path)
+	if err != nil {
+		return nil, err
+	}
+	return &SigningKey{pk, sk}, nil
+}
+
 func loadPrivateKey(path string) (*mldsa65.PublicKey, *mldsa65.PrivateKey, error) {
 	info, err := os.Stat(path)
 	if err != nil {

@@ -80,6 +80,10 @@ func VerifyChain(dir string, trustedKeys string, gpuChecks bool, ok func(dir str
 	if err != nil {
 		return nil, err
 	}
+	// The plugin checks the files it hashed, a parent's too, as it reads them, and the caller
+	// sees that it did from its report of this checkpoint's (GPUFiles). With none of those
+	// there is no such report to wait for: the parents' files are then checked here.
+	gpuChecks = gpuChecks && signed.GPUFiles != ""
 	seen := map[string]bool{dir: true}
 	for child, at := signed, dir; ; {
 		parent, err := GPUParent(at)

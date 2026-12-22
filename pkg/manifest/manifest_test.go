@@ -143,6 +143,35 @@ func TestSignRefusesLinks(t *testing.T) {
 	}
 }
 
+// CRIU's log and stats are not signed, and CRIU opens them by name as root: a link left
+// under one of those names would have it write wherever the link leads.
+func TestUnsignedNamesAreRegularFiles(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "node")
+	if _, err := GenerateKey(key); err != nil {
+		t.Fatal(err)
+	}
+	victim := filepath.Join(t.TempDir(), "victim")
+	os.WriteFile(victim, []byte("keep"), 0o644)
+	for _, name := range []string{"criu-restore.log", "stats-restore", "stats-dump"} {
+		dir := t.TempDir()
+		os.WriteFile(filepath.Join(dir, "core.img"), []byte("core"), 0o644)
+		os.WriteFile(filepath.Join(dir, "criu-dump.log"), []byte("log"), 0o644)
+		os.Symlink(victim, filepath.Join(dir, name))
+		if err := Sign(dir, "ckpt", key, ""); err == nil || !strings.Contains(err.Error(), "is not a regular file") {
+			t.Fatalf("%s as a link must not be signed, got: %v", name, err)
+		}
+		// Left after the checkpoint was signed
+		os.Remove(filepath.Join(dir, name))
+		if err := Sign(dir, "ckpt", key, ""); err != nil {
+			t.Fatal(err)
+		}
+		os.Symlink(victim, filepath.Join(dir, name))
+		if _, err := Verify(dir, key+".pub", true); err == nil || !strings.Contains(err.Error(), "is not a regular file") {
+			t.Fatalf("%s as a link must not verify, got: %v", name, err)
+		}
+	}
+}
+
 // Storage may keep a checkpoint's large files elsewhere and leave links to them (CSX's backing
 // files). A restore reads through such a link only where no one but root could change the file.
 func TestVerifyStorageLinks(t *testing.T) {
@@ -159,6 +188,7 @@ func TestVerifyStorageLinks(t *testing.T) {
 	os.Symlink(filepath.Join(backing, "gpu-mem-0-0"), filepath.Join(dir, "gpu-mem-0-0"))
 
 	// As root, or as this user for a file of its own
+	os.Chmod(backing, 0o755)
 	_, err := Verify(dir, key+".pub", false)
 	if err != nil {
 		t.Fatalf("a link to a file only root can change must verify: %v", err)
@@ -424,5 +454,50 @@ func TestVerifyChain(t *testing.T) {
 	}
 	if _, err := VerifyChain(loop, key+".pub", false, nil); err == nil || !strings.Contains(err.Error(), "does not end") {
 		t.Fatalf("a checkpoint that is its own parent must be refused, got: %v", err)
+	}
+}
+
+// A parent's files that the GPU plugin hashed are left to the plugin only when the caller
+// will see the plugin report its checks: a checkpoint with no such files of its own gives
+// nothing to wait for, so its parents are then checked in full.
+func TestVerifyChainChecksParentsWithoutProof(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "key")
+	if _, err := GenerateKey(key); err != nil {
+		t.Fatal(err)
+	}
+	parent := t.TempDir()
+	os.WriteFile(filepath.Join(parent, "gpu-mem-0-0"), bytes.Repeat([]byte("gpu"), pieceMaxSize), 0o644)
+	writePieces(t, parent, "gpu-mem-0-0")
+	_, gpuFiles, err := hashedFiles(parent)
+	if err != nil || gpuFiles == "" {
+		t.Fatalf("hashedFiles: %q, %v", gpuFiles, err)
+	}
+	if err := Sign(parent, "parent", key, "sha256:00;files="+gpuFiles); err != nil {
+		t.Fatal(err)
+	}
+
+	// On top of it, a checkpoint whose own files the plugin did not hash
+	leaf := t.TempDir()
+	os.WriteFile(filepath.Join(leaf, "pages-1.img"), []byte("pages"), 0o644)
+	chain := &bytes.Buffer{}
+	binary.Write(chain, binary.LittleEndian, uint32(gpuChainMagic))
+	binary.Write(chain, binary.LittleEndian, uint32(1))
+	chain.Write(make([]byte, gpuChainIDLen))
+	binary.Write(chain, binary.LittleEndian, uint32(len(parent)))
+	chain.WriteString(parent)
+	os.WriteFile(filepath.Join(leaf, gpuChainFile), chain.Bytes(), 0o600)
+	if err := Sign(leaf, "leaf", key, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	signed, err := VerifyChain(leaf, key+".pub", true, nil)
+	if err != nil || signed.GPUFiles != "" {
+		t.Fatalf("VerifyChain: %v, GPU files %q", err, signed.GPUFiles)
+	}
+	file, _ := os.OpenFile(filepath.Join(parent, "gpu-mem-0-0"), os.O_WRONLY, 0)
+	file.WriteAt([]byte("X"), 2*pieceMaxSize+7)
+	file.Close()
+	if _, err := VerifyChain(leaf, key+".pub", true, nil); err == nil || !strings.Contains(err.Error(), "modified after it was signed") {
+		t.Fatalf("a changed file of a parent must be refused when no plugin report is expected, got: %v", err)
 	}
 }
