@@ -181,6 +181,39 @@ func (unlistable) ListPath(context.Context, *daemon.ListPathReq, ...grpc.CallOpt
 
 // A storage that cannot be listed is answered unlisted, and still as an error for a spoke that
 // does not know unlisted, never as an empty directory.
+// forgedManifests is storage whose manifests a user wrote: each file's says it is of checkpoint c-1.
+type forgedManifests struct {
+	noStorage
+	files []string
+}
+
+func (d forgedManifests) ListPath(context.Context, *daemon.ListPathReq, ...grpc.CallOption) (*daemon.ListPathResp, error) {
+	resp := &daemon.ListPathResp{}
+	for _, f := range d.files {
+		resp.Entries = append(resp.Entries, &daemon.PathEntry{Name: f})
+	}
+	return resp, nil
+}
+
+func (forgedManifests) ReadPath(context.Context, *daemon.ReadPathReq, ...grpc.CallOption) (io.ReadCloser, error) {
+	data, _ := protojson.Marshal(&daemon.Manifest{Name: "c-1", Path: "/etc", Labels: map[string]string{manifest.LabelCheckpoint: "c-1"}})
+	return io.NopCloser(bytes.NewReader(data)), nil
+}
+
+func TestScanForged(t *testing.T) {
+	a := &Agent{Daemon: forgedManifests{files: []string{"c-1.tar.manifest.json", "c-1-main.manifest.json", "c-2.tar.manifest.json", "c-11.manifest.json", "x-c-1.manifest.json"}}, Node: "n"}
+	var got *apiv1.StorageResult
+	a.storage(t.Context(), apiv1.StorageWork_builder{Scan: proto.String("/dir")}.Build(), func(m *apiv1.NodeMessage) error { got = m.GetStorage(); return nil })
+	if len(got.GetCheckpoints()) != 1 || len(got.GetCheckpoints()[0].GetTasks()) != 2 {
+		t.Fatalf("a manifest is of the checkpoint its file is named by: %v", got)
+	}
+	for i, want := range []string{"/dir/c-1-main", "/dir/c-1.tar"} {
+		if path := got.GetCheckpoints()[0].GetTasks()[i].GetPath(); path != want {
+			t.Errorf("dump at %s, want where its manifest is, %s", path, want)
+		}
+	}
+}
+
 func TestScanUnlisted(t *testing.T) {
 	a := &Agent{Daemon: unlistable{}, Node: "c1"}
 	s, done := serve(a)

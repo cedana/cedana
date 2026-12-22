@@ -142,6 +142,13 @@ func (a *Agent) scan(ctx context.Context, result *apiv1.StorageResult, answer fu
 				log.Warn().Err(err).Str("path", path).Msg("skipping unreadable manifest")
 				return
 			}
+			// SECURITY: on SLURM the user who took a dump may have written its manifest, so where it is
+			// decides what it is of: neither another dump nor another checkpoint.
+			m.Path = strings.TrimSuffix(path, manifest.Suffix)
+			if id := m.GetLabels()[manifest.LabelCheckpoint]; !names(entry.GetName(), id) {
+				log.Warn().Str("path", path).Str("checkpoint_id", id).Msg("skipping manifest of another checkpoint")
+				return
+			}
 			mu.Lock()
 			defer mu.Unlock()
 			if ctx.Err() != nil {
@@ -165,6 +172,12 @@ func (a *Agent) scan(ctx context.Context, result *apiv1.StorageResult, answer fu
 	sortCheckpoints(page)
 	result.SetCheckpoints(page)
 	return context.Cause(ctx)
+}
+
+// names reports whether a dump's file is named by the checkpoint it says it is part of, as every
+// dump the spoke asks for is: <id>, and on Kubernetes <id>-<container>.
+func names(file, id string) bool {
+	return id == "" || strings.HasPrefix(file, id+".") || strings.HasPrefix(file, id+"-")
 }
 
 var errInvalidManifest = errors.New("invalid manifest")
