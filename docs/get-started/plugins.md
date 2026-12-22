@@ -5,13 +5,13 @@ Plugins extend the support of Cedana's checkpoint/restore to various container r
 ## Online registry
 
 {% hint style="success" %}
-Released plugins come from Cedana's registry, which needs a connection to Cedana. See [authentication](authentication.md).
+Released plugins come from Cedana's registry, through a cluster's spoke. See [authentication](authentication.md). Run `cedana plugin list` with `sudo`: only root can read the connection. For the daemon on its own, see [installation](installation.md#download-latest-release).
 {% endhint %}
 
 You can list all available plugins with:
 
 ```sh
-cedana plugin list
+sudo cedana plugin list
 ```
 
 ```
@@ -28,12 +28,12 @@ streamer    1 MiB   available                       v0.0.6             9 days ag
 6 installed, 2 available
 ```
 
-This will show you all the plugins that are available, installed, or outdated.
+This will show you all the plugins, and whether each is available, installed, or outdated.
 
 You can also list specific plugins by name & version:
 
 ```sh
-cedana plugin list gpu@v0.5.0 streamer@v0.0.5
+sudo cedana plugin list gpu@v0.5.0 streamer@v0.0.5
 ```
 
 ```sh

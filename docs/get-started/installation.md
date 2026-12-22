@@ -24,16 +24,22 @@ yum install -y libnet-devel protobuf-c-devel libnl3-devel libbsd-devel libcap-de
 Cedana is supported on both linux/amd64 and linux/arm64 platforms.
 {% endhint %}
 
-Using public installer, which downloads Cedana and its plugins through your connection (see [configuration](configuration.md)): set `CEDANA_CONNECTION_URL` and `CEDANA_CONNECTION_AUTH_TOKEN`, or have them in `/etc/cedana/config.json`.
+On Kubernetes the [Helm chart](https://github.com/cedana/cedana-helm-charts) installs the daemon on every node. For a machine of its own with the UI and every plugin, see [a single machine as a cluster](#a-single-machine-as-a-cluster).
+
+For the daemon alone, download it from its [releases](https://github.com/cedana/cedana/releases) (`arm64` instead of `amd64` on Arm):
 
 ```sh
-export CEDANA_CONNECTION_URL=<url> CEDANA_CONNECTION_AUTH_TOKEN=<token>
-curl -fsSL https://github.com/cedana/cedana/releases/latest/download/install-release.sh | sudo -E bash
+curl -fsSL https://github.com/cedana/cedana/releases/latest/download/cedana-amd64.tar.gz | sudo tar -xz -C /usr/local/bin
 ```
 
-{% hint style="info" %}
-You can also find the latest binaries at [releases](https://github.com/cedana/cedana/releases). Ensure `/usr/local/bin` is in your `PATH`.
-{% endhint %}
+Ensure `/usr/local/bin` is in your `PATH`. The container runtime and storage plugins are in the same release, as `libcedana-<plugin>-<arch>.tar.gz`: extract the ones you need and install them from that directory, in the same version as the daemon.
+
+```sh
+curl -fsSL https://github.com/cedana/cedana/releases/latest/download/libcedana-runc-amd64.tar.gz | tar -xz
+sudo cedana plugin install runc
+```
+
+The other plugins (`criu`, `gpu`, `streamer`, `oci-runtime`, `csx`) come only from the [online registry](plugins.md#online-registry). Without the `criu` plugin, install CRIU yourself.
 
 ## A single machine as a cluster
 
@@ -44,18 +50,20 @@ export CEDANA_ENROLLMENT_TOKEN=<token>
 curl -fsSL https://github.com/cedana/cedana/releases/latest/download/install-release.sh | sudo -E bash
 ```
 
-The installer runs the machine's spoke (`cedana-spoke --platform=machine`), which enrolls the machine with Cedana Cloud (`https://cloud.cedana.ai`, or `CEDANA_CLOUD_URL`), then installs Cedana and its plugins (`CEDANA_PLUGINS`, `criu` by default) through it, the node agent (`cedana machine agent`) and the daemon, each as a systemd service. Checkpoints go to the daemon's checkpoint directory, or to `CEDANA_STORAGE` (such as `cedana://`); your organization reaches the machine through its gateway unless `CEDANA_REMOTE_CONTROL=false`.
+The installer runs the machine's spoke (`cedana-spoke --platform=machine`), which enrolls the machine with Cedana Cloud (`https://cloud.cedana.ai`, or `CEDANA_CLOUD_URL`), then installs Cedana and its plugins (`CEDANA_PLUGINS`, `criu` by default) through it, the node agent (`cedana machine agent`) and the daemon, each as a systemd service. Checkpoints go to the daemon's checkpoint directory (`/tmp` unless you [configure](configuration.md) another), or to `CEDANA_STORAGE`; a remote one, such as `cedana://`, needs its plugin too (`CEDANA_PLUGINS="criu storage/cedana"`). Your organization reaches the machine through its gateway unless `CEDANA_REMOTE_CONTROL=false`.
 
-The machine's workloads are the daemon's jobs, started with `cedana run` or `cedana manage` (see [managed process/container](../guides/managed.md)); each belongs to the user its process runs as. Through the spoke you checkpoint a running job and restore a stopped one in place, and checkpoint policies act on them as on any cluster.
+The machine's workloads are the daemon's jobs, started with `cedana run` or `cedana manage` (see [managed process/container](../guides/managed.md)); each belongs to the user its process runs as. Through the spoke you checkpoint a running job and restore a stopped one in place, and checkpoint policies act on them at an interval or in a maintenance window. A machine is never preempted, so a policy's preemption trigger does nothing on it.
 
 The UI is served on the machine's loopback. Reach it with `ssh -L 3000:localhost:3000 <machine>`, open `http://localhost:3000`, and sign in with the token `cedana machine session` prints (see [authentication](authentication.md#a-single-machine)).
 
-To uninstall, stop the services and deregister the machine. Cedana Cloud keeps its usage, and the same token enrolls it again later. Pass `--cloud=$CEDANA_CLOUD_URL` if you installed with one.
+To uninstall, stop the services and deregister the machine. Cedana Cloud keeps its usage, and the same token enrolls it again later as long as `/var/lib/cedana-spoke` is still there: it holds the machine's cluster id, and Cedana Cloud refuses the token from another one. Pass `--cloud=$CEDANA_CLOUD_URL` if you installed with one.
 
 ```sh
 sudo systemctl disable --now cedana-machine-agent cedana cedana-spoke
 sudo cedana-spoke deregister --platform=machine --enrollment-token-file=/etc/cedana/enrollment-token
 ```
+
+To remove the machine's identity and history for good, also delete `/var/lib/cedana-spoke` and `/etc/cedana`. Installing it again then needs a new enrollment token.
 
 ## Build from source
 
@@ -80,7 +88,7 @@ Try `make help` to see all available targets.
 ## Install CRIU
 
 {% hint style="success" %}
-Installing a plugin from the online registry needs a connection to Cedana (see [authentication](authentication.md)); on Kubernetes the chart installs plugins itself. See [plugins](plugins.md) for more information.
+Installing a plugin from the online registry needs a connection to a cluster's spoke (see [authentication](authentication.md)); on Kubernetes the chart installs plugins itself. See [plugins](plugins.md) for more information.
 {% endhint %}
 
 A modified version of CRIU is shipped as a plugin for Cedana, so you don't need to install it separately. You can simply do:
@@ -89,7 +97,7 @@ A modified version of CRIU is shipped as a plugin for Cedana, so you don't need 
 sudo cedana plugin install criu
 ```
 
-This version of CRIU is not a requirement for Cedana, but it is recommended for certain features, such as [checkpoint/restore streamer](../guides/streamer.md).
+This version of CRIU is recommended, and some features need it, such as the [checkpoint/restore streamer](../guides/streamer.md). Without it, Cedana uses the `criu` in your `PATH`, 3.0 or newer.
 
 {% hint style="info" %}
 To install CRIU independently, see the [CRIU installation guide](https://criu.org/Installation).

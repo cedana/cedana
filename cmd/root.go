@@ -83,7 +83,7 @@ var rootCmd = &cobra.Command{
     \|_______|\|_______|\|_______|\|__|\|__|\|__| \|__|\|__|\|__|
 
     ` +
-		"\nInstance Brokerage, Orchestration and Migration System." +
+		"\nCheckpoint, migrate and restore processes, containers and GPUs." +
 		"\nProperty of Cedana, Corp.\n",
 
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {

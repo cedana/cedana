@@ -40,7 +40,7 @@ func init() {
 	restoreCmd.PersistentFlags().
 		StringP(flags.PathFlag.Full, flags.PathFlag.Short, "", "path of dump")
 	restoreCmd.PersistentFlags().
-		StringP(flags.CriuOptsFlag.Full, flags.CriuOptsFlag.Short, "", "CRIU options JSON (overriddes individual CRIU flags)")
+		StringP(flags.CriuOptsFlag.Full, flags.CriuOptsFlag.Short, "", "CRIU options JSON (overrides individual CRIU flags)")
 	restoreCmd.PersistentFlags().
 		BoolP(flags.TcpEstablishedFlag.Full, flags.TcpEstablishedFlag.Short, false, "restore tcp established connections")
 	restoreCmd.PersistentFlags().

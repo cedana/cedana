@@ -1,6 +1,6 @@
 ## Authentication
 
-Nodes never hold a Cedana credential. A cluster has one, and its nodes reach Cedana only through the cluster's spoke: it serves them plugins and keeps their telemetry. For [Cedana Storage](../guides/storage/cedana.md) it gets them short-lived links, with which nodes upload and download checkpoints directly.
+A cluster has one Cedana credential, and its spoke holds it. The daemon on each node reaches Cedana through the spoke, which serves it plugins and keeps its telemetry. Two things go directly between a node and Cedana: a Kubernetes node pulls Cedana's images from `registry.cedana.ai`, and with [Cedana Storage](../guides/storage/cedana.md) a node uploads and downloads checkpoints over short-lived links the spoke gets it.
 
 #### Kubernetes
 
@@ -11,12 +11,18 @@ Who may do what in the cluster is decided by Kubernetes RBAC on the API group `c
 
 #### Hosted
 
-People in your organization sign in to your Cedana UI with the account Cedana created for them. Every signed-in person is an admin of the organization's clusters that allow remote control.
+People in your organization sign in to your Cedana UI. Cedana creates the first person's account, and an admin invites the others in Settings. Every signed-in person is an admin of the organization's clusters, except those installed with remote control off. In the cluster they are the group `cedana:admins`, whose binding to `cedana-admin` you can narrow.
+
+#### SLURM
+
+Who you are is your Unix user, which MUNGE proves, and SLURM's rules decide what you may do: you act on your own jobs, an account's coordinators administer the account, and SLURM's operators and administrators administer the cluster.
 
 #### A single machine
 
 A machine installed with an enrollment token (see [installation](installation.md#a-single-machine-as-a-cluster)) is a cluster of one node: it runs its own spoke, which enrolls it, and the daemon reaches Cedana through it.
 
-Who you are on the machine is your Unix user. `cedana machine session` asks the spoke, on its Unix socket `/run/cedana/spoke.sock`, for a session as the user the kernel says you are, and prints it: sign in to the UI with it, or send it as the bearer token to the spoke's API. It lasts 12 hours. root and the members of the groups `sudo` and `wheel` (the spoke's `--admin-groups`) are `cedana-admin`; everyone else may checkpoint, restore and set policies for their own jobs, and see the rest. No Cedana account is needed.
+Who you are on the machine is your Unix user. `cedana machine session` asks the spoke, on its Unix socket `/run/cedana/spoke.sock`, for a session as the user the kernel says you are, and prints it: sign in to the UI with it, or send it as the bearer token to the spoke's API. It lasts 12 hours. root and the members of the groups `sudo` and `wheel` (the spoke's `--admin-groups`) are `cedana-admin`; everyone else may checkpoint, restore and set policies for their own jobs, and see the rest. No Cedana account is needed. These rules are the spoke's: the daemon's own socket, which the `cedana` command uses, is open to every user of the machine.
 
-The daemon on its own, without a spoke, needs no account. Plugins from the online registry, Cedana Storage and telemetry need a connection to a spoke, which is set in the [configuration](configuration.md) as the connection URL and token; on Kubernetes the chart sets it, and on a single machine its node agent.
+#### The daemon on its own
+
+The daemon needs no account and no spoke to checkpoint and restore. Plugins from the online registry, Cedana Storage and telemetry do need a connection to a spoke. You don't set it yourself: on Kubernetes the chart does, in the node's [configuration](configuration.md), and on SLURM and a single machine the node agent does, in `/etc/cedana/door.env`. Only root can read either, so use `sudo` for the `cedana plugin` commands that reach the registry.

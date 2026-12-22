@@ -50,7 +50,7 @@ if [[ "$CEDANA_PLUGINS_BUILDS" != "local" && "$CEDANA_PLUGINS_SLURM_WLM_VERSION"
             exit 1
         fi
     else
-        echo "Failed to detect SLURM version for the slur/wlm plugin" >&2
+        echo "Failed to detect SLURM version for the slurm/wlm plugin" >&2
         exit 1
     fi
 fi

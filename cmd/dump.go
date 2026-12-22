@@ -49,7 +49,7 @@ func init() {
 	dumpCmd.PersistentFlags().
 		Int32P(flags.StreamsFlag.Full, flags.StreamsFlag.Short, 0, "number of streams to use for dump (0 for no streaming)")
 	dumpCmd.PersistentFlags().
-		StringP(flags.CriuOptsFlag.Full, flags.CriuOptsFlag.Short, "", "criu options JSON (overriddes individual CRIU flags)")
+		StringP(flags.CriuOptsFlag.Full, flags.CriuOptsFlag.Short, "", "criu options JSON (overrides individual CRIU flags)")
 	dumpCmd.PersistentFlags().
 		BoolP(flags.LeaveRunningFlag.Full, flags.LeaveRunningFlag.Short, false, "leave the process running after dump")
 	dumpCmd.PersistentFlags().

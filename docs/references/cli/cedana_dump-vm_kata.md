@@ -13,7 +13,7 @@ cedana dump-vm kata [flags]
 ### Options
 
 ```
-  -d, --dir string      socket path for full vm snapshot
+  -d, --dir string      directory to dump into
   -h, --help            help for kata
       --id string       vm id for full vm snapshot
   -p, --port uint32     port for cedana daemon (default 8080)

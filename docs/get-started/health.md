@@ -59,6 +59,8 @@ Looks good, with 2 warning(s).
 
 ```
 
+Both checks end with `COMPATIBILITY`: the components installed on the machine, each with its checkpoint format. A restore is refused when the checkpoint's formats or CPU architecture don't fit them.
+
 On a node without an NVIDIA GPU, the GPU check passes with the status `no NVIDIA GPU on this node`: the Kubernetes helper installs the GPU plugin on every node.
 
 ### Without daemon

@@ -6,7 +6,7 @@ crun is CLI-compatible with runc, so checkpoint/restore for crun containers work
 
 ## Prerequisites
 
-1. A connection to a spoke, which released plugins come through (see [authentication](../get-started/authentication.md)): on Kubernetes the chart sets it, and on a single machine its installer.
+1. A connection to a spoke, which released plugins come through (see [authentication](../get-started/authentication.md)): on Kubernetes the chart sets it, on SLURM and a single machine the node agent.
 2. Install the **crun** plugin with `sudo cedana plugin install crun`.
 3. Ensure the daemon is running, see [installation](../get-started/installation.md).
 4. Do a health check to ensure the plugin is ready, see [health checks](../get-started/health.md).

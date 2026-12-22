@@ -91,7 +91,7 @@ cedana dump process <PID> --dir /tmp --name xyz --compression gzip
 
 This will create a compressed checkpoint file with the path `/tmp/xyz.tar.gz`. The `--name` flag is optional, and if not provided, the daemon will choose a unique name based on some metadata.
 
-When restoring, the daemon will automatically detect the compression algorithm used and decompress the file. Simply provide the path to the compressed file:
+When restoring, the daemon will automatically detect the compression algorithm used and decompress the file. Simply provide the path to the compressed file. Beside each checkpoint is its manifest, `<checkpoint>.manifest.json`, which a restore needs: move or copy the two together.
 
 ```sh
 cedana restore process --path /tmp/xyz.tar.gz
@@ -100,7 +100,7 @@ cedana restore process --path /tmp/xyz.tar.gz
 Supported values for `--compression` are `none`, `tar`, `gzip`, `lz4`, `zlib`.
 
 {% hint style="info" %}
-You may also specify the default compression algorithm in the [configuration](../get-started/configuration.md).
+The default is `none`, which leaves a local checkpoint as a directory and stores a remote one as a `.tar`. You may also specify the default compression algorithm in the [configuration](../get-started/configuration.md).
 {% endhint %}
 
 ## Remote storage

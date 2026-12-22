@@ -114,7 +114,7 @@ var manageCmd = &cobra.Command{
 
 var processManageCmd = &cobra.Command{
 	Use:   "process <PID> [args...]",
-	Short: "Managed existing process (job)",
+	Short: "Manage an existing process (create a job)",
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		req, ok := cmd.Context().Value(keys.RUN_REQ_CONTEXT_KEY).(*daemon.RunReq)

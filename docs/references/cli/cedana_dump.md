@@ -6,7 +6,7 @@ Dump a container/process
 
 ```
       --compression string   compression algorithm (none, tar, gzip, lz4, zlib)
-      --criu-opts string     criu options JSON (overriddes individual CRIU flags)
+      --criu-opts string     criu options JSON (overrides individual CRIU flags)
   -d, --dir string           directory to dump into
       --external strings     resources from external namespaces (can be multiple)
       --file-locks           dump file locks

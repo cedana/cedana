@@ -92,7 +92,7 @@ func CheckCriuForCuda(manager plugins.Manager) types.Check {
 				component.Data = strconv.Itoa(version)
 				if version < CRIU_MIN_VERSION_FOR_CUDA {
 					component.Errors = append(component.Errors,
-						fmt.Sprintf("Version %d is not supported for CUDA C/R. Minimum supported is %d", version, CRIU_MIN_VERSION),
+						fmt.Sprintf("Version %d is not supported for CUDA C/R. Minimum supported is %d", version, CRIU_MIN_VERSION_FOR_CUDA),
 					)
 				}
 			} else {

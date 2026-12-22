@@ -1,6 +1,6 @@
 ## cedana manage process
 
-Managed existing process (job)
+Manage an existing process (create a job)
 
 ```
 cedana manage process <PID> [args...] [flags]

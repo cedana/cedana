@@ -90,9 +90,9 @@ type (
 	}
 
 	Connection struct {
-		// URL is the spoke's door the daemon reaches Cedana Cloud through (set by the helper on Kubernetes); empty for none
+		// URL is the spoke's door the daemon reaches Cedana Cloud through (from the helper on Kubernetes, door.env on SLURM and a single machine); empty for none
 		URL string `json:"url" key:"url" yaml:"url" mapstructure:"url"`
-		// AuthToken is the token for URL (on Kubernetes the helper's door token, set by the helper)
+		// AuthToken is the token for URL (the token of the node's door)
 		AuthToken string `json:"auth_token" key:"auth_token" yaml:"auth_token" mapstructure:"auth_token"`
 	}
 

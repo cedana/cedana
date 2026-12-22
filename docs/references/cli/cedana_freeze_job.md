@@ -12,7 +12,7 @@ cedana freeze job <JID> [flags]
       --address string     (containerd) containerd socket address
   -h, --help               help for job
       --namespace string   (containerd) containerd namespace
-      --root string        (runc) root
+      --root string        (crun) root
 ```
 
 ### Options inherited from parent commands

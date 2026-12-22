@@ -45,7 +45,7 @@ Testing
   test-k9s                  Enter k9s in the test environment
 ```
 
-When running any of the test commands locally, the tests are automatically run inside a Docker container using `cedana/cedana-test:latest` or `cedana/cedana-test:cuda` if `GPU=1`. GPU tests are skipped by default, unless `GPU=1` is set.
+The regression, Kubernetes and SLURM tests run inside a Docker container using `cedana/cedana-test:latest`, or `cedana/cedana-test:cuda` if `GPU=1`; unit tests run on your machine. GPU tests are skipped by default, unless `GPU=1` is set.
 
 ### Running GPU tests
 

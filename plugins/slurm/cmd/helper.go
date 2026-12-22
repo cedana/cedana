@@ -110,7 +110,7 @@ var destroyCmd = &cobra.Command{
 		}()
 
 		if config.Global.Metrics {
-			metrics.Init(ctx, wg, "cedana-helper", version.Version)
+			metrics.Init(ctx, wg, "cedana-slurm", version.Version)
 		}
 
 		err := script.Run(

@@ -14,7 +14,7 @@ Root command for Cedana
     \|_______|\|_______|\|_______|\|__|\|__|\|__| \|__|\|__|\|__|
 
     
-Instance Brokerage, Orchestration and Migration System.
+Checkpoint, migrate and restore processes, containers and GPUs.
 Property of Cedana, Corp.
 
 v0.9.416-60-g8b431d96

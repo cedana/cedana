@@ -5,7 +5,7 @@ The **storage/csx** plugin lets the Cedana daemon checkpoint and restore through
 
 ## Prerequisites
 
-1. A connection to a spoke, which released plugins come through (see [authentication](../../get-started/authentication.md)): on Kubernetes the chart sets it, and on a single machine its installer.
+1. A connection to a spoke, which released plugins come through (see [authentication](../../get-started/authentication.md)): on Kubernetes the chart sets it, on SLURM and a single machine the node agent.
 2. Install the **storage/csx** plugin with `sudo cedana plugin install storage/csx`.
 3. Install the **csx** binary with `sudo cedana plugin install csx`.
 4. Ensure the Cedana daemon is running. See [installation](../../get-started/installation.md).
@@ -15,7 +15,7 @@ The **storage/csx** plugin lets the Cedana daemon checkpoint and restore through
 Once the Cedana daemon is running, start the CSX daemon:
 
 ```sh
-sudo ./csx
+sudo csx
 ```
 
 The CSX daemon requires root privileges because it creates `tmpfs` mounts. The **storage/csx** plugin connects to its Unix socket, configured by `CSX.SockAddr` in the [daemon configuration](../../get-started/configuration.md), so the CSX daemon must remain running while checkpointing or restoring.

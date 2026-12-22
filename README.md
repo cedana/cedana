@@ -6,7 +6,7 @@
 
 Welcome to Cedana! This repository is the home of the Cedana daemon and the low-level orchestration of our save/migrate/resume (SMR) functionality, and is the entry-point into the larger cedana ecosystem.
 
-We build on top of and leverage [CRIU](https://github.com/checkpoint-restore/criu) to provide userspace checkpoint/restore of processes and the many different abstraction levels that lie above. Container checkpoints also include the container's read/write layer, so a restored container keeps the changes made to its filesystem.
+We build on top of and leverage [CRIU](https://github.com/checkpoint-restore/criu) to provide userspace checkpoint/restore of processes and the many different abstraction levels that lie above. Container checkpoints also include the container's read/write layer (on overlayfs, the default of containerd and podman), so a restored container keeps the changes made to its filesystem.
 
 For a list of supported container runtimes, see [features](https://docs.cedana.ai/daemon/get-started/features).
 

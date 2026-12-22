@@ -26,7 +26,7 @@ cedana restore podman [flags]
       --checksum-file string    write the GPU state checksum read by the restore to this file
       --config string           one-time config JSON string (merge with existing config)
       --config-dir string       custom config directory
-      --criu-opts string        CRIU options JSON (overriddes individual CRIU flags)
+      --criu-opts string        CRIU options JSON (overrides individual CRIU flags)
       --external strings        resources from external namespaces (can be multiple)
       --file-locks              restore file locks
       --gpu-id string           specify existing GPU controller ID to attach (internal use only)
