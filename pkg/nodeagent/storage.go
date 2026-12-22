@@ -80,6 +80,16 @@ func (a *Agent) storage(ctx context.Context, work *apiv1.StorageWork, send func(
 	}
 }
 
+// under is the path of name in dir, as a dump there has it: "cedana:///a.tar" in "cedana://", whose
+// own slashes stay.
+func under(dir, name string) string {
+	scheme, rest, remote := strings.Cut(dir, "://")
+	if !remote {
+		return strings.TrimRight(dir, "/") + "/" + name
+	}
+	return scheme + "://" + strings.TrimRight(rest, "/") + "/" + name
+}
+
 // scan keeps only the current page and checkpoints still missing a task. Manifests
 // of one checkpoint need not be adjacent, or finish reading in the same order.
 func (a *Agent) scan(ctx context.Context, result *apiv1.StorageResult, answer func(*apiv1.StorageResult) error) error {
@@ -127,7 +137,7 @@ func (a *Agent) scan(ctx context.Context, result *apiv1.StorageResult, answer fu
 		if !strings.HasSuffix(entry.GetName(), manifest.Suffix) {
 			continue
 		}
-		path := strings.TrimRight(dir, "/") + "/" + entry.GetName()
+		path := under(dir, entry.GetName())
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()

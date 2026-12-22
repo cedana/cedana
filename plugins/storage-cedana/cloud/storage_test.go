@@ -125,3 +125,26 @@ func TestDirectoryMarker(t *testing.T) {
 		t.Errorf("ReadDir: %v, %v", names, err)
 	}
 }
+
+// "cedana://" itself, where checkpoints go unless told otherwise, is a directory.
+func TestWholeStorage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("path"); got != "/" {
+			t.Errorf("listed %q, want /", got)
+		}
+		io.WriteString(w, `{"names":["a.tar"]}`)
+	}))
+	defer srv.Close()
+	s := &Storage{config.Connection{URL: srv.URL}}
+	for _, path := range []string{"cedana://", "cedana:///"} {
+		if dir, err := s.IsDir(t.Context(), path); err != nil || !dir {
+			t.Errorf("IsDir(%s) = %v, %v", path, dir, err)
+		}
+		if names, err := s.ReadDir(t.Context(), path); err != nil || !slices.Equal(names, []string{"a.tar"}) {
+			t.Errorf("ReadDir(%s) = %v, %v", path, names, err)
+		}
+	}
+	if _, err := s.Open(t.Context(), "cedana://"); err == nil {
+		t.Error("opened the whole storage as a file")
+	}
+}

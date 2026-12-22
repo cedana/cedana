@@ -200,6 +200,17 @@ func (forgedManifests) ReadPath(context.Context, *daemon.ReadPathReq, ...grpc.Ca
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
+// A dump in "cedana://" itself is where the engine wrote it.
+func TestUnder(t *testing.T) {
+	for dir, want := range map[string]string{
+		"/ckpt": "/ckpt/a.tar", "/ckpt/": "/ckpt/a.tar", "s3://b/dir/": "s3://b/dir/a.tar", "cedana://": "cedana:///a.tar",
+	} {
+		if got := under(dir, "a.tar"); got != want {
+			t.Errorf("under(%s) = %s, want %s", dir, got, want)
+		}
+	}
+}
+
 func TestScanForged(t *testing.T) {
 	a := &Agent{Daemon: forgedManifests{files: []string{"c-1.tar.manifest.json", "c-1-main.manifest.json", "c-2.tar.manifest.json", "c-11.manifest.json", "x-c-1.manifest.json"}}, Node: "n"}
 	var got *apiv1.StorageResult

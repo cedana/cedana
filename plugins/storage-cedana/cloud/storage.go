@@ -68,7 +68,7 @@ func (s *Storage) Delete(ctx context.Context, path string) error {
 }
 
 func (s *Storage) IsDir(ctx context.Context, path string) (bool, error) {
-	path, err := s.sanitizePath(path)
+	path, err := s.directory(path)
 	if err != nil {
 		return false, err
 	}
@@ -83,7 +83,7 @@ func (s *Storage) IsDir(ctx context.Context, path string) (bool, error) {
 }
 
 func (s *Storage) ReadDir(ctx context.Context, path string) ([]string, error) {
-	path, err := s.sanitizePath(path)
+	path, err := s.directory(path)
 	if err != nil {
 		return nil, err
 	}
@@ -180,6 +180,14 @@ func (s *Storage) do(req *http.Request, res any) error {
 		return nil
 	}
 	return json.NewDecoder(resp.Body).Decode(res)
+}
+
+// directory is the path of a directory: unlike a file's, it may be the whole storage, "cedana://".
+func (s *Storage) directory(path string) (string, error) {
+	if strings.TrimRight(strings.TrimPrefix(path, PATH_PREFIX), "/") == "" && strings.HasPrefix(path, PATH_PREFIX) {
+		return "/", nil
+	}
+	return s.sanitizePath(path)
 }
 
 func (s *Storage) sanitizePath(path string) (string, error) {
