@@ -413,6 +413,9 @@ jobs:
       CEDANA_SLURM_DIR: ${{ github.workspace }}/slurm-bin/cedana-slurm
       SLURM_SAMPLES_DIR: /cedana-samples/slurm
       SLURM_SUBMIT_USER: cedana
+      COMPUTE_NODES: "2"
+      LOGIN_NODES: "1"
+      SLURM_SHARED_INSTALL: "false" # each node installs its own, as the script does
       GPU: "0"
     steps:
       - uses: runs-on/action@v2
@@ -449,9 +452,6 @@ jobs:
       - name: Setup SLURM cluster
         shell: bash
         env:
-          COMPUTE_NODES: "2"
-          LOGIN_NODES: "1"
-          SLURM_SHARED_INSTALL: "false" # each node installs its own, as the script does
           SLURM_TAG: ${{ fromJSON(inputs.slurm_versions)[0] }}
           SLURM_NODE_SUFFIX: ${{ inputs.slurm_node_suffix }}
         run: |
