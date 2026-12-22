@@ -24,6 +24,11 @@ func TestPermittedHave(t *testing.T) {
 }
 
 func TestHasPermittedReadsOurOwn(t *testing.T) {
-	// Root has them all; anyone else may or may not. Only that it doesn't blow up.
-	_ = HasPermitted(unix.CAP_SYS_PTRACE)
+	var data [2]unix.CapUserData
+	if err := unix.Capget(&unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}, &data[0]); err != nil {
+		t.Fatal(err)
+	}
+	if want := data[0].Permitted&(1<<unix.CAP_SYS_PTRACE) != 0; HasPermitted(unix.CAP_SYS_PTRACE) != want {
+		t.Errorf("CAP_SYS_PTRACE permitted: %v, the kernel says %v", !want, want)
+	}
 }
