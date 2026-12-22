@@ -153,7 +153,7 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 			return nil, fmt.Errorf("vsock address must be in the format cid:port")
 		}
 		portStr := strings.Split(address, ":")[1]
-		port, parseErr := strconv.Atoi(portStr)
+		port, parseErr := strconv.ParseUint(portStr, 10, 32)
 		if parseErr != nil {
 			return nil, fmt.Errorf("failed to parse vsock port: %w", parseErr)
 		}

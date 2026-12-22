@@ -44,7 +44,7 @@ func ManageRestore(jobs Manager) types.Adapter[types.Restore] {
 			}
 
 			if job.IsRunning() {
-				return nil, status.Errorf(codes.FailedPrecondition, "job %s is already running", jid)
+				return nil, status.Errorf(codes.FailedPrecondition, "job %s is already running (PID %d, status: %s)", jid, job.GetPID(), job.Status())
 			}
 
 			// Fill in restore request details based on saved job info
