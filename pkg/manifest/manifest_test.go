@@ -501,3 +501,27 @@ func TestVerifyChainChecksParentsWithoutProof(t *testing.T) {
 		t.Fatalf("a changed file of a parent must be refused when no plugin report is expected, got: %v", err)
 	}
 }
+
+// checkpoint.trusted_keys may be a directory of public keys, whatever its name
+func TestTrustedKeysDirectory(t *testing.T) {
+	keys := filepath.Join(t.TempDir(), "keys[1]")
+	os.Mkdir(keys, 0o755)
+	key := filepath.Join(keys, "node")
+	if _, err := GenerateKey(key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GenerateKey(filepath.Join(keys, "other")); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "core.img"), []byte("core"), 0o644)
+	if err := Sign(dir, "ckpt", key, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Verify(dir, keys, false); err != nil {
+		t.Fatalf("a checkpoint signed by a key in the directory must verify: %v", err)
+	}
+	if _, err := Verify(dir, t.TempDir(), false); err == nil || !strings.Contains(err.Error(), "no trusted checkpoint keys") {
+		t.Fatalf("a directory with no keys must be refused, got: %v", err)
+	}
+}

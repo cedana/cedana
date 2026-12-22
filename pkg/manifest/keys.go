@@ -83,8 +83,16 @@ func loadTrustedKeys(path string) (map[string]*mldsa65.PublicKey, error) {
 	if info, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("failed to read the trusted checkpoint keys: %w", err)
 	} else if info.IsDir() {
-		if paths, err = filepath.Glob(filepath.Join(path, "*.pub")); err != nil {
-			return nil, err
+		// Not a glob: the directory's own name may hold a pattern's characters
+		entries, err := os.ReadDir(path)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read the trusted checkpoint keys: %w", err)
+		}
+		paths = nil
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), ".pub") {
+				paths = append(paths, filepath.Join(path, entry.Name()))
+			}
 		}
 	}
 
