@@ -41,34 +41,34 @@ helm_install_cedana() {
 
     # This deployment's values
     helm_cmd="$helm_cmd --create-namespace -n $namespace"
-    helm_cmd="$helm_cmd --set spoke.clusterName=$cluster_name"
+    helm_cmd="$helm_cmd --set cluster.name=$cluster_name"
     # Enrolled with Cedana Cloud, which stores cedana:// checkpoints and lets the nodes pull the images
     local enrollment
     enrollment=$(cloud_enrollment_token) || {
         error_log "Could not make an enrollment token"
         return 1
     }
-    helm_cmd="$helm_cmd --set spoke.enrollment.token=$enrollment"
-    helm_cmd="$helm_cmd --set spoke.enrollment.cloudUrl=$CEDANA_CLOUD_URL"
+    helm_cmd="$helm_cmd --set enrollment.token=$enrollment"
+    helm_cmd="$helm_cmd --set enrollment.cloudURL=$CEDANA_CLOUD_URL"
     # Images come from the Cloud the cluster enrolls with, which knows its token
     local registry="${CEDANA_CLOUD_URL#*://}"
     helm_cmd="$helm_cmd --set imageRegistry=${registry%%/*}"
-    helm_cmd="$helm_cmd --set config.logLevel=$CEDANA_LOG_LEVEL"
-    helm_cmd="$helm_cmd --set config.checkpointDir=$CEDANA_CHECKPOINT_DIR"
-    helm_cmd="$helm_cmd --set config.checkpointStreams=$CEDANA_CHECKPOINT_STREAMS"
-    helm_cmd="$helm_cmd --set config.checkpointCompression=$CEDANA_CHECKPOINT_COMPRESSION"
-    helm_cmd="$helm_cmd --set config.awsAccessKeyId=$AWS_ACCESS_KEY_ID"
-    helm_cmd="$helm_cmd --set config.awsSecretAccessKey=$AWS_SECRET_ACCESS_KEY"
-    helm_cmd="$helm_cmd --set config.awsRegion=$AWS_REGION"
-    helm_cmd="$helm_cmd --set hostConfig.containerdAddress=$CONTAINERD_ADDRESS"
-    helm_cmd="$helm_cmd --set config.profiling=$CEDANA_PROFILING_ENABLED"
-    helm_cmd="$helm_cmd --set config.metrics=$CEDANA_METRICS_ENABLED"
+    helm_cmd="$helm_cmd --set daemon.logLevel=$CEDANA_LOG_LEVEL"
+    helm_cmd="$helm_cmd --set checkpoint.dir=$CEDANA_CHECKPOINT_DIR"
+    helm_cmd="$helm_cmd --set checkpoint.streams=$CEDANA_CHECKPOINT_STREAMS"
+    helm_cmd="$helm_cmd --set checkpoint.compression=$CEDANA_CHECKPOINT_COMPRESSION"
+    helm_cmd="$helm_cmd --set aws.accessKeyId=$AWS_ACCESS_KEY_ID"
+    helm_cmd="$helm_cmd --set aws.secretAccessKey=$AWS_SECRET_ACCESS_KEY"
+    helm_cmd="$helm_cmd --set aws.region=$AWS_REGION"
+    helm_cmd="$helm_cmd --set host.containerdAddress=$CONTAINERD_ADDRESS"
+    helm_cmd="$helm_cmd --set daemon.profiling=$CEDANA_PROFILING_ENABLED"
+    helm_cmd="$helm_cmd --set daemon.metrics=$CEDANA_METRICS_ENABLED"
     if [ "$GPU" != "1" ]; then
-        helm_cmd="$helm_cmd --set config.pluginsGpuVersion=none"
+        helm_cmd="$helm_cmd --set plugins.gpu=none"
     fi
-    helm_cmd="$helm_cmd --set config.gpuDedupEnabled=${CEDANA_GPU_DEDUP_ENABLED:-false}"
+    helm_cmd="$helm_cmd --set gpu.dedup=${CEDANA_GPU_DEDUP_ENABLED:-false}"
     if [ -n "$CEDANA_GPU_SHM_SIZE" ]; then
-        helm_cmd="$helm_cmd --set config.gpuShmSize=$CEDANA_GPU_SHM_SIZE"
+        helm_cmd="$helm_cmd --set gpu.shmSize=$((CEDANA_GPU_SHM_SIZE / MEBIBYTE))Mi"
     fi
 
     # This build's images and plugins, from environment variables
@@ -91,28 +91,28 @@ helm_install_cedana() {
         helm_cmd="$helm_cmd --set ui.image.digest=$UI_DIGEST"
     fi
     if [ -n "$HELPER_REPO" ]; then
-        helm_cmd="$helm_cmd --set daemonHelper.image.repository=$HELPER_REPO"
+        helm_cmd="$helm_cmd --set helper.image.repository=$HELPER_REPO"
     fi
     if [ -n "$HELPER_DIGEST" ]; then
-        helm_cmd="$helm_cmd --set daemonHelper.image.digest=$HELPER_DIGEST"
+        helm_cmd="$helm_cmd --set helper.image.digest=$HELPER_DIGEST"
     elif [ -n "$HELPER_TAG" ]; then
-        helm_cmd="$helm_cmd --set daemonHelper.image.tag=$HELPER_TAG"
+        helm_cmd="$helm_cmd --set helper.image.tag=$HELPER_TAG"
     fi
 
     if [ -n "$CEDANA_PLUGINS_BUILDS" ]; then
-        helm_cmd="$helm_cmd --set config.pluginsBuilds=$CEDANA_PLUGINS_BUILDS"
+        helm_cmd="$helm_cmd --set plugins.builds=$CEDANA_PLUGINS_BUILDS"
     fi
     if [ -n "$CEDANA_PLUGINS_CRIU_VERSION" ]; then
-        helm_cmd="$helm_cmd --set config.pluginsCriuVersion=$CEDANA_PLUGINS_CRIU_VERSION"
+        helm_cmd="$helm_cmd --set plugins.criu=$CEDANA_PLUGINS_CRIU_VERSION"
     fi
     if [ -n "$CEDANA_PLUGINS_OCI_RUNTIME_VERSION" ]; then
-        helm_cmd="$helm_cmd --set config.pluginsOciRuntimeVersion=$CEDANA_PLUGINS_OCI_RUNTIME_VERSION"
+        helm_cmd="$helm_cmd --set plugins.ociRuntime=$CEDANA_PLUGINS_OCI_RUNTIME_VERSION"
     fi
     if [ "$GPU" == "1" ] && [ -n "$CEDANA_PLUGINS_GPU_VERSION" ]; then
-        helm_cmd="$helm_cmd --set config.pluginsGpuVersion=$CEDANA_PLUGINS_GPU_VERSION"
+        helm_cmd="$helm_cmd --set plugins.gpu=$CEDANA_PLUGINS_GPU_VERSION"
     fi
     if [ -n "$CEDANA_PLUGINS_STREAMER_VERSION" ]; then
-        helm_cmd="$helm_cmd --set config.pluginsStreamerVersion=$CEDANA_PLUGINS_STREAMER_VERSION"
+        helm_cmd="$helm_cmd --set plugins.streamer=$CEDANA_PLUGINS_STREAMER_VERSION"
     fi
 
     helm_cmd="$helm_cmd --wait --timeout=7m"
