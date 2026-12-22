@@ -4,8 +4,10 @@ set -euo pipefail
 "${CEDANA_PLUGINS_BIN_DIR}"/cedana-slurm cleanup || true
 
 # On the spoke's node: the cluster removes itself from Cedana Cloud with its enrollment token (best
-# effort, at most 10 seconds; its usage stays, and installed again with the same token it enrolls
-# again), then the spoke goes.
+# effort, at most 10 seconds; its usage stays), then the spoke goes with its data, except the
+# cluster's id and usage key: installed again here with the same token, the cluster enrolls again as
+# itself. Cedana Cloud refuses that token from another id. To remove them for good:
+# rm -rf /var/lib/cedana-spoke
 SPOKE_UNIT=/etc/systemd/system/cedana-spoke.service
 if [[ -f "$SPOKE_UNIT" ]]; then
     if [[ -s /etc/cedana/enrollment-token ]]; then
@@ -16,7 +18,8 @@ if [[ -f "$SPOKE_UNIT" ]]; then
     systemctl disable --now cedana-spoke.service || true
     rm -f "$SPOKE_UNIT"
     systemctl daemon-reload || true
-    rm -rf /usr/local/sbin/cedana-spoke /usr/local/share/cedana-ui /var/lib/cedana-spoke
+    rm -rf /usr/local/sbin/cedana-spoke /usr/local/share/cedana-ui
+    find /var/lib/cedana-spoke -mindepth 1 -maxdepth 1 ! -name cluster-id ! -name usage.key -exec rm -rf {} + || true
 fi
 
 # Remove config
