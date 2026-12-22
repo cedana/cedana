@@ -4,15 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	"github.com/cedana/cedana/internal/cedana/gpu"
 	"github.com/cedana/cedana/pkg/config"
 	criu_client "github.com/cedana/cedana/pkg/criu"
 	"github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/keys"
+	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
@@ -103,6 +107,35 @@ func DumpFilesystem(next types.Dump) types.Dump {
 		// to the dump directory
 		opts.DumpFs = afero.NewBasePathFs(afero.NewOsFs(), imagesDirectory)
 
+		// The GPU dump's checksum says which files the plugin hashed itself
+		gpuDump := &gpu.DumpChecksum{}
+		ctx = context.WithValue(ctx, keys.GPU_DUMP_CHECKSUM_CONTEXT_KEY, gpuDump)
+
+		// Loaded before anything is dumped: a key that is missing or unusable fails here,
+		// with the process untouched
+		var key *manifest.SigningKey
+		if path := config.Global.Checkpoint.SigningKey; path != "" {
+			if key, err = manifest.LoadSigningKey(path); err != nil {
+				return nil, status.Errorf(codes.FailedPrecondition, "%v", err)
+			}
+		}
+
+		// Signs the checkpoint, once all its files are written (if a signing key is configured)
+		sign := func() error {
+			if key == nil {
+				return nil
+			}
+			// The job's user owns what its GPU controller wrote. A restore verifies only a
+			// checkpoint that nobody but root can change after its signature is checked.
+			if err := makeRootOnly(imagesDirectory); err != nil {
+				return fmt.Errorf("failed to give checkpoint to root: %w", err)
+			}
+			if err := key.Sign(imagesDirectory, req.Name, gpuDump.Wait()); err != nil {
+				return fmt.Errorf("failed to sign checkpoint: %w", err)
+			}
+			return nil
+		}
+
 		// If remote storage, or compression needs to be done, we do it in CRIU's post-dump hook
 		// so that if we fail compression/upload, CRIU can still resume the process (only if leave-running is not set)
 
@@ -118,6 +151,16 @@ func DumpFilesystem(next types.Dump) types.Dump {
 				isFuse, err := isFuseFS(req.Dir, !storage.IsRemote() && !strings.Contains(req.Dir, "://"))
 				if err != nil {
 					return fmt.Errorf("failed to determine filesystem type: %w", err)
+				}
+
+				if err := sign(); err != nil {
+					// An async dump has returned by now, and its process may be gone: the
+					// images are all that is left of it
+					if async {
+						return fmt.Errorf("%w (the unsigned images are kept in %s)", err, imagesDirectory)
+					}
+					os.RemoveAll(imagesDirectory)
+					return err
 				}
 
 				log.Debug().Str("path", path).Str("compression", compression).Bool("is_fuse", isFuse).Msg("starting compression of dump")
@@ -200,6 +243,20 @@ func DumpFilesystem(next types.Dump) types.Dump {
 				profiling.AddIO(ctx, size)
 			}()
 
+			// As with compression above: in the post-dump hook, so that a failure to sign still
+			// lets CRIU resume the process
+			if req.GetCriu().GetLeaveRunning() {
+				defer func() {
+					if err == nil {
+						err = sign()
+					}
+				}()
+			} else {
+				opts.CRIUCallback.Include(&criu_client.NotifyCallback{
+					PostDumpFunc: func(context.Context, *criu_proto.CriuOpts) error { return sign() },
+				})
+			}
+
 			// If imagesDirectory was provided by a plugin
 			// dump path to be req.Dir + req.Name
 			if strings.Contains(req.Dir, "://") {
@@ -230,4 +287,24 @@ func isFuseFS(path string, stat bool) (bool, error) {
 	}
 
 	return false, nil
+}
+
+// makeRootOnly gives the checkpoint in dir, and everything in it, to root, writable by root
+// alone. A link is given as a link: its target is not touched. The directories above dir are
+// whoever set checkpoint.dir's to keep. Without root (a dump without the daemon, by the
+// job's own user) the checkpoint is left that user's, writable by that user alone.
+func makeRootOnly(dir string) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := os.Lchown(path, os.Geteuid(), os.Getegid()); err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil || info.Mode()&fs.ModeSymlink != 0 || info.Mode().Perm()&0o022 == 0 {
+			return err
+		}
+		return os.Chmod(path, info.Mode().Perm()&^0o022)
+	})
 }
