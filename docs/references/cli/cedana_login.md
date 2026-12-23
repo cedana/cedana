@@ -4,7 +4,7 @@ Log this machine in to Cedana, to install plugins (reads the token from stdin if
 
 ### Synopsis
 
-Log this machine in to Cedana with a token from the Cedana UI (Settings, Clusters). It may then install the plugins your organization's agreement includes. Once is enough: the login is kept in the config. The nodes of a cluster need none.
+Log this machine in to Cedana with a token from the Cedana UI ("Add a cluster or machine"). It may then install the plugins your organization's agreement includes. Once is enough: the login is kept in the config. The nodes of a cluster need none.
 
 ```
 cedana login [token] [flags]

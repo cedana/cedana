@@ -25,7 +25,7 @@ Who you are on the machine is your Unix user. `cedana machine session` asks the 
 
 #### Cedana by itself
 
-`cedana` needs no account to checkpoint and restore. To install plugins from the online registry, or to use [Cedana Storage](../guides/storage/cedana.md), log the machine in with a token from the Cedana UI (Settings, Clusters):
+`cedana` needs no account to checkpoint and restore. To install plugins from the online registry, or to use [Cedana Storage](../guides/storage/cedana.md), log the machine in with a token from the Cedana UI ("Add a cluster or machine"):
 
 ```sh
 sudo cedana login <token>

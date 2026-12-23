@@ -32,7 +32,7 @@ To use `cedana` by itself on a machine, download it from its [releases](https://
 curl -fsSL https://github.com/cedana/cedana/releases/latest/download/cedana-amd64.tar.gz | sudo tar -xz -C /usr/local/bin
 ```
 
-Ensure `/usr/local/bin` is in your `PATH`. Then log in with a token from the Cedana UI (Settings, Clusters), and install the [plugins](plugins.md) you need:
+Ensure `/usr/local/bin` is in your `PATH`. Then log in with a token from the Cedana UI ("Add a cluster or machine"), and install the [plugins](plugins.md) you need:
 
 ```sh
 sudo cedana login <token>

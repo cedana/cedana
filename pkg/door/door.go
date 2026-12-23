@@ -33,7 +33,7 @@ type NoLoginError struct{ why error }
 
 func (e *NoLoginError) Error() string {
 	if utils.IsRootUser() {
-		return "this machine is not logged in to Cedana: create a token in the Cedana UI (Settings, Clusters) and run sudo cedana login. (On a node of a cluster, its Cedana helper is not running.)"
+		return "this machine is not logged in to Cedana: create a token in the Cedana UI (\"Add a cluster or machine\") and run sudo cedana login. (On a node of a cluster, its Cedana helper is not running.)"
 	}
 	return "run with sudo: only root may use this machine's login to Cedana"
 }

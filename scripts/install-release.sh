@@ -73,7 +73,7 @@ download() {
 #############
 
 if [[ -z "${CEDANA_ENROLLMENT_TOKEN:-}" && ! -s /etc/cedana/enrollment-token ]]; then
-    echo "Error: set CEDANA_ENROLLMENT_TOKEN, an enrollment token from the Cedana UI (Settings)" >&2
+    echo "Error: set CEDANA_ENROLLMENT_TOKEN, an enrollment token from the Cedana UI ('Add a cluster or machine')" >&2
     exit 1
 fi
 CEDANA_CLOUD_URL=${CEDANA_CLOUD_URL:-"https://cloud.cedana.ai"}

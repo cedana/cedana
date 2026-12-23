@@ -20,7 +20,7 @@ func init() {
 var loginCmd = &cobra.Command{
 	Use:   "login [token]",
 	Short: "Log this machine in to Cedana, to install plugins (reads the token from stdin if not given)",
-	Long: "Log this machine in to Cedana with a token from the Cedana UI (Settings, Clusters). It may then " +
+	Long: "Log this machine in to Cedana with a token from the Cedana UI (\"Add a cluster or machine\"). It may then " +
 		"install the plugins your organization's agreement includes. Once is enough: the login is kept in " +
 		"the config. The nodes of a cluster need none.",
 	Args: cobra.MaximumNArgs(1),
@@ -39,7 +39,7 @@ var loginCmd = &cobra.Command{
 			token, _ = bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
 		}
 		if token = strings.TrimSpace(token); token == "" {
-			return errors.New("a token is needed: create one in the Cedana UI (Settings, Clusters)")
+			return errors.New("a token is needed: create one in the Cedana UI (\"Add a cluster or machine\")")
 		}
 		credential, err := login.Login(cmd.Context(), token)
 		if err != nil {
