@@ -1,0 +1,35 @@
+{
+  "plan_version": 1,
+  "generated": "2026-12-14",
+  "generator": "hand",
+  "sequences": [
+    {
+      "id": "baseline-noise",
+      "hypothesis": "Two ordinary CPU jobs checkpointed and restored back to back on one node leave nothing behind, so every probe comparison after normalization is empty. Any output from this plan is the noise floor, not a finding.",
+      "jobs": [
+        {
+          "id": "a",
+          "workload": { "class": "sample", "path": "cpu/counting.sbatch" },
+          "envelope": { "cpus_per_task": 1, "mem": "100M", "time": 10 },
+          "cr": {
+            "method": "command",
+            "sequence": "SUBMIT_DUMP_RESTORE",
+            "dump_wait": 20,
+            "dump_timeout": 180
+          }
+        },
+        {
+          "id": "b",
+          "workload": { "class": "sample", "path": "cpu/counting.sbatch" },
+          "envelope": { "cpus_per_task": 1, "mem": "100M", "time": 10 },
+          "cr": {
+            "method": "command",
+            "sequence": "SUBMIT_DUMP_RESTORE",
+            "dump_wait": 20,
+            "dump_timeout": 180
+          }
+        }
+      ]
+    }
+  ]
+}
