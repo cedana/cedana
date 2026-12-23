@@ -2,13 +2,11 @@ package client
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
-	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
 	containerd_keys "github.com/cedana/cedana/plugins/containerd/pkg/keys"
@@ -80,7 +78,7 @@ func CreateContainer(next types.Run) types.Run {
 			var configJson []byte
 			var executablePath string
 
-			configJson, err = json.Marshal(config.Global)
+			configJson, err = shimConfig()
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to marshal config: %v", err)
 			}

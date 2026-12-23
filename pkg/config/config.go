@@ -21,9 +21,11 @@ const (
 	// NOTE: `localhost` server inside kubernetes may or may not work
 	// based on firewall and network configuration, it would only work
 	// on local system, hence for serving on TCP default is 0.0.0.0
-	DEFAULT_TCP_ADDR   = "0.0.0.0:8080"
-	DEFAULT_SOCK_ADDR  = "/run/cedana.sock"
-	DEFAULT_SOCK_PERMS = 0o666
+	DEFAULT_TCP_ADDR  = "0.0.0.0:8080"
+	DEFAULT_SOCK_ADDR = "/run/cedana.sock"
+	// Root only: every RPC acts as root (Run takes the caller's chosen UID, Dump reads
+	// any process), so access to the socket is root access, as with docker.sock.
+	DEFAULT_SOCK_PERMS = 0o660
 
 	DEFAULT_PROTOCOL            = "unix"
 	DEFAULT_LOG_LEVEL           = "info"

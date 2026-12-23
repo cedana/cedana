@@ -22,6 +22,7 @@
 - [Checkpoint/restore podman](guides/podman.md)
 - [Checkpoint/restore streamer](guides/streamer.md)
 - [Checkpoint/restore kubernetes](guides/kubernetes.md)
+- [Security](guides/security.md)
 
 ## Storage
 

@@ -12,49 +12,49 @@ Each of the below fields can also be set through an environment variable with th
 
 {% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L18-L55" %}
 
-## [CRIU](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L140-L153)
+## [CRIU](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L149-L162)
 
-{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L140-L153" %}
+{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L149-L162" %}
 
-## [Checkpoint](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L99-L115)
+## [Checkpoint](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L99-L124)
 
-{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L99-L115" %}
+{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L99-L124" %}
 
-## [Client](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L135-L138)
+## [Client](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L144-L147)
 
-{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L135-L138" %}
+{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L144-L147" %}
 
 ## [Connection](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L90-L97)
 
 {% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L90-L97" %}
 
-## [DB](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L117-L122)
+## [DB](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L126-L131)
 
-{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L117-L122" %}
+{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L126-L131" %}
 
-## [GPU](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L155-L204)
+## [GPU](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L164-L213)
 
-{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L155-L204" %}
+{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L164-L213" %}
 
-## [Plugins](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L206-L215)
+## [Plugins](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L215-L224)
 
-{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L206-L215" %}
+{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L215-L224" %}
 
-## [Profiling](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L124-L133)
+## [Profiling](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L133-L142)
 
-{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L124-L133" %}
+{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L133-L142" %}
 
-## [AWS](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L217-L228)
+## [AWS](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L226-L237)
 
-{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L217-L228" %}
+{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L226-L237" %}
 
 ## [SLURM](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L57-L76)
 
 {% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L57-L76" %}
 
-## [CSX](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L230-L233)
+## [CSX](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L239-L242)
 
-{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L230-L233" %}
+{% @github-files/github-code-block url="https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L239-L242" %}
 
 ## [K8s](https://github.com/cedana/cedana/blob/main/pkg/config/types.go#L78-L88)
 
