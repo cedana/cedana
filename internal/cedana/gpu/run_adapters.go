@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
+	"github.com/cedana/cedana/pkg/channel"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/keys"
@@ -77,9 +78,29 @@ func Attach(gpus Manager) types.Adapter[types.Run] {
 
 			log.Info().Uint32("PID", resp.PID).Msg("GPU support enabled for process")
 
+			if opts.Serverless {
+				code = detachOnExit(ctx, gpus, resp.PID, code)
+			}
+
 			return code, nil
 		}
 	}
+}
+
+// Without a daemon, nothing else ends the GPU controller before the job's leftovers are killed
+func detachOnExit(ctx context.Context, gpus Manager, pid uint32, code func() <-chan int) func() <-chan int {
+	exitCode := make(chan int, 1)
+	go func() {
+		defer close(exitCode)
+		c, ok := <-code()
+		if err := gpus.Detach(context.WithoutCancel(ctx), pid); err != nil {
+			log.Debug().Err(err).Uint32("PID", pid).Msg("failed to detach GPU controller")
+		}
+		if ok {
+			exitCode <- c
+		}
+	}()
+	return channel.Broadcaster(exitCode)
 }
 
 ///////////////////////////////////////
