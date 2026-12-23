@@ -94,6 +94,6 @@ A signature is checked before the checkpoint is read, so nobody else may be able
 
 - A streamed checkpoint carries no signature, and `require` refuses it.
 - An incremental GPU checkpoint is verified together with every checkpoint it was made on top of. All of them must be signed.
-- A signature covers a checkpoint from the moment it is signed. Until then the job's own user can change the files of their own checkpoint, so a signature is no record of what that user's job held. A change by anyone after that is caught.
+- A signature covers a checkpoint from the moment it is signed. Until then the job's own user can change the files of their own checkpoint, including which checkpoint an incremental GPU one is restored on top of, so a signature is not a record of what that user's job held. Changes by anyone after signing are caught.
 - The GPU plugin hashes its own files while it writes them and checks them while it reads them, so signing adds little time to large GPU checkpoints. This needs a GPU plugin of the same release as the daemon: with an older one the daemon hashes every file itself, which is slower.
 - `checkpoint.signing` is not `gpu.verify`. That setting compares restored GPU state with digests taken at the dump, and involves no key.

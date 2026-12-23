@@ -61,6 +61,10 @@ func VerifyChain(dir, trustedKeys string, hasher Hasher, ok func(dir string) boo
 			return nil, fmt.Errorf("checkpoint %s names more than one parent", at)
 		}
 		for parent, want := range child.Parents {
+			if !filepath.IsAbs(parent) {
+				return nil, fmt.Errorf("checkpoint %s names a parent that is not an absolute path", at)
+			}
+			parent = filepath.Clean(parent)
 			if seen[parent] || len(seen) > maxChain {
 				return nil, fmt.Errorf("checkpoint %s is in a chain of parents that does not end", at)
 			}

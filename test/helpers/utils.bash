@@ -44,7 +44,8 @@ flip_byte() {
 
 random_free_port() {
     while true; do
-        PORT=$(( ( RANDOM % 64511 ) + 1024 ));
+        # Below the ports the kernel gives outgoing connections, which could take it before it is used
+        PORT=$(( ( RANDOM % 28000 ) + 2000 ));
         if ! ss -lntu | grep -q ":$PORT"; then
             echo $PORT; break;
         fi;
