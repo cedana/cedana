@@ -7,7 +7,7 @@ set -euo pipefail
 #
 # The token is from Cedana's UI. The machine runs its own spoke, which enrolls it with Cedana Cloud and
 # serves its UI on loopback, and Cedana and its plugins install through that spoke. Run again, it
-# upgrades, and needs no token. Kubernetes takes Cedana from its Helm chart, a SLURM cluster from
+# upgrades with the same settings and plugins, and needs no token. Kubernetes takes Cedana from its Helm chart, a SLURM cluster from
 # /install/slurm, and /install/cedana installs the cedana command alone.
 #
 # Cedana Cloud serves this script with what it installs put in as exports after the first line: its own
@@ -76,6 +76,19 @@ if [[ -z "${CEDANA_ENROLLMENT_TOKEN:-}" && ! -s /etc/cedana/enrollment-token ]];
     echo "Error: set CEDANA_ENROLLMENT_TOKEN, an enrollment token from the Cedana UI ('Add a cluster or machine')" >&2
     exit 1
 fi
+# kept <flag>: what the spoke installed here runs with, for an upgrade that doesn't say otherwise
+kept() { { grep -oE -- " --$1=[^ ]*" /etc/systemd/system/cedana-spoke.service 2>/dev/null || true; } | cut -d= -f2-; }
+CEDANA_STORAGE=${CEDANA_STORAGE:-$(kept storage)}
+CEDANA_REMOTE_CONTROL=${CEDANA_REMOTE_CONTROL:-$(kept remote-control)}
+if [[ -z "${CEDANA_PLUGINS:-}" ]]; then
+    CEDANA_PLUGINS=criu
+    # An upgrade has the plugins that are here, of the new release
+    [[ ! -x "$APP_PATH" ]] ||
+        CEDANA_PLUGINS+=" $("$APP_PATH" plugin list 2>/dev/null | sed -nE '/^criu /d; s/^([a-z][^ ]*) .* (installed|outdated) .*/\1/p' | xargs)"
+fi
+if [[ "$CEDANA_STORAGE" == *://* && " $CEDANA_PLUGINS " != *" storage/${CEDANA_STORAGE%%://*} "* ]]; then
+    CEDANA_PLUGINS+=" storage/${CEDANA_STORAGE%%://*}"
+fi
 CEDANA_CLOUD_URL=${CEDANA_CLOUD_URL:-"https://cloud.cedana.ai"}
 CEDANA_PROPAGATOR_VERSION=${CEDANA_PROPAGATOR_VERSION:-"latest"}
 CEDANA_UI_VERSION=${CEDANA_UI_VERSION:-"latest"}
@@ -110,7 +123,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/sbin/cedana-spoke --platform=machine --cloud=${CEDANA_CLOUD_URL} --enrollment-token-file=/etc/cedana/enrollment-token --remote-control=${CEDANA_REMOTE_CONTROL:-true} --storage=${CEDANA_STORAGE:-} --ui-dir=/usr/local/share/cedana-ui
+ExecStart=/usr/local/sbin/cedana-spoke --platform=machine --cloud=${CEDANA_CLOUD_URL} --enrollment-token-file=/etc/cedana/enrollment-token --remote-control=${CEDANA_REMOTE_CONTROL:-true} --storage=${CEDANA_STORAGE} --ui-dir=/usr/local/share/cedana-ui
 User=root
 Restart=always
 RestartSec=5
@@ -144,16 +157,13 @@ done
 # Download and install Cedana #
 ###############################
 
-fuser -k -TERM "$APP_PATH" || true
-sleep 5
-
 session_token() { printf '%s' "$session"; }
 # through_spoke <path> <file> [curl option...]: asks through the spoke's door, as root here
 through_spoke() {
     download session_token "https://localhost:8443$1" "$2" --cacert /var/lib/cedana-spoke/ca.crt "${@:3}"
 }
 through_spoke "/v1/registry/binaries/cedana/file?version=${VERSION}&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" "$APP_PATH.tmp"
-if [[ "${CEDANA_STORAGE:-}" == cedana://* ]]; then
+if [[ "$CEDANA_STORAGE" == cedana://* ]]; then
     # Said now, not at the first checkpoint. It asks where a file would go, and writes none.
     answer=$(mktemp)
     through_spoke /v1/storage/files:upload "$answer" \
@@ -207,7 +217,7 @@ for _ in $(seq 30); do
     sleep 1
 done
 # shellcheck disable=SC2086
-$APP_PATH plugin install ${CEDANA_PLUGINS:-criu}
+$APP_PATH plugin install $CEDANA_PLUGINS
 $APP_PATH machine setup
 # It says hello again, now with the daemon's components.
 systemctl restart cedana-machine-helper.service
