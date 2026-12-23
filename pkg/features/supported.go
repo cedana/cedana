@@ -58,6 +58,10 @@ var (
 	GPUTracing             = plugins.Feature[types.Adapter[types.Run]]{Symbol: "GPUTracing", Description: "GPU tracing"}
 	GPUTracingRestore      = plugins.Feature[types.Adapter[types.Restore]]{Symbol: "GPUTracingRestore", Description: "GPU tracing restore"}
 
+	// TPU
+	TPUInterception        = plugins.Feature[types.Adapter[types.Run]]{Symbol: "TPUInterception", Description: "TPU interception"}
+	TPUInterceptionRestore = plugins.Feature[types.Adapter[types.Restore]]{Symbol: "TPUInterceptionRestore", Description: "TPU interception restore"}
+
 	// Query
 	QueryHandler = plugins.Feature[types.Query]{Symbol: "QueryHandler", Description: "Query handler"}
 

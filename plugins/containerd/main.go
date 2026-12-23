@@ -12,6 +12,7 @@ import (
 	"github.com/cedana/cedana/plugins/containerd/internal/filesystem"
 	"github.com/cedana/cedana/plugins/containerd/internal/gpu"
 	"github.com/cedana/cedana/plugins/containerd/internal/runtime"
+	"github.com/cedana/cedana/plugins/containerd/internal/tpu"
 	"github.com/cedana/cedana/plugins/containerd/internal/validation"
 	"github.com/jedib0t/go-pretty/v6/text"
 	"github.com/spf13/cobra"
@@ -63,6 +64,9 @@ var (
 	GPUInterceptionRestore types.Adapter[types.Restore] = gpu.Interception
 	GPUTracing             types.Adapter[types.Run]     = gpu.Tracing
 	GPUTracingRestore      types.Adapter[types.Restore] = gpu.Tracing
+
+	TPUInterception        types.Adapter[types.Run]     = tpu.Interception
+	TPUInterceptionRestore types.Adapter[types.Restore] = tpu.Interception
 
 	FreezeHandler   types.Freeze   = runtime.Freeze
 	UnfreezeHandler types.Unfreeze = runtime.Unfreeze

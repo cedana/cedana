@@ -17,6 +17,7 @@ import (
 	"github.com/cedana/cedana/internal/cedana/network"
 	"github.com/cedana/cedana/internal/cedana/process"
 	"github.com/cedana/cedana/internal/cedana/streamer"
+	"github.com/cedana/cedana/internal/cedana/tpu"
 	"github.com/cedana/cedana/internal/cedana/validation"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
@@ -46,6 +47,7 @@ func (s *Server) Dump(ctx context.Context, req *daemon.DumpReq) (*daemon.DumpRes
 		process.AddExternalMountsForDump,
 		network.DetectNetworkOptionsForDump,
 		gpu.Dump(s.gpus),
+		tpu.Dump(s.tpus),
 
 		process.SaveProcessStateForDump,
 		criu.CheckOptsForDump,
@@ -98,6 +100,7 @@ func (s *Cedana) Dump(req *daemon.DumpReq) (*daemon.DumpResp, error) {
 		process.AddExternalMountsForDump,
 		network.DetectNetworkOptionsForDump,
 		gpu.Dump(s.gpus),
+		tpu.Dump(s.tpus),
 
 		process.SaveProcessStateForDump,
 		criu.CheckOptsForDump,

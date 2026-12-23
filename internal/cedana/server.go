@@ -15,6 +15,7 @@ import (
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/internal/cedana/gpu"
 	"github.com/cedana/cedana/internal/cedana/job"
+	"github.com/cedana/cedana/internal/cedana/tpu"
 	"github.com/cedana/cedana/internal/db"
 	"github.com/cedana/cedana/pkg/channel"
 	"github.com/cedana/cedana/pkg/client"
@@ -108,6 +109,7 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 	server = &Server{
 		Cedana: Cedana{
 			gpus:     gpuManager,
+			tpus:     tpu.NewWorkers(),
 			plugins:  pluginManager,
 			wg:       wg,
 			lifetime: ctx,

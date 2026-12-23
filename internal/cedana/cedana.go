@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/cedana/cedana/internal/cedana/gpu"
+	"github.com/cedana/cedana/internal/cedana/tpu"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/logging"
@@ -19,6 +20,7 @@ import (
 type Cedana struct {
 	plugins plugins.Manager
 	gpus    gpu.Manager
+	tpus    *tpu.Workers
 
 	wg       *sync.WaitGroup
 	lifetime context.Context
@@ -54,6 +56,7 @@ func New(ctx context.Context, description ...any) (*Cedana, error) {
 	return &Cedana{
 		plugins:  pluginManager,
 		gpus:     gpuManager,
+		tpus:     tpu.NewWorkers(),
 		wg:       wg,
 		lifetime: ctx,
 		cancel:   cancel,

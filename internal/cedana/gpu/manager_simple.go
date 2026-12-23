@@ -8,6 +8,7 @@ import (
 
 	"buf.build/gen/go/cedana/cedana-gpu/protocolbuffers/go/gpu"
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
+	"github.com/cedana/cedana/pkg/cgroups"
 	"github.com/cedana/cedana/pkg/criu"
 	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/plugins"
@@ -193,7 +194,7 @@ func (m *ManagerSimple) Freeze(ctx context.Context, pid uint32) error {
 	if controller == nil {
 		return fmt.Errorf("no GPU controller found attached to PID %d", pid)
 	}
-	if cgroupFrozen(controller.PID) {
+	if cgroups.Frozen(controller.PID) {
 		return fmt.Errorf("the GPU controller for PID %d is already frozen, with its container", pid)
 	}
 
@@ -206,7 +207,7 @@ func (m *ManagerSimple) Unfreeze(ctx context.Context, pid uint32) error {
 	if controller == nil {
 		return fmt.Errorf("no GPU controller found attached to PID %d", pid)
 	}
-	if cgroupFrozen(controller.PID) {
+	if cgroups.Frozen(controller.PID) {
 		return fmt.Errorf("the GPU controller for PID %d is still frozen, with its container", pid)
 	}
 

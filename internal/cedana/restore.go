@@ -14,6 +14,7 @@ import (
 	"github.com/cedana/cedana/internal/cedana/network"
 	"github.com/cedana/cedana/internal/cedana/process"
 	"github.com/cedana/cedana/internal/cedana/streamer"
+	"github.com/cedana/cedana/internal/cedana/tpu"
 	"github.com/cedana/cedana/internal/cedana/validation"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
@@ -39,6 +40,7 @@ func (s *Server) Restore(ctx context.Context, req *daemon.RestoreReq) (*daemon.R
 		process.ReloadProcessStateForRestore,
 		network.DetectNetworkOptionsForRestore,
 		gpu.Restore(s.gpus),
+		tpu.Restore(s.tpus),
 
 		pluginRestoreMiddleware, // middleware from plugins
 
@@ -95,6 +97,7 @@ func (s *Cedana) Restore(req *daemon.RestoreReq) (exitCode <-chan int, resp *dae
 		process.ReloadProcessStateForRestore,
 		network.DetectNetworkOptionsForRestore,
 		gpu.Restore(s.gpus),
+		tpu.Restore(s.tpus),
 
 		pluginRestoreMiddleware, // middleware from plugins
 
@@ -259,6 +262,9 @@ func pluginRestoreHandler() types.Restore {
 
 		if resp.GetState().GetGPUEnabled() {
 			handler = handler.With(gpu.InterceptionRestore)
+		}
+		if resp.GetState().GetTPUEnabled() {
+			handler = handler.With(tpu.InterceptionRestore)
 		}
 
 		// TODO: Add GPU tracing restore adapter. Requires update to state proto.
