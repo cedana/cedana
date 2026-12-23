@@ -82,7 +82,7 @@ teardown() {
     assert_failure
     assert_output --partial "The spoke on $SLURM_CONTROLLER_CONTAINER doesn't answer"
 
-    ENVS="CEDANA_ENROLLMENT_TOKEN=$CEDANA_CLOUD_ENROLLMENT_TOKEN CEDANA_STORAGE=$SLURM_INSTALL_STORAGE CEDANA_CLUSTER_NAME=$SLURM_INSTALL_NAME" run installer "$SLURM_CONTROLLER_CONTAINER"
+    ENVS="CEDANA_ENROLLMENT_TOKEN=$CEDANA_CLOUD_ENROLLMENT_TOKEN CEDANA_CHECKPOINT_DIR=$SLURM_INSTALL_STORAGE CEDANA_CLUSTER_NAME=$SLURM_INSTALL_NAME" run installer "$SLURM_CONTROLLER_CONTAINER"
     assert_success
     assert_output --partial "Cedana doesn't run yet on $others of SLURM's $others other nodes"
     assert_output --partial "sudo bash -s -- --spoke $SLURM_CONTROLLER_CONTAINER"
@@ -130,7 +130,7 @@ teardown() {
         assert_success
     done
     # What the first run was told is kept
-    docker exec "$SLURM_CONTROLLER_CONTAINER" grep -q -- "--storage=$SLURM_INSTALL_STORAGE " /etc/systemd/system/cedana-spoke.service
+    docker exec "$SLURM_CONTROLLER_CONTAINER" grep -q -- "--checkpoint-dir=$SLURM_INSTALL_STORAGE " /etc/systemd/system/cedana-spoke.service
     wait_for_slurm_helpers
 
     wait_for_slurm_job_state "$job" RUNNING 5

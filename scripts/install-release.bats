@@ -69,7 +69,7 @@ teardown() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"set CEDANA_ENROLLMENT_TOKEN"* ]]
     (umask 077 && printf cet_SECRET >/etc/cedana/enrollment-token)
-    run env -u CEDANA_ENROLLMENT_TOKEN PATH="$TMP/bin:$PATH" CEDANA_STORAGE=cedana://box CEDANA_REMOTE_CONTROL=false bash "$SCRIPT"
+    run env -u CEDANA_ENROLLMENT_TOKEN PATH="$TMP/bin:$PATH" CEDANA_CHECKPOINT_DIR=cedana://box CEDANA_REMOTE_CONTROL=false bash "$SCRIPT"
     echo "$output"
     [ "$status" -eq 0 ]
 
@@ -77,7 +77,7 @@ teardown() {
     run env -u CEDANA_ENROLLMENT_TOKEN PATH="$TMP/bin:$PATH" bash "$SCRIPT"
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -q -- '--remote-control=false --storage=cedana://box ' /etc/systemd/system/cedana-spoke.service
+    grep -q -- '--remote-control=false --checkpoint-dir=cedana://box ' /etc/systemd/system/cedana-spoke.service
     [ "$(cat "$TMP/installed")" = "plugin install criu runc storage/cedana" ]
 }
 

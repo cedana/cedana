@@ -78,7 +78,8 @@ if [[ -z "${CEDANA_ENROLLMENT_TOKEN:-}" && ! -s /etc/cedana/enrollment-token ]];
 fi
 # kept <flag>: what the spoke installed here runs with, for an upgrade that doesn't say otherwise
 kept() { { grep -oE -- " --$1=[^ ]*" /etc/systemd/system/cedana-spoke.service 2>/dev/null || true; } | cut -d= -f2-; }
-CEDANA_STORAGE=${CEDANA_STORAGE:-$(kept storage)}
+CEDANA_CHECKPOINT_DIR=${CEDANA_CHECKPOINT_DIR:-$(kept checkpoint-dir)}
+[[ -z "$CEDANA_CHECKPOINT_DIR" ]] || export CEDANA_CHECKPOINT_DIR # cedana's own setting too, checkpoint.dir
 CEDANA_REMOTE_CONTROL=${CEDANA_REMOTE_CONTROL:-$(kept remote-control)}
 if [[ -z "${CEDANA_PLUGINS:-}" ]]; then
     CEDANA_PLUGINS=criu
@@ -86,8 +87,8 @@ if [[ -z "${CEDANA_PLUGINS:-}" ]]; then
     [[ ! -x "$APP_PATH" ]] ||
         CEDANA_PLUGINS+=" $("$APP_PATH" plugin list 2>/dev/null | sed -nE '/^criu /d; s/^([a-z][^ ]*) .* (installed|outdated) .*/\1/p' | xargs)"
 fi
-if [[ "$CEDANA_STORAGE" == *://* && " $CEDANA_PLUGINS " != *" storage/${CEDANA_STORAGE%%://*} "* ]]; then
-    CEDANA_PLUGINS+=" storage/${CEDANA_STORAGE%%://*}"
+if [[ "$CEDANA_CHECKPOINT_DIR" == *://* && " $CEDANA_PLUGINS " != *" storage/${CEDANA_CHECKPOINT_DIR%%://*} "* ]]; then
+    CEDANA_PLUGINS+=" storage/${CEDANA_CHECKPOINT_DIR%%://*}"
 fi
 CEDANA_CLOUD_URL=${CEDANA_CLOUD_URL:-"https://cloud.cedana.ai"}
 CEDANA_PROPAGATOR_VERSION=${CEDANA_PROPAGATOR_VERSION:-"latest"}
@@ -123,7 +124,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/sbin/cedana-spoke --platform=machine --installed-release=${VERSION} --cloud=${CEDANA_CLOUD_URL} --enrollment-token-file=/etc/cedana/enrollment-token --remote-control=${CEDANA_REMOTE_CONTROL:-true} --storage=${CEDANA_STORAGE} --ui-dir=/usr/local/share/cedana-ui
+ExecStart=/usr/local/sbin/cedana-spoke --platform=machine --installed-release=${VERSION} --cloud=${CEDANA_CLOUD_URL} --enrollment-token-file=/etc/cedana/enrollment-token --remote-control=${CEDANA_REMOTE_CONTROL:-true} --checkpoint-dir=${CEDANA_CHECKPOINT_DIR} --ui-dir=/usr/local/share/cedana-ui
 User=root
 Restart=always
 RestartSec=5
@@ -163,12 +164,12 @@ through_spoke() {
     download session_token "https://localhost:8443$1" "$2" --cacert /var/lib/cedana-spoke/ca.crt "${@:3}"
 }
 through_spoke "/v1/registry/binaries/cedana/file?version=${VERSION}&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" "$APP_PATH.tmp"
-if [[ "$CEDANA_STORAGE" == cedana://* ]]; then
+if [[ "$CEDANA_CHECKPOINT_DIR" == cedana://* ]]; then
     # Said now, not at the first checkpoint. It asks where a file would go, and writes none.
     answer=$(mktemp)
     through_spoke /v1/storage/files:upload "$answer" \
         -H "Content-Type: application/json" -d '{"path": "install-check"}' ||
-        echo "Warning: checkpoints will fail. Install with CEDANA_STORAGE set to other storage, or add storage to the agreement." >&2
+        echo "Warning: checkpoints will fail. Install with CEDANA_CHECKPOINT_DIR set to another place, or add storage to the agreement." >&2
     rm -f "$answer"
 fi
 mv -f "$APP_PATH.tmp" "$APP_PATH"

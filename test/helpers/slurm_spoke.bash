@@ -100,7 +100,7 @@ Description=Cedana spoke
 After=network-online.target munge.service
 
 [Service]
-ExecStart=/usr/local/sbin/cedana-spoke --platform=slurm --grpc-listen=:${PORT} --host-names=${HOST} --storage=${STORAGE} ${ENROLL} ${UI}
+ExecStart=/usr/local/sbin/cedana-spoke --platform=slurm --grpc-listen=:${PORT} --host-names=${HOST} --checkpoint-dir=${STORAGE} ${ENROLL} ${UI}
 User=root
 Restart=always
 RestartSec=5

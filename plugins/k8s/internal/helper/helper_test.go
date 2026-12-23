@@ -140,7 +140,7 @@ func work(pod, uid string, tasks ...string) *apiv1.Work {
 	return apiv1.Work_builder{
 		Operation: apiv1.Operation_builder{Id: "op-1"}.Build(),
 		Checkpoint: apiv1.CheckpointWork_builder{
-			CheckpointId: "ckpt-1", CheckpointName: "web", Storage: "s3://bucket", Spec: []byte(`{"kind":"Pod"}`),
+			CheckpointId: "ckpt-1", CheckpointName: "web", CheckpointDir: "s3://bucket", Spec: []byte(`{"kind":"Pod"}`),
 			Workload: apiv1.Workload_builder{Namespace: "team", Name: "web", Executions: []*apiv1.Execution{exec}}.Build(),
 		}.Build(),
 	}.Build()
@@ -259,7 +259,7 @@ func TestCheckpoint(t *testing.T) {
 // being stored.
 func TestCheckpointStorage(t *testing.T) {
 	local := work("web-1", "uid-1", "main")
-	local.GetCheckpoint().SetStorage("/var/lib/cedana/checkpoints")
+	local.GetCheckpoint().SetCheckpointDir("/var/lib/cedana/checkpoints")
 	c, _ := serve(t, fakeDaemon{}, local)
 	if task := c.GetTasks()[0]; c.GetState() != apiv1.CheckpointState_CHECKPOINT_STATE_READY ||
 		task.GetStorageState() != apiv1.StorageState_STORAGE_STATE_LOCAL || task.GetStorageTier() != apiv1.StorageTier_STORAGE_TIER_LOCAL_DISK {

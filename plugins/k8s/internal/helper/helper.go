@@ -208,7 +208,7 @@ func (p *Pods) Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.Checkp
 		c := containers[task.GetName()]
 		c.Address, c.Image = p.ContainerdAddress, nil
 		req := &daemon.DumpReq{
-			Name: work.GetCheckpointId() + "-" + task.GetName(), Type: "containerd", Dir: work.GetStorage(),
+			Name: work.GetCheckpointId() + "-" + task.GetName(), Type: "containerd", Dir: work.GetCheckpointDir(),
 			Criu: criuOpts[task.GetName()], Details: &daemon.Details{Containerd: c},
 			Labels: helper.Labels(op, work, task, p.Node),
 		}
