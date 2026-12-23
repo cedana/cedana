@@ -30,7 +30,8 @@ func TestWithoutDoor(t *testing.T) {
 	}))
 	defer file.Close()
 
-	enrolled := "" // the token this machine is registered with
+	enrolled := ""                  // the token last enrolled with
+	machines := map[string]string{} // the token each id is registered with
 	var calls []string
 	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.URL.Path)
@@ -45,17 +46,18 @@ func TestWithoutDoor(t *testing.T) {
 			case in.EnrollmentToken == "wrong":
 				w.WriteHeader(http.StatusUnauthorized)
 				io.WriteString(w, `{"code": 16, "message": "the enrollment token is not valid or has expired"}`)
-			case enrolled != "" && enrolled != in.EnrollmentToken:
+			case machines[in.ClusterID] != "" && machines[in.ClusterID] != in.EnrollmentToken:
 				w.WriteHeader(http.StatusForbidden)
-				io.WriteString(w, `{"code": 7, "message": "this machine is already logged in"}`)
+				io.WriteString(w, `{"code": 7, "message": "already enrolled with another token"}`)
 			default:
 				enrolled = in.EnrollmentToken
+				machines[in.ClusterID] = enrolled
 				_ = json.NewEncoder(w).Encode(map[string]any{"token": "credential of " + enrolled, "expiresAt": time.Now().Add(720 * time.Hour), "capabilities": []string{"gpu"}})
 			}
 		case "/v1/clusters:deregister":
 			_ = json.NewDecoder(r.Body).Decode(&in)
-			if in.EnrollmentToken == enrolled {
-				enrolled = ""
+			if machines[in.ClusterID] == in.EnrollmentToken {
+				delete(machines, in.ClusterID)
 			}
 			io.WriteString(w, "{}")
 		case "/v1/registry/binaries/criu/file":
@@ -107,11 +109,17 @@ func TestWithoutDoor(t *testing.T) {
 	}
 
 	// Another token takes the place of the first
-	if _, err := login.Login(t.Context(), "two"); err != nil || enrolled != "two" || config.Global.Token != "two" {
-		t.Errorf("another token: %v, registered with %q, kept %q", err, enrolled, config.Global.Token)
+	if _, err := login.Login(t.Context(), "two"); err != nil || len(machines) != 1 || enrolled != "two" || config.Global.Token != "two" {
+		t.Errorf("another token: %v, registered %v, kept %q", err, machines, config.Global.Token)
 	}
 	if body, err := get(binary); err != nil || body != "a file" {
 		t.Errorf("with the other login: %q, %v", body, err)
+	}
+
+	// A machine that lost its config logs in anew
+	config.Global.Token = ""
+	if _, err := login.Login(t.Context(), "three"); err != nil || config.Global.Token != "three" {
+		t.Errorf("without the login it had: %v, kept %q", err, config.Global.Token)
 	}
 
 	// Logs and traces are the spoke's, and there is none

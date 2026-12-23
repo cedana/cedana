@@ -60,22 +60,12 @@ func Get(ctx context.Context) (*Credential, error) {
 
 // Login logs this machine in with the token, in place of the one it has, and keeps it in the config
 func Login(ctx context.Context, token string) (*Credential, error) {
-	old := config.Token()
-	if old == token {
-		old = ""
-	}
 	credential, err := enroll(ctx, token)
-	if refused := (*refusal)(nil); old != "" && errors.As(err, &refused) && refused.code == http.StatusForbidden {
-		// Cedana Cloud takes a second token for a machine only once it has let go of the first
-		_ = deregister(ctx, old)
-		old = ""
-		credential, err = enroll(ctx, token)
-	}
 	if err != nil {
 		return nil, err
 	}
-	if old != "" {
-		_ = deregister(ctx, old) // of another organization: this one has the machine now
+	if old := config.Token(); old != "" && old != token {
+		_ = deregister(ctx, old) // it stays listed in the UI until someone removes it there
 	}
 	if err := config.SaveToken(token); err != nil {
 		return nil, fmt.Errorf("failed to keep the login: %w", err)
@@ -83,15 +73,8 @@ func Login(ctx context.Context, token string) (*Credential, error) {
 	return credential, nil
 }
 
-type refusal struct {
-	code int
-	why  string
-}
-
-func (r *refusal) Error() string { return r.why }
-
 func enroll(ctx context.Context, token string) (*Credential, error) {
-	id, err := machineID(ctx)
+	id, err := machineID(ctx, token)
 	if err != nil {
 		return nil, err
 	}
@@ -103,16 +86,16 @@ func enroll(ctx context.Context, token string) (*Credential, error) {
 }
 
 func deregister(ctx context.Context, token string) error {
-	id, err := machineID(ctx)
+	id, err := machineID(ctx, token)
 	if err != nil {
 		return err
 	}
 	return call(ctx, "deregister", map[string]string{"enrollmentToken": token, "clusterId": id}, nil)
 }
 
-// machineID is the same for this machine however often Cedana is installed on it, and doesn't give
-// away the host's own id.
-func machineID(ctx context.Context) (string, error) {
+// machineID is this login's: another machine can't use its token, and a machine that lost its config, or
+// another container of the same host, logs in anew with its own. It doesn't give away the host's id.
+func machineID(ctx context.Context, token string) (string, error) {
 	host, err := utils.GetHost(ctx)
 	if err != nil {
 		return "", err
@@ -120,7 +103,7 @@ func machineID(ctx context.Context) (string, error) {
 	if host.ID == "" {
 		return "", errors.New("this machine has no id (/etc/machine-id)")
 	}
-	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("cedana login "+host.ID)).String(), nil
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("cedana login "+host.ID+" "+token)).String(), nil
 }
 
 func call(ctx context.Context, action string, in, out any) error {
@@ -143,7 +126,7 @@ func call(ctx context.Context, action string, in, out any) error {
 		return err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return &refusal{resp.StatusCode, utils.HTTPErrorMessage(resp.Status, data)}
+		return errors.New(utils.HTTPErrorMessage(resp.Status, data))
 	}
 	if out == nil {
 		return nil

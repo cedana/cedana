@@ -26,16 +26,15 @@ Cedana is supported on both linux/amd64 and linux/arm64 platforms.
 
 On Kubernetes the [Helm chart](https://github.com/cedana/cedana-helm-charts) installs the daemon on every node. For a machine of its own with the UI and an API, see [a single machine as a cluster](#a-single-machine-as-a-cluster).
 
-To use `cedana` by itself on a machine, download it from its [releases](https://github.com/cedana/cedana/releases) (`arm64` instead of `amd64` on Arm):
+To use `cedana` by itself on a machine, get a token in the Cedana UI ("Add a cluster or machine") and run:
 
 ```sh
-curl -fsSL https://github.com/cedana/cedana/releases/latest/download/cedana-amd64.tar.gz | sudo tar -xz -C /usr/local/bin
+curl -fsSL https://cloud.cedana.ai/install/cedana | sudo CEDANA_ENROLLMENT_TOKEN=<token> bash
 ```
 
-Ensure `/usr/local/bin` is in your `PATH`. Then log in with a token from the Cedana UI ("Add a cluster or machine"), and install the [plugins](plugins.md) you need:
+It puts `cedana` in `/usr/local/bin` and logs the machine in, as `sudo cedana login <token>` does. The binary is also in the [releases](https://github.com/cedana/cedana/releases). Then install the [plugins](plugins.md) you need:
 
 ```sh
-sudo cedana login <token>
 sudo cedana plugin install criu runc
 ```
 
@@ -43,11 +42,10 @@ Once is enough: the login is kept in `/etc/cedana/config.json`, which only root 
 
 ## A single machine as a cluster
 
-A single machine can be a Cedana cluster of one node, with the same API and UI as a Kubernetes or SLURM cluster. Create an enrollment token for it in the Cedana UI, then:
+A single machine can be a Cedana cluster of one node, with the same API and UI as a Kubernetes or SLURM cluster. Get a token for it in the Cedana UI ("Add a cluster or machine"), then:
 
 ```sh
-export CEDANA_ENROLLMENT_TOKEN=<token>
-curl -fsSL https://github.com/cedana/cedana/releases/latest/download/install-release.sh | sudo -E bash
+curl -fsSL https://cloud.cedana.ai/install/machine | sudo CEDANA_ENROLLMENT_TOKEN=<token> bash
 ```
 
 The installer runs the machine's spoke (`cedana-spoke --platform=machine`), which enrolls the machine with Cedana Cloud (`https://cloud.cedana.ai`, or `CEDANA_CLOUD_URL`), then installs Cedana and its plugins (`CEDANA_PLUGINS`, `criu` by default) through it, the helper (`cedana machine helper`) and the daemon, each as a systemd service. Checkpoints go to the daemon's checkpoint directory (`/tmp` unless you [configure](configuration.md) another), or to `CEDANA_STORAGE`; a remote one, such as `cedana://`, needs its plugin too (`CEDANA_PLUGINS="criu storage/cedana"`). Your organization reaches the machine through its gateway unless `CEDANA_REMOTE_CONTROL=false`.
