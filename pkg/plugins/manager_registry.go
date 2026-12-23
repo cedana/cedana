@@ -31,6 +31,10 @@ const (
 )
 
 type RegistryManager struct {
+	// Exact has Install fail for a plugin it can't bring to the version asked for (the registry
+	// can't be reached, or doesn't have it), rather than keep the installed one.
+	Exact bool
+
 	client *http.Client
 
 	release     string // this cedana version: the registry lists what works with it
@@ -38,6 +42,7 @@ type RegistryManager struct {
 	arch        string // architecture to look for (amd64, arm64)
 	downloadDir string
 	files       map[string]registryBinary // as last listed by the registry, by file name
+	listed      map[string]bool           // plugins the registry has every file of, as of that list
 	refused     map[string]bool           // plugins the organization is not entitled to, as of that list
 	*LocalManager
 }
@@ -61,14 +66,12 @@ func NewRegistryManager(release string) *RegistryManager {
 	builds := config.Global.Plugins.Builds
 
 	return &RegistryManager{
-		&http.Client{Transport: door.Transport},
-		release,
-		builds,
-		runtime.GOARCH,
-		downloadDir,
-		nil,
-		nil,
-		localManager,
+		client:       &http.Client{Transport: door.Transport},
+		release:      release,
+		builds:       builds,
+		arch:         runtime.GOARCH,
+		downloadDir:  downloadDir,
+		LocalManager: localManager,
 	}
 }
 
@@ -138,7 +141,7 @@ func (m *RegistryManager) List(latest bool, filter ...string) ([]Plugin, error) 
 		Binaries []registryBinary `json:"binaries"`
 	}
 	resp, err := m.get("/v1/registry/binaries?" + query.Encode())
-	m.refused = make(map[string]bool)
+	m.refused, m.listed = make(map[string]bool), make(map[string]bool)
 	var refusal *registryError
 	if errors.As(err, &refusal) && len(refusal.notEntitled()) > 0 {
 		// The registry refuses the whole list for a file the organization is not entitled to: ask
@@ -207,6 +210,7 @@ func (m *RegistryManager) List(latest bool, filter ...string) ([]Plugin, error) 
 			continue
 		}
 
+		m.listed[list[i].Name] = true
 		list[i].AvailableVersion = online.AvailableVersion
 		list[i].Size = online.Size
 		list[i].PublishedAt = online.PublishedAt
@@ -274,6 +278,11 @@ func (m *RegistryManager) Install(names []string) (chan int, chan string, chan e
 				continue
 			}
 
+			if m.Exact && !m.listed[name] && availableSet[name].AvailableVersion != "local" {
+				errs <- fmt.Errorf("Plugin %s was not installed: the registry did not offer the version asked for", name)
+				continue
+			}
+
 			if availableSet[name].Status == INSTALLED {
 				msgs <- fmt.Sprintf("Plugin %s is already installed", name)
 				continue
@@ -288,13 +297,20 @@ func (m *RegistryManager) Install(names []string) (chan int, chan string, chan e
 
 			wg.Go(func() {
 				plugin := availableSet[name]
+				failed := func(err error) {
+					if m.Exact {
+						errs <- err
+						return
+					}
+					msgs <- err.Error()
+					msgs <- fmt.Sprintf("Will try a local version of %s if available", name)
+				}
 
 				msgs <- fmt.Sprintf("Downloading plugin %s (%s)...", name, plugin.AvailableVersion)
 				for _, binary := range plugin.Binaries {
 					err := m.downloadBinary(binary.Name, BINARY_PERMS)
 					if err != nil {
-						msgs <- err.Error()
-						msgs <- fmt.Sprintf("Will try a local version of %s if available", name)
+						failed(err)
 						return
 					}
 				}
@@ -302,8 +318,7 @@ func (m *RegistryManager) Install(names []string) (chan int, chan string, chan e
 				for _, library := range plugin.Libraries {
 					err := m.downloadBinary(library.Name, LIBRARY_PERMS)
 					if err != nil {
-						msgs <- err.Error()
-						msgs <- fmt.Sprintf("Will try a local version of %s if available", name)
+						failed(err)
 						return
 					}
 				}

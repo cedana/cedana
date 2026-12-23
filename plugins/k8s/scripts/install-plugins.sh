@@ -29,9 +29,12 @@ PLUGINS=" \
 # A release picked in the cluster installs the k8s plugin from the registry too, at the release's
 # version (the native plugins' "latest" is the release of the cedana installed); otherwise the
 # helper image's is already on the host.
+# It is installed whole or not at all: cedana can't run with another release's plugins.
+EXACT=""
 if [ -n "${CEDANA_RELEASE:-}" ]; then
     echo "Release $CEDANA_RELEASE picked in the cluster: installing the k8s plugin from the registry"
     PLUGINS="$PLUGINS k8s@$CEDANA_PLUGINS_NATIVE_VERSION"
+    EXACT="--exact"
 fi
 
 # The old cedana shim (containerd/runtime-runc) stays installed: containers it started still need it
@@ -154,7 +157,7 @@ if [[ "$CEDANA_PLUGINS_BUILDS" != "local" ]]; then
     if [[ "$PLUGINS" != "" ]]; then
         echo "Installing plugins:$PLUGINS"
         # shellcheck disable=SC2086
-        $APP_PATH plugin install $PLUGINS
+        $APP_PATH plugin install $EXACT $PLUGINS
         echo "Plugin installation complete"
     else
         echo "No plugins to install"

@@ -220,3 +220,41 @@ func TestRegistryManagerNotEntitled(t *testing.T) {
 		t.Errorf("still noted as left out: %v", got)
 	}
 }
+
+// An exact install never passes for a plugin that is still at another version
+func TestRegistryManagerInstallExact(t *testing.T) {
+	files := map[string]string{"cedana-image-streamer": "streamer", "criu": "criu"}
+	listed := map[string]string{}
+	var names []string
+	m := testRegistry(t, files, listed, &names)
+	os.WriteFile(filepath.Join(BinDir, "cedana-image-streamer"), []byte("old streamer"), 0o755)
+	os.WriteFile(filepath.Join(BinDir, "criu"), []byte("criu"), 0o755)
+
+	for _, exact := range []bool{false, true} {
+		m.Exact = exact
+		want := 0
+		if exact {
+			want = 1
+		}
+		listed["cedana-image-streamer"] = "new streamer" // which the download is not
+		if _, errs := install(m, "criu@v1.0.0", "streamer@v1.0.0"); len(errs) != want {
+			t.Errorf("exact %v, a failed download: %v", exact, errs)
+		}
+		delete(files, "cedana-image-streamer")
+		if _, errs := install(m, "criu@v1.0.0", "streamer@v1.0.0"); len(errs) != want {
+			t.Errorf("exact %v, a version the registry lacks: %v", exact, errs)
+		}
+		files["cedana-image-streamer"] = "streamer"
+	}
+
+	m.client = &http.Client{Transport: unreachable{}}
+	if _, errs := install(m, "criu@v1.0.0", "streamer@v1.0.0"); len(errs) != 2 {
+		t.Errorf("no registry: %v", errs)
+	}
+}
+
+type unreachable struct{}
+
+func (unreachable) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("unreachable")
+}

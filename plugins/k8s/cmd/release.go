@@ -2,16 +2,19 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 
 	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
 	"github.com/cedana/cedana/pkg/door"
+	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/script"
 	"github.com/cedana/cedana/pkg/utils"
 	k8scripts "github.com/cedana/cedana/plugins/k8s/scripts"
@@ -153,22 +156,40 @@ func fetchCedana(ctx context.Context, version string) error {
 
 // upgrade moves the node to r (empty version: the install's own) while it runs no Cedana
 // workloads: the new files are put in place first, and the daemon restarted on them after, so it
-// is down only for its restart. If that fails, the node goes back to the release it ran.
+// is down only for its restart. If that fails, the node goes back to the files it had.
 func upgrade(ctx context.Context, r *apiv1.ReleaseWork) error {
 	if r.GetVersion() == "" {
 		r = nil
 	}
 	ran := keptRelease()
-	err := install(ctx, r)
+	kept, err := keepFiles(hostFiles())
+	if err != nil {
+		return fmt.Errorf("could not keep the release the node runs: %w", err)
+	}
+	err = install(ctx, r)
+	restarted := err == nil
+	if restarted {
+		if err = restart(ctx); err == nil {
+			err = keepRelease(r)
+		}
+	}
 	if err == nil {
+		kept.forget()
 		return nil
 	}
-	if back := install(ctx, ran); back != nil {
+	// Even when the helper is stopping
+	ctx = context.WithoutCancel(ctx)
+	back := errors.Join(kept.putBack(), useRelease(ran))
+	if restarted {
+		back = errors.Join(back, keepRelease(ran), restart(ctx))
+	}
+	if back != nil {
 		log.Error().Err(back).Msg("the release the node ran could not be put back")
 	}
 	return err
 }
 
+// install puts a release's files on the host.
 func install(ctx context.Context, r *apiv1.ReleaseWork) error {
 	if err := useRelease(r); err != nil {
 		return err
@@ -178,11 +199,20 @@ func install(ctx context.Context, r *apiv1.ReleaseWork) error {
 			return err
 		}
 	}
-	steps := append(installSteps(), script.Chroot("/host", scripts.ResetService), script.Chroot("/host", scripts.InstallService))
-	err := script.Run(log.With().Str("operation", "upgrade").Logger().Level(zerolog.DebugLevel).WithContext(ctx), steps...)
-	if err != nil {
-		return err
-	}
+	return runUpgrade(ctx, installSteps()...)
+}
+
+// restart restarts the host's daemon on the files that are there now.
+func restart(ctx context.Context) error {
+	return runUpgrade(ctx, script.Chroot("/host", scripts.ResetService), script.Chroot("/host", scripts.InstallService))
+}
+
+func runUpgrade(ctx context.Context, steps ...string) error {
+	return script.Run(log.With().Str("operation", "upgrade").Logger().Level(zerolog.DebugLevel).WithContext(ctx), steps...)
+}
+
+// keepRelease keeps r as the release the node runs, nil for its install's own.
+func keepRelease(r *apiv1.ReleaseWork) error {
 	if r == nil {
 		if err := os.Remove(RELEASE_PATH); err != nil && !os.IsNotExist(err) {
 			return err
@@ -197,4 +227,53 @@ func install(ctx context.Context, r *apiv1.ReleaseWork) error {
 		return err
 	}
 	return os.Rename(RELEASE_PATH+".tmp", RELEASE_PATH)
+}
+
+// hostFiles are cedana's and every plugin's files on the host, there or not.
+func hostFiles() []string {
+	files := []string{HOST_APP_PATH}
+	for _, p := range plugins.Registry {
+		for _, path := range append(p.LibraryPaths(), p.BinaryPaths()...) {
+			files = append(files, filepath.Join("/host", path))
+		}
+	}
+	return files
+}
+
+// keptFiles are files kept as they were, each as a link beside it: installs replace files and
+// never write to one, so the link still has the old one. Going back needs no registry.
+type keptFiles []string
+
+const KEPT_SUFFIX = ".previous"
+
+func keepFiles(files []string) (keptFiles, error) {
+	kept := keptFiles(files)
+	kept.forget() // of an upgrade that was cut short
+	for _, path := range files {
+		if err := os.Link(path, path+KEPT_SUFFIX); err != nil && !os.IsNotExist(err) {
+			kept.forget()
+			return nil, err
+		}
+	}
+	return kept, nil
+}
+
+// putBack returns every file to what it was, and removes those that were not there.
+func (k keptFiles) putBack() (err error) {
+	for _, path := range k {
+		e := os.Rename(path+KEPT_SUFFIX, path)
+		if os.IsNotExist(e) {
+			e = os.Remove(path)
+		}
+		if e != nil && !os.IsNotExist(e) {
+			err = errors.Join(err, e)
+		}
+	}
+	return err
+}
+
+func (k keptFiles) forget() {
+	for _, path := range k {
+		os.Remove(path + KEPT_SUFFIX)
+	}
 }

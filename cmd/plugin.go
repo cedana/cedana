@@ -24,6 +24,8 @@ func init() {
 	pluginCmd.AddCommand(pluginFeaturesCmd)
 
 	// Subcommand flags
+	pluginInstallCmd.Flags().
+		Bool(flags.ExactFlag.Full, false, "Fail for a plugin that can't be brought to the version asked for, rather than keep the installed one")
 	pluginRemoveCmd.Flags().
 		BoolP(flags.AllFlag.Full, flags.AllFlag.Short, false, "Remove all installed plugins")
 	pluginFeaturesCmd.Flags().
@@ -132,10 +134,11 @@ var pluginInstallCmd = &cobra.Command{
 	Args:              cobra.MinimumNArgs(1),
 	ValidArgsFunction: ValidPlugins,
 	RunE: func(cmd *cobra.Command, names []string) error {
-		manager, ok := cmd.Context().Value(keys.PLUGIN_MANAGER_CONTEXT_KEY).(plugins.Manager)
+		manager, ok := cmd.Context().Value(keys.PLUGIN_MANAGER_CONTEXT_KEY).(*plugins.RegistryManager)
 		if !ok {
 			return fmt.Errorf("failed to get plugin manager")
 		}
+		manager.Exact, _ = cmd.Flags().GetBool(flags.ExactFlag.Full)
 
 		installed, leftOut := 0, 0
 		anyErrors := false

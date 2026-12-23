@@ -9,7 +9,8 @@ cedana plugin install <plugin>... [flags]
 ### Options
 
 ```
-  -h, --help   help for install
+      --exact   Fail for a plugin that can't be brought to the version asked for, rather than keep the installed one
+  -h, --help    help for install
 ```
 
 ### Options inherited from parent commands

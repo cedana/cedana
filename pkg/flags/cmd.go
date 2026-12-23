@@ -43,6 +43,7 @@ var (
 	UpcomingFlag     = Flag{Full: "upcoming"}
 	TreeFlag         = Flag{Full: "tree", Short: "t"}
 	InspectFlag      = Flag{Full: "inspect", Short: "i"}
+	ExactFlag        = Flag{Full: "exact"}
 
 	// CRIU
 	CriuOptsFlag        = Flag{Full: "criu-opts"}
