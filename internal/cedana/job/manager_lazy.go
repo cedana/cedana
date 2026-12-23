@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
-	"github.com/cedana/cedana/internal/cedana/gpu"
 	"github.com/cedana/cedana/internal/db"
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/plugins"
@@ -29,6 +28,15 @@ const (
 	DB_SYNC_CHECKPOINT_BATCH = 100
 )
 
+// Follower is told of the jobs, for what a plugin holds for a job outside its processes.
+type Follower interface {
+	// Synced is given a job's state each time it was read, and returns whether it changed it.
+	Synced(state *daemon.ProcessState) bool
+
+	// Exited is called once a job's process has exited.
+	Exited(ctx context.Context, pid uint32)
+}
+
 type ManagerLazy struct {
 	jobs               sync.Map
 	checkpoints        sync.Map
@@ -36,12 +44,12 @@ type ManagerLazy struct {
 	deletedCheckpoints sync.Map // to keep track of deleted checkpoints
 	managed            sync.Map // PID -> JID of the job this daemon is watching it under
 
-	host    *daemon.Host
-	plugins plugins.Manager
-	gpus    gpu.Manager
-	db      db.DB
-	pending chan action
-	sync    sync.Mutex // to protect syncWithDB from concurrent access
+	host     *daemon.Host
+	plugins  plugins.Manager
+	follower Follower
+	db       db.DB
+	pending  chan action
+	sync     sync.Mutex // to protect syncWithDB from concurrent access
 
 	wg *sync.WaitGroup // for all manger background routines
 }
@@ -66,22 +74,17 @@ func NewManagerLazy(
 	serverWg *sync.WaitGroup,
 	host *daemon.Host,
 	plugins plugins.Manager,
-	gpus gpu.Manager,
+	follower Follower,
 	db db.DB,
 ) (*ManagerLazy, error) {
-	gpuManager := gpus
-	if gpuManager == nil {
-		gpuManager = gpu.ManagerMissing{}
-	}
-
 	manager := &ManagerLazy{
-		jobs:    sync.Map{},
-		pending: make(chan action, 64),
-		wg:      &sync.WaitGroup{},
-		host:    host,
-		plugins: plugins,
-		gpus:    gpuManager,
-		db:      db,
+		jobs:     sync.Map{},
+		pending:  make(chan action, 64),
+		wg:       &sync.WaitGroup{},
+		host:     host,
+		plugins:  plugins,
+		follower: follower,
+		db:       db,
 	}
 
 	err := manager.Sync(lifetime)
@@ -166,8 +169,7 @@ func (m *ManagerLazy) Get(ctx context.Context, jid string) *Job {
 	// trees the request will return on deadline rather than hang the daemon.
 	job.SyncDeep(ctx)
 
-	if !job.GPUEnabled() && m.gpus.IsAttached(job.GetPID()) {
-		job.SetGPUEnabled(true)
+	if job.follow(m.follower) {
 		m.pending <- action{putJob, jid}
 	}
 
@@ -216,8 +218,7 @@ func (m *ManagerLazy) List(ctx context.Context, jids ...string) []*Job {
 			return true
 		}
 		job.Sync(ctx)
-		if !job.GPUEnabled() && m.gpus.IsAttached(job.GetPID()) {
-			job.SetGPUEnabled(true)
+		if job.follow(m.follower) {
 			m.pending <- action{putJob, jid}
 		}
 		jobs = append(jobs, job)
@@ -243,8 +244,7 @@ func (m *ManagerLazy) ListByHostIDs(ctx context.Context, hostIDs ...string) []*J
 			return true
 		}
 		job.Sync(ctx)
-		if !job.GPUEnabled() && m.gpus.IsAttached(job.GetPID()) {
-			job.SetGPUEnabled(true)
+		if job.follow(m.follower) {
 			m.pending <- action{putJob, jid}
 		}
 		jobs = append(jobs, job)
@@ -308,7 +308,7 @@ func (m *ManagerLazy) Manage(lifetime context.Context, jid string, pid uint32, c
 
 		log.Info().Int("code", exitCode).Msg("job exited")
 
-		m.gpus.Detach(lifetime, pid)
+		m.follower.Exited(lifetime, pid)
 
 		// Check if a clean up handler is available for the job type
 

@@ -19,7 +19,7 @@ import (
 
 // Step is a part of an operation its user knows (the freeze, the upload), with when it really
 // began and how long it really took. The steps are the operation's trace, its stages and part of
-// its log. Steps can overlap: the GPU is dumped while CRIU dumps the processes. The components of
+// its log. Steps can overlap: a plugin may dump its state while CRIU dumps the processes. The components of
 // Data are finer, and are for whoever profiles cedana itself: every adapter the request went through.
 type Step struct {
 	Name     string    `json:"name"`
@@ -129,7 +129,7 @@ func (s Step) export(ctx context.Context, tracer trace.Tracer) {
 }
 
 // Export sends the trace and the log of an operation from its data, as the service that ran it, for a
-// process that had nowhere to send them (cedana in a SLURM job).
+// process that had nowhere to send them (cedana inside a job).
 func Export(ctx context.Context, service string, data *Data, attributes ...attribute.KeyValue) {
 	tracer := metrics.ServiceTracer(service)
 	ctx = log.Ctx(ctx).With().Str(logging.SERVICE_FIELD, service).Logger().WithContext(ctx)

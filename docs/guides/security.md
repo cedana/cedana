@@ -35,30 +35,26 @@ Signing is off unless you configure it.
 
 ### Set it up
 
-1. Generate a key pair on a node that checkpoints:
-
-    ```sh
-    sudo cedana checkpoint keygen /etc/cedana/keys/signing
-    ```
-
-    This writes the private key to `/etc/cedana/keys/signing` and the public key to `/etc/cedana/keys/signing.pub`. The private key must be readable by its owner only.
-
-2. On every node that checkpoints, set the private key. Every checkpoint is then signed:
+1. On a node that checkpoints, name a file for the private key, in a directory that exists, and restart the daemon:
 
     ```json
     {
       "checkpoint": {
-        "signing_key": "/etc/cedana/keys/signing"
+        "signing_key": "/etc/cedana/signing-key"
       }
     }
     ```
 
-3. On every node that restores, set the public keys to trust and what to do with a checkpoint that fails:
+    If there is no such file, the daemon creates the key pair as it starts: the private key there, readable by root only, and the public key beside it, at `/etc/cedana/signing-key.pub`. Its log says so. Every checkpoint is then signed.
+
+2. Set `signing_key` on every other node that checkpoints. Each creates a key of its own, unless you copy the first node's private key there. A key on storage that nodes share is created once, by the first of them.
+
+3. Copy the public keys to every node that restores, and say what to do with a checkpoint that fails:
 
     ```json
     {
       "checkpoint": {
-        "trusted_keys": "/etc/cedana/keys/signing.pub",
+        "trusted_keys": "/etc/cedana/trusted-keys",
         "signing": "require"
       }
     }
@@ -66,13 +62,15 @@ Signing is off unless you configure it.
 
     `trusted_keys` is one public key file, or a directory of `*.pub` files when nodes sign with different keys.
 
-4. Restart the daemon on each node.
+4. Restart the daemon on those nodes.
+
+The daemon never replaces a key. With a private key that it cannot read, that others can read, or that is gone while its public key is still there, every dump fails until you fix it. The daemon's log and the dump's error say why. A mistyped file name gives a new key, which nodes that restore do not trust: check the log for the key it created.
 
 Each setting has an environment variable, as every [configuration](../get-started/configuration.md) field does:
 
 | Config (`checkpoint.*`) | Environment variable | Meaning |
 |---|---|---|
-| `signing_key` | `CEDANA_CHECKPOINT_SIGNING_KEY` | Private key. If set, every checkpoint is signed. |
+| `signing_key` | `CEDANA_CHECKPOINT_SIGNING_KEY` | Private key, created if there is none. If set, every checkpoint is signed. |
 | `trusted_keys` | `CEDANA_CHECKPOINT_TRUSTED_KEYS` | Public key file, or a directory of `*.pub`. |
 | `signing` | `CEDANA_CHECKPOINT_SIGNING` | `off` (default), `warn` or `require`. |
 
@@ -83,14 +81,6 @@ Each setting has an environment variable, as every [configuration](../get-starte
 | `off` | Is restored. Nothing is checked. |
 | `warn` | Is restored, and the failure is logged. Use it to try signing out before you enforce it. |
 | `require` | Is refused. |
-
-### Check a checkpoint by hand
-
-```sh
-sudo cedana checkpoint verify /path/to/checkpoint
-```
-
-This reads every file of the checkpoint directory and of the checkpoints it was made on top of, and reports the first one that does not match its signature.
 
 ### Where signed checkpoints must live
 
@@ -104,5 +94,6 @@ A signature is checked before the checkpoint is read, so nobody else may be able
 
 - A streamed checkpoint carries no signature, and `require` refuses it.
 - An incremental GPU checkpoint is verified together with every checkpoint it was made on top of. All of them must be signed.
+- A signature covers a checkpoint from the moment it is signed. Until then the job's own user can change the files of their own checkpoint, so a signature is no record of what that user's job held. A change by anyone after that is caught.
 - The GPU plugin hashes its own files while it writes them and checks them while it reads them, so signing adds little time to large GPU checkpoints. This needs a GPU plugin of the same release as the daemon: with an older one the daemon hashes every file itself, which is slower.
 - `checkpoint.signing` is not `gpu.verify`. That setting compares restored GPU state with digests taken at the dump, and involves no key.

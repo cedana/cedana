@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cedana/cedana/internal/cedana/gpu"
 	"github.com/cedana/cedana/internal/machine"
 	"github.com/cedana/cedana/pkg/client"
 	"github.com/cedana/cedana/pkg/config"
@@ -129,7 +130,7 @@ var machineHelperCmd = &cobra.Command{
 		defer daemon.Close()
 		h := &helper.Helper{
 			Daemon: daemon, Node: node, Dumper: &machine.Jobs{Daemon: daemon, Node: node},
-			RestoreReports: restorereport.Dir, Credentials: session,
+			RestoreReports: restorereport.Dir, Credentials: session, GPUs: gpu.Devices,
 		}
 		wg.Go(func() { h.Restores(ctx) })
 		log.Info().Str("node", node).Str("spoke", machineSpoke).Msg("helper started")

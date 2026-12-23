@@ -19,10 +19,9 @@ import (
 // A dump is made of parts, each written by a component released on its own, and a restore compares
 // every part with the same component on its own machine:
 const (
-	PartCedana   = "cedana"   // the dump itself, and the machine it was taken on
-	PartCRIU     = "criu"     // the process images
-	PartGPU      = "gpu"      // GPU state, when the processes used one
-	PartStreamer = "streamer" // the files of a streamed dump
+	PartCedana = "cedana" // the dump itself, and the machine it was taken on
+	PartCRIU   = "criu"   // the process images
+	// and what each plugin released on its own wrote, by the plugin's name
 )
 
 // Facts of a part, by name.
@@ -31,15 +30,13 @@ const (
 	FactKernel      = "kernel.release"       // cedana
 	FactPlugins     = "plugins"              // cedana: its own plugins, which are released with it, that the dump needs or the machine has
 	FactNotEntitled = "plugins.not-entitled" // cedana, of a machine: those its install left out, as its organization is not entitled to them
-	FactGPUDriver   = "driver.version"       // gpu
-	FactCUDA        = "cuda.version"         // gpu: the CUDA version the driver supports
-	FactGPUChecksum = "checksum"             // gpu: of the state, checked after a restore
-	FactGPUParent   = "parent"               // gpu: the dump a delta was taken against
+	FactChecksum    = "checksum"             // of the state a plugin dumped, checked after a restore
+	FactParent      = "parent"               // of a plugin's part: the dump it was made on top of
 )
 
-// Format is what cedana's own part of a dump looks like: the dump's layout, what cedana's plugins
-// (runc, containerd, storage/s3...) put in it, and its manifest. Every other component declares its own format in its own repository (see plugins.FormatFlag), so
-// raising one never needs a change here. Raise a format only when the component starts writing
+// Format is what cedana's own part of a dump looks like: the dump's layout, what cedana's own
+// plugins put in it, and its manifest. Every other component declares its own format in its own
+// repository (see plugins.FormatFlag), so raising one never needs a change here. Raise a format only when the component starts writing
 // something its older releases cannot read, never just because it was released.
 const Format = 1
 
@@ -49,18 +46,11 @@ const Behind = 4
 
 // Machine returns the components on this machine: what a dump taken here can be made of, and what a
 // dump is compared with to restore here. Those released on their own that write no part of a dump
-// (oci-runtime, csx) are there for their version.
+// are there for their version.
 func Machine(installed []plugins.Plugin) map[string]*daemon.Part {
 	part := func(name, release string, format uint32, facts map[string]string) *daemon.Part {
 		p := &daemon.Part{Format: format, Version: release}
-		for fact, value := range facts {
-			if value != "" {
-				if p.Facts == nil {
-					p.Facts = map[string]*daemon.Fact{}
-				}
-				p.Facts[fact] = &daemon.Fact{Values: []string{value}}
-			}
-		}
+		addFacts(p, facts)
 		return p
 	}
 	parts := map[string]*daemon.Part{
@@ -78,8 +68,9 @@ func Machine(installed []plugins.Plugin) map[string]*daemon.Part {
 	}
 	slices.Sort(own)
 	setPlugins(parts[PartCedana], own)
-	// CRIU also runs from a configured path or the PATH, with no plugin installed.
-	if parts[PartCRIU] == nil {
+	// CRIU runs from the configured path, else the plugin's, else the PATH (see criu.New).
+	if parts[PartCRIU] == nil || config.Global.CRIU.BinaryPath != "" {
+		delete(parts, PartCRIU)
 		binary := cmp.Or(config.Global.CRIU.BinaryPath, "criu")
 		if _, err := exec.LookPath(binary); err == nil {
 			format, facts := plugins.BinaryFormat(binary)
@@ -90,15 +81,8 @@ func Machine(installed []plugins.Plugin) map[string]*daemon.Part {
 }
 
 // written returns the parts of a dump just taken on this machine: of everything installed, only
-// what wrote or stored it.
-func written(req *daemon.DumpReq, resp *daemon.DumpResp, path string, installed []plugins.Plugin) map[string]*daemon.Part {
-	took := []string{PartCedana, PartCRIU}
-	if resp.GetState().GetGPUEnabled() {
-		took = append(took, PartGPU)
-	}
-	if req.GetLabels()[LabelStreams] != "" {
-		took = append(took, PartStreamer)
-	}
+// what wrote or stored it. by are the plugins released on their own that did (see New).
+func written(req *daemon.DumpReq, path string, by map[string]map[string]string, installed []plugins.Plugin) map[string]*daemon.Part {
 	var needs []string
 	if t := req.GetType(); t != "" && t != "process" {
 		needs = append(needs, t)
@@ -106,24 +90,32 @@ func written(req *daemon.DumpReq, resp *daemon.DumpResp, path string, installed 
 	if scheme, _, remote := strings.Cut(path, "://"); remote {
 		needs = append(needs, "storage/"+scheme)
 	}
-	machine, parts := Machine(installed), map[string]*daemon.Part{}
-	setPlugins(machine[PartCedana], needs)
-	for _, name := range took {
+	machine := Machine(installed)
+	parts := map[string]*daemon.Part{PartCedana: machine[PartCedana]}
+	setPlugins(parts[PartCedana], needs)
+	if criu := machine[PartCRIU]; criu != nil {
+		parts[PartCRIU] = criu
+	}
+	for name, facts := range by {
 		if p := machine[name]; p != nil {
+			addFacts(p, facts)
 			parts[name] = p
 		}
 	}
-	if gpu := parts[PartGPU]; gpu != nil {
-		for fact, value := range map[string]string{FactGPUChecksum: resp.GetChecksum(), FactGPUParent: resp.GetGPUParent()} {
-			if value != "" {
-				if gpu.Facts == nil {
-					gpu.Facts = map[string]*daemon.Fact{}
-				}
-				gpu.Facts[fact] = &daemon.Fact{Values: []string{value}}
-			}
-		}
-	}
 	return parts
+}
+
+// addFacts adds the facts that have a value to the part.
+func addFacts(p *daemon.Part, facts map[string]string) {
+	for fact, value := range facts {
+		if value == "" {
+			continue
+		}
+		if p.Facts == nil {
+			p.Facts = map[string]*daemon.Fact{}
+		}
+		p.Facts[fact] = &daemon.Fact{Values: []string{value}}
+	}
 }
 
 func setPlugins(cedana *daemon.Part, names []string) {
@@ -134,31 +126,35 @@ func setPlugins(cedana *daemon.Part, names []string) {
 	cedana.Facts[FactPlugins] = &daemon.Fact{Values: names}
 }
 
-// GPUChecksum is the checksum of the dump's GPU state, if it has one.
-func GPUChecksum(m *daemon.Manifest) string {
-	return strings.Join(m.GetParts()[PartGPU].GetFacts()[FactGPUChecksum].GetValues(), "")
+// Checksum is the checksum of the state that a plugin dumped, if one gave it.
+func Checksum(m *daemon.Manifest) string {
+	for _, part := range m.GetParts() {
+		if values := part.GetFacts()[FactChecksum].GetValues(); len(values) > 0 {
+			return values[0]
+		}
+	}
+	return ""
 }
 
-// A rule says how a fact of a dump's part must relate to the same fact of that component on the
+// A Rule says how a fact of a dump's part must relate to the same fact of that component on the
 // machine restoring it. It applies only when both report the fact. Most rules warn: a restore is
 // refused only for what is known not to work, and rules are tightened as that becomes known.
-type rule struct {
-	part, fact string
-	holds      func(dump, machine []string) bool
-	block      bool
-	why        string
+type Rule struct {
+	Part, Fact string
+	Holds      func(dump, machine []string) bool
+	Block      bool
+	Why        string
 }
 
-var rules = []rule{
+var rules = []Rule{
 	{PartCedana, FactArch, same, true, "a dump restores only on the CPU architecture it was taken on"},
-	{PartCedana, FactKernel, notNewer, false, "the dump was taken on a newer kernel"},
-	{PartGPU, FactGPUDriver, sameMajor, false, "the GPU driver differs from the one the dump was taken with"},
-	{PartGPU, FactCUDA, notNewer, false, "the dump was taken under a newer CUDA than this machine's driver supports, which its processes' CUDA runtime may need"},
+	{PartCedana, FactKernel, NotNewer, false, "the dump was taken on a newer kernel"},
 }
 
-// Check compares a dump with the components of this machine. A restore must not go ahead with any
-// block; warnings say what may go wrong without refusing it.
-func Check(m *daemon.Manifest, machine map[string]*daemon.Part) (blocks, warnings []string) {
+// Check compares a dump with the components of this machine, by the rules here and those of the
+// plugins. A restore must not go ahead with any block; warnings say what may go wrong without
+// refusing it.
+func Check(m *daemon.Manifest, machine map[string]*daemon.Part, plugin []Rule) (blocks, warnings []string) {
 	names := make([]string, 0, len(m.GetParts()))
 	for name := range m.GetParts() {
 		names = append(names, name)
@@ -185,16 +181,16 @@ func Check(m *daemon.Manifest, machine map[string]*daemon.Part) (blocks, warning
 		if older(here.GetVersion(), dump.GetVersion()) {
 			warnings = append(warnings, fmt.Sprintf("%s: the dump was written by a newer release (%s) than is installed here (%s)", name, dump.GetVersion(), here.GetVersion()))
 		}
-		for _, r := range rules {
-			if r.part != name {
+		for _, r := range slices.Concat(rules, plugin) {
+			if r.Part != name {
 				continue
 			}
-			was, is := dump.GetFacts()[r.fact].GetValues(), here.GetFacts()[r.fact].GetValues()
-			if len(was) == 0 || len(is) == 0 || r.holds(was, is) {
+			was, is := dump.GetFacts()[r.Fact].GetValues(), here.GetFacts()[r.Fact].GetValues()
+			if len(was) == 0 || len(is) == 0 || r.Holds(was, is) {
 				continue
 			}
-			reason := fmt.Sprintf("%s %s: %s (dump %s, this machine %s)", name, r.fact, r.why, strings.Join(was, ", "), strings.Join(is, ", "))
-			if r.block {
+			reason := fmt.Sprintf("%s %s: %s (dump %s, this machine %s)", name, r.Fact, r.Why, strings.Join(was, ", "), strings.Join(is, ", "))
+			if r.Block {
 				blocks = append(blocks, reason)
 			} else {
 				warnings = append(warnings, reason)
@@ -211,11 +207,11 @@ func Check(m *daemon.Manifest, machine map[string]*daemon.Part) (blocks, warning
 
 func same(dump, machine []string) bool { return slices.Equal(dump, machine) }
 
-// notNewer holds unless the dump's version is known to be after the machine's.
-func notNewer(dump, machine []string) bool { return !older(machine[0], dump[0]) }
+// NotNewer holds unless the dump's version is known to be after the machine's.
+func NotNewer(dump, machine []string) bool { return !older(machine[0], dump[0]) }
 
-// sameMajor holds unless the two versions are known to differ in their first number.
-func sameMajor(dump, machine []string) bool {
+// SameMajor holds unless the two versions are known to differ in their first number.
+func SameMajor(dump, machine []string) bool {
 	x, y := numbers.FindStringSubmatch(dump[0]), numbers.FindStringSubmatch(machine[0])
 	return x == nil || y == nil || x[1] == y[1]
 }

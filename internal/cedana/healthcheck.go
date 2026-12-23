@@ -9,7 +9,6 @@ import (
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/internal/cedana/criu"
-	"github.com/cedana/cedana/internal/cedana/streamer"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/manifest"
@@ -71,35 +70,22 @@ func (s *Cedana) HealthCheck(ctx context.Context, req *daemon.HealthCheckReq) (*
 func (s *Cedana) pluginChecklist() types.Checklist {
 	checklist := []types.Checks{}
 
-	// Add a health check for every installed criu/* plugin
+	// Add health checks of the plugins released on their own
+	external := s.externalChecks()
 	for _, p := range plugins.Registry {
-		if !strings.HasPrefix(p.Name, "criu/") || !s.plugins.IsInstalled(p.Name) {
+		if !p.External() || !s.plugins.IsInstalled(p.Name) {
 			continue
 		}
-		checks := types.Checks{
-			Name: p.Name,
-			List: []types.Check{
+		checks := types.Checks{Name: p.Name, List: external[p.Name]}
+		if strings.HasPrefix(p.Name, "criu/") {
+			checks.List = append([]types.Check{
 				checkPluginVersion(s.plugins, p.Name),
 				criu.CheckPluginLibraries(s.plugins, p.Name),
-			},
+			}, checks.List...)
 		}
-		if p.Name == "criu/cuda" {
-			checks.List = append(checks.List,
-				criu.CheckCriuForCuda(s.plugins),
-				criu.CheckCudaDriverVersion(),
-			)
+		if len(checks.List) > 0 {
+			checklist = append(checklist, checks)
 		}
-		checklist = append(checklist, checks)
-	}
-
-	// Add a GPU health check if plugin is installed
-	if s.plugins.IsInstalled("gpu") {
-		checklist = append(checklist, s.gpus.Checks())
-	}
-
-	// Add a streamer health check if plugin is installed
-	if s.plugins.IsInstalled("streamer") {
-		checklist = append(checklist, streamer.Checks(s.plugins))
 	}
 
 	// Add health checks from other plugins

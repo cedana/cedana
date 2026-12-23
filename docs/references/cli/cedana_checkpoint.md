@@ -29,7 +29,5 @@ Manage job checkpoints (alias of `job checkpoint`)
 
 * [cedana](cedana.md)	 - Root command for Cedana
 * [cedana checkpoint inspect](cedana_job_checkpoint_inspect.md)	 - Inspect a checkpoint
-* [cedana checkpoint keygen](cedana_checkpoint_keygen.md)	 - Generate a checkpoint signing key at <path>, and its public key at <path>.pub
 * [cedana checkpoint list](cedana_job_checkpoint_list.md)	 - List all checkpoints for a job
-* [cedana checkpoint verify](cedana_checkpoint_verify.md)	 - Verify a checkpoint directory against the trusted keys (checkpoint.trusted_keys)
 

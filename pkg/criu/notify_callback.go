@@ -35,14 +35,13 @@ type NotifyCallback struct {
 }
 
 type (
-	NotifyFuncOptsNoError func(ctx context.Context, opts *criu.CriuOpts)
-	NotifyFunc            func(ctx context.Context) error
-	NotifyFuncOpts        func(ctx context.Context, opts *criu.CriuOpts) error
-	NotifyFuncOptsErr     func(ctx context.Context, opts *criu.CriuOpts, err error) error
-	NotifyFuncPid         func(ctx context.Context, pid int32) error
-	NotifyFuncFd          func(ctx context.Context, fd int32) error
-	NotifyFuncExtFiles    func(ctx context.Context) ([]string, error)
-	InitializeFunc        func(ctx context.Context, criuPid int32) error
+	NotifyFunc         func(ctx context.Context) error
+	NotifyFuncOpts     func(ctx context.Context, opts *criu.CriuOpts) error
+	NotifyFuncOptsErr  func(ctx context.Context, opts *criu.CriuOpts, err error) error
+	NotifyFuncPid      func(ctx context.Context, pid int32) error
+	NotifyFuncFd       func(ctx context.Context, fd int32) error
+	NotifyFuncExtFiles func(ctx context.Context) ([]string, error)
+	InitializeFunc     func(ctx context.Context, criuPid int32) error
 )
 
 func (n NotifyCallback) Initialize(ctx context.Context, criuPid int32) error {

@@ -3,8 +3,8 @@
 // The manifest lists every file of the checkpoint with its size and SHA-512 hashes. The
 // signature over the manifest is ML-DSA-65 (FIPS 204), a post-quantum scheme.
 //
-// The GPU plugin hashes its large files itself, as it writes them, and checks them as it
-// reads them (see pieces.go): the manifest then holds the hash of that file's hashes.
+// A plugin may hash its own files as it writes them, and check them as it reads them (see
+// Hasher): the manifest then holds the hash of that file's hashes.
 package signing
 
 import (
@@ -48,8 +48,8 @@ type File struct {
 	Size   int64    `json:"size"`
 	Chunks []string `json:"chunks,omitempty"` // hash of each ChunkSize piece, in order
 	Link   string   `json:"link,omitempty"`   // target, for a symlink
-	// Name of the file (itself in the manifest) holding this one's hashes, when the GPU
-	// plugin took them. Such a file has no Chunks.
+	// Name of the file (itself in the manifest) holding this one's hashes, when a plugin
+	// took them. Such a file has no Chunks.
 	HashedBy string `json:"hashed_by,omitempty"`
 }
 
@@ -62,12 +62,11 @@ type Manifest struct {
 	Hash      string          `json:"hash"`
 	ChunkSize int64           `json:"chunk_size"`
 	Files     map[string]File `json:"files"`
-	// What the GPU plugin must report having checked for a restore to rely on the files it
-	// hashed (see GPUFiles). Empty when there are none.
-	GPUFiles string `json:"gpu_files,omitempty"`
-	// For an incremental GPU checkpoint: the directory of the checkpoint it was made on top
-	// of (see GPUParent), and the SHA-512 of that checkpoint's signature. A restore reads
-	// both checkpoints, so it verifies both (VerifyChain).
+	// What the plugin that hashed files must report on a restore for them to be relied on
+	// (see Hasher). Empty when there are none.
+	Proof string `json:"proof,omitempty"`
+	// For a checkpoint made on top of another: that one's directory, and the SHA-512 of its
+	// signature. A restore reads both checkpoints, so it verifies both (VerifyChain).
 	Parents map[string]string `json:"parents,omitempty"`
 }
 
@@ -77,47 +76,23 @@ type Signature struct {
 	Signature string `json:"signature"`
 }
 
-// Sign writes the manifest of the checkpoint in dir, and its signature made with the key
-// at keyPath, into dir. gpuChecksum is what the GPU plugin returned from its dump, if there
-// was one: the files it reports having hashed are not hashed again.
-func Sign(dir, name, keyPath, gpuChecksum string) error {
-	key, err := LoadSigningKey(keyPath)
-	if err != nil {
-		return err
-	}
-	return key.Sign(dir, name, gpuChecksum)
-}
-
-// Sign is the package's Sign with a key that is already loaded
-func (key *SigningKey) Sign(dir, name, gpuChecksum string) error {
-	pk, sk := key.pk, key.sk
-
-	// Hashes that the plugin does not vouch for could have been left here by anyone. They
-	// are removed: the plugin checks a file against whatever hashes it finds beside it, and
-	// would fail a restore over ones that do not describe the file.
-	hashed, gpuFiles, err := hashedFiles(dir)
-	if err != nil {
-		return err
-	}
-	if gpuFiles == "" || gpuFiles != GPUFiles(gpuChecksum) {
-		hashed, gpuFiles = nil, ""
-		stale, err := piecesFiles(dir)
-		if err != nil {
+// Sign writes the manifest of the checkpoint in dir, and its signature made with key, into dir.
+// The files that hasher (nil for none) hashed are not hashed again.
+func (key *SigningKey) Sign(dir, name string, hasher Hasher) error {
+	dumped := Dumped{}
+	if hasher != nil {
+		var err error
+		if dumped, err = hasher.Dumped(dir); err != nil {
 			return err
 		}
-		for _, path := range stale {
-			if err := os.Remove(path); err != nil {
-				return err
-			}
-		}
 	}
 
-	files, err := hashDir(dir, CHUNK_SIZE, hashed, false)
+	files, err := hashDir(dir, CHUNK_SIZE, func(name string) string { return dumped.Hashed[name] }, false)
 	if err != nil {
 		return err
 	}
 
-	parents, err := signedParent(dir)
+	parents, err := signedParent(dumped.Parent)
 	if err != nil {
 		return err
 	}
@@ -132,7 +107,7 @@ func (key *SigningKey) Sign(dir, name, gpuChecksum string) error {
 		Hash:      HASH,
 		ChunkSize: CHUNK_SIZE,
 		Files:     files,
-		GPUFiles:  gpuFiles,
+		Proof:     dumped.Proof,
 		Parents:   parents,
 	})
 	if err != nil {
@@ -140,12 +115,12 @@ func (key *SigningKey) Sign(dir, name, gpuChecksum string) error {
 	}
 
 	sig := make([]byte, mldsa65.SignatureSize)
-	if err := mldsa65.SignTo(sk, data, []byte(sigContext), true, sig); err != nil {
+	if err := mldsa65.SignTo(key.sk, data, []byte(sigContext), true, sig); err != nil {
 		return fmt.Errorf("failed to sign the checkpoint manifest: %w", err)
 	}
 	sigData, err := json.Marshal(Signature{
 		Algorithm: ALGORITHM,
-		KeyID:     KeyID(pk),
+		KeyID:     KeyID(key.pk),
 		Signature: base64.StdEncoding.EncodeToString(sig),
 	})
 	if err != nil {
@@ -175,19 +150,19 @@ func writeNew(path string, data []byte) error {
 // Verify checks that the checkpoint in dir is exactly what one of the keys at trustedPath
 // (a public key file, or a directory of them) signed.
 //
-// With gpuChecks, the files the GPU plugin hashed are left for it to check as it restores
-// from them: the caller must then see the plugin report the manifest's GPUFiles.
-func Verify(dir, trustedPath string, gpuChecks bool) (*Manifest, error) {
+// With leave, the files that hasher hashed are left for it to check as it restores from them:
+// the caller must then have it Expect the manifest's Proof.
+func Verify(dir, trustedPath string, hasher Hasher, leave bool) (*Manifest, error) {
 	trusted, err := loadTrustedKeys(trustedPath)
 	if err != nil {
 		return nil, err
 	}
 
-	data, err := readNoFollow(filepath.Join(dir, MANIFEST_FILE), 64<<20)
+	data, err := ReadNoFollow(filepath.Join(dir, MANIFEST_FILE), 64<<20)
 	if err != nil {
 		return nil, fmt.Errorf("checkpoint has no manifest: %w", err)
 	}
-	sigData, err := readNoFollow(filepath.Join(dir, SIGNATURE_FILE), 64<<20)
+	sigData, err := ReadNoFollow(filepath.Join(dir, SIGNATURE_FILE), 64<<20)
 	if err != nil {
 		return nil, fmt.Errorf("checkpoint has no signature: %w", err)
 	}
@@ -219,18 +194,29 @@ func Verify(dir, trustedPath string, gpuChecks bool) (*Manifest, error) {
 	}
 
 	defer allCPUs()()
-	hashed := map[string]bool{}
 	for path, file := range manifest.Files {
 		if file.HashedBy == "" {
 			continue
 		}
-		if _, ok := manifest.Files[file.HashedBy]; !ok || file.HashedBy != PIECES_PREFIX+path || manifest.GPUFiles == "" {
+		if _, ok := manifest.Files[file.HashedBy]; !ok || manifest.Proof == "" || hasher == nil {
 			return nil, fmt.Errorf("invalid checkpoint manifest: hashes of %s", path)
 		}
-		hashed[path] = true
+	}
+	// A copy that storage made of part of a hashed file is checked with that file
+	copyOf := func(name string) (string, bool) {
+		if hasher == nil {
+			return "", false
+		}
+		of, ok := hasher.CopyOf(name)
+		return of, ok && manifest.Files[of].HashedBy != ""
 	}
 
-	files, err := hashDir(dir, manifest.ChunkSize, hashed, true)
+	files, err := hashDir(dir, manifest.ChunkSize, func(name string) string {
+		if of, ok := copyOf(name); ok {
+			name = of
+		}
+		return manifest.Files[name].HashedBy
+	}, true)
 	if err != nil {
 		return nil, err
 	}
@@ -243,14 +229,14 @@ func Verify(dir, trustedPath string, gpuChecks bool) (*Manifest, error) {
 			return nil, fmt.Errorf("checkpoint file %s was modified after it was signed", path)
 		}
 	}
-	// Nothing may be added but one copy of a hashed file's stripes kept in memory
-	inMemory := map[string]string{}
+	// Nothing may be added but one such copy of each hashed file
+	copies := map[string]string{}
 	for path := range files {
 		if _, ok := manifest.Files[path]; ok {
 			continue
 		}
-		if s, ok := parseStripes(path); ok && hashed[s.of] && inMemory[s.of] == "" {
-			inMemory[s.of] = path
+		if of, ok := copyOf(path); ok && copies[of] == "" {
+			copies[of] = path
 			continue
 		}
 		return nil, fmt.Errorf("checkpoint file %s was added after it was signed", path)
@@ -259,13 +245,12 @@ func Verify(dir, trustedPath string, gpuChecks bool) (*Manifest, error) {
 	// The files holding hashes are now known to be the signed ones
 	// Each of a large model's files has a hundred MiB of hashes to read: all at once
 	checks := errgroup.Group{}
-	for path := range hashed {
+	for path, file := range manifest.Files {
+		if file.HashedBy == "" {
+			continue
+		}
 		checks.Go(func() error {
-			pieces, _, err := readPieces(filepath.Join(dir, PIECES_PREFIX+path), manifest.Files[path].Size)
-			if err == nil && !gpuChecks {
-				err = checkHashed(dir, path, pieces, inMemory[path])
-			}
-			if err != nil {
+			if err := hasher.Check(dir, path, file, copies[path], !leave); err != nil {
 				return fmt.Errorf("checkpoint file %s was modified after it was signed: %w", path, err)
 			}
 			return nil
@@ -287,13 +272,13 @@ func unsigned(path string) bool {
 }
 
 // hashDir lists every signed file under dir with its hashes. CRIU's link to the parent
-// checkpoint is recorded, never followed. The files in hashed are listed with the file holding
-// their hashes in place of hashes of their own.
+// checkpoint is recorded, never followed. A file that hashedBy names a file of hashes for is
+// listed with that name in place of hashes of its own.
 //
 // With storageLinks, a link to a file only root can change is listed as that file: storage
-// that keeps a checkpoint's largest files elsewhere (CSX's backing files) leaves such links,
-// and what is read through one is the content checked here. Any other link is refused.
-func hashDir(dir string, chunkSize int64, hashed map[string]bool, storageLinks bool) (map[string]File, error) {
+// that keeps a checkpoint's largest files elsewhere leaves such links, and what is read
+// through one is the content checked here. Any other link is refused.
+func hashDir(dir string, chunkSize int64, hashedBy func(name string) string, storageLinks bool) (map[string]File, error) {
 	files := map[string]File{}
 	chunks := map[string][]string{}
 
@@ -354,13 +339,8 @@ func hashDir(dir string, chunkSize int64, hashed map[string]bool, storageLinks b
 			files[rel] = File{Link: target}
 		case info.Mode().IsRegular():
 			size := info.Size()
-			if s, ok := parseStripes(rel); ok && storageLinks && hashed[s.of] {
-				// Checked against the hashes of the file it holds stripes of, by whoever reads it
-				files[rel] = File{Size: size, HashedBy: PIECES_PREFIX + s.of}
-				return nil
-			}
-			if hashed[rel] {
-				files[rel] = File{Size: size, HashedBy: PIECES_PREFIX + rel}
+			if by := hashedBy(rel); by != "" {
+				files[rel] = File{Size: size, HashedBy: by}
 				return nil
 			}
 			files[rel] = File{Size: size}
@@ -434,8 +414,8 @@ func hashChunk(path string, offset, length int64) (string, error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-// readNoFollow reads the file at path, which may not be a link nor larger than limit
-func readNoFollow(path string, limit int64) ([]byte, error) {
+// ReadNoFollow reads the file at path, which may not be a link nor larger than limit
+func ReadNoFollow(path string, limit int64) ([]byte, error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err

@@ -115,7 +115,7 @@ func (d fakeDaemon) Dump(_ context.Context, req *daemon.DumpReq, _ ...grpc.CallO
 		return nil, data, fmt.Errorf("dump does not say which checkpoint it belongs to: %v", l)
 	}
 	resp := &daemon.DumpResp{
-		Paths: []string{req.GetDir() + "/" + req.GetName()}, Checksum: "sha256:abc", State: &daemon.ProcessState{GPUEnabled: true},
+		Paths: []string{req.GetDir() + "/" + req.GetName()}, Checksum: "sha256:abc",
 		StorageTier: cedana_io.TierLocalDisk, StorageMetrics: map[string]float64{cedana_io.MetricBytesWritten: 10},
 	}
 	if strings.Contains(req.GetDir(), "://") {
@@ -127,7 +127,7 @@ func (d fakeDaemon) Dump(_ context.Context, req *daemon.DumpReq, _ ...grpc.CallO
 		resp.StorageMetrics = nil // known once it is stored
 		return resp, data, nil
 	}
-	m, _ := protojson.Marshal(manifest.New(req, resp, resp.Paths[0], 10, []plugins.Plugin{{Name: "gpu", Type: plugins.EXTERNAL, Version: "v1", Status: plugins.INSTALLED}}))
+	m, _ := protojson.Marshal(manifest.New(req, resp, resp.Paths[0], 10, map[string]map[string]string{"gpu": {manifest.FactChecksum: resp.Checksum}}, []plugins.Plugin{{Name: "gpu", Type: plugins.EXTERNAL, Version: "v1", Status: plugins.INSTALLED}}))
 	d.files.Store(manifest.Path(resp.Paths[0]), m)
 	return resp, data, nil
 }

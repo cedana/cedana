@@ -1,4 +1,4 @@
-package criu
+package gpu
 
 import (
 	"context"
@@ -20,52 +20,58 @@ const (
 	CRIU_MIN_CUDA_VERSION     = 570
 )
 
-func CheckCudaDriverVersion() types.Check {
-	return func(ctx context.Context) (res []*daemon.HealthCheckComponent) {
-		component := &daemon.HealthCheckComponent{Name: "driver version"}
-		res = append(res, component)
-
-		cmd := exec.Command("nvidia-smi")
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			component.Errors = append(component.Errors, fmt.Sprintf("Failed to run nvidia-smi: %s", err))
-			return
-		}
-
-		re := regexp.MustCompile(`Driver Version: ([\d.]+)`)
-		match := re.FindStringSubmatch(string(output))
-
-		if len(match) < 2 {
-			component.Errors = append(component.Errors, "Failed to parse nvidia-smi output")
-			return
-		}
-
-		version := match[1]
-
-		if len(strings.Split(version, ".")) != 3 {
-			component.Errors = append(component.Errors, "Failed to parse nvidia-smi output")
-			return
-		}
-
-		baseVersionStr := strings.Split(version, ".")[0]
-
-		baseVersion, err := strconv.Atoi(baseVersionStr)
-		if err != nil {
-			component.Errors = append(component.Errors, fmt.Sprintf("Failed to parse driver version: %s", err))
-			return
-		}
-
-		component.Data = version
-
-		if baseVersion < CRIU_MIN_CUDA_VERSION {
-			component.Errors = append(component.Errors, fmt.Sprintf("Driver version %s is not supported. Minimum supported is %d", version, CRIU_MIN_CUDA_VERSION))
-		}
-
-		return
+// Checks are the health checks of the GPU plugins, by plugin
+func Checks(gpus Manager, plugins plugins.Manager) map[string][]types.Check {
+	return map[string][]types.Check{
+		"gpu":       gpus.Checks(),
+		"criu/cuda": {checkCRIUForCUDA(plugins), checkCUDADriver},
 	}
 }
 
-func CheckCriuForCuda(manager plugins.Manager) types.Check {
+func checkCUDADriver(ctx context.Context) (res []*daemon.HealthCheckComponent) {
+	component := &daemon.HealthCheckComponent{Name: "driver version"}
+	res = append(res, component)
+
+	cmd := exec.Command("nvidia-smi")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		component.Errors = append(component.Errors, fmt.Sprintf("Failed to run nvidia-smi: %s", err))
+		return
+	}
+
+	re := regexp.MustCompile(`Driver Version: ([\d.]+)`)
+	match := re.FindStringSubmatch(string(output))
+
+	if len(match) < 2 {
+		component.Errors = append(component.Errors, "Failed to parse nvidia-smi output")
+		return
+	}
+
+	version := match[1]
+
+	if len(strings.Split(version, ".")) != 3 {
+		component.Errors = append(component.Errors, "Failed to parse nvidia-smi output")
+		return
+	}
+
+	baseVersionStr := strings.Split(version, ".")[0]
+
+	baseVersion, err := strconv.Atoi(baseVersionStr)
+	if err != nil {
+		component.Errors = append(component.Errors, fmt.Sprintf("Failed to parse driver version: %s", err))
+		return
+	}
+
+	component.Data = version
+
+	if baseVersion < CRIU_MIN_CUDA_VERSION {
+		component.Errors = append(component.Errors, fmt.Sprintf("Driver version %s is not supported. Minimum supported is %d", version, CRIU_MIN_CUDA_VERSION))
+	}
+
+	return
+}
+
+func checkCRIUForCUDA(manager plugins.Manager) types.Check {
 	return func(ctx context.Context) []*daemon.HealthCheckComponent {
 		c := criu.MakeCriu()
 

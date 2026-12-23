@@ -24,10 +24,8 @@ import (
 	"github.com/cedana/cedana/pkg/caps"
 	"github.com/cedana/cedana/pkg/config"
 	criu_client "github.com/cedana/cedana/pkg/criu"
-	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/logging"
 	"github.com/cedana/cedana/pkg/profiling"
-	"github.com/cedana/cedana/pkg/signing"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/gofrs/flock"
@@ -604,13 +602,14 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 		// Begin GPU dump in parallel to CRIU dump
 
 		dumpErr = make(chan error, 1)
-		dumpChecksum, _ := ctx.Value(keys.GPU_DUMP_CHECKSUM_CONTEXT_KEY).(*DumpChecksum)
-		dumpChecksum.start()
+		hasher := hasherOf(ctx)
+		hasher.start()
 
 		go func() {
 			defer close(dumpErr)
-			checksum := ""
-			defer func() { dumpChecksum.finish(checksum) }()
+			var resp *gpu.DumpResp
+			var err error
+			defer func() { hasher.finish(resp.GetVerify().GetChecksum(), resp.GetParentDir()) }()
 
 			waitCtx, cancel := context.WithTimeout(ctx, DUMP_TIMEOUT)
 			defer cancel()
@@ -624,7 +623,7 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 			log.Info().Msg("GPU dump starting")
 
 			start := time.Now()
-			resp, err := controller.Dump(waitCtx, &gpu.DumpReq{
+			resp, err = controller.Dump(waitCtx, &gpu.DumpReq{
 				Dir:          opts.GetImagesDir(),
 				Stream:       opts.GetStream(),
 				LeaveRunning: opts.GetLeaveRunning(),
@@ -637,8 +636,7 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 			}
 			addGPUProfileToProfiling(ctx, resp.GetProfile())
 			log.Info().Str("checksum", resp.GetVerify().GetChecksum()).Msg("GPU state checksum")
-			checksum = resp.GetVerify().GetChecksum()
-			setChecksum(ctx, checksum)
+			setChecksum(ctx, resp.GetVerify().GetChecksum())
 		}()
 		return nil
 	}
@@ -723,10 +721,10 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 
 			req := &gpu.RestoreReq{Dir: opts.GetImagesDir(), Stream: opts.GetStream()}
 
-			// A restore onto other GPUs than the checkpoint's (see keys.GPU_RESTORE_DEVICE_MINORS_CONTEXT_KEY):
+			// A restore onto other GPUs than the checkpoint's (see RESTORE_DEVICE_MINORS_CONTEXT_KEY):
 			// the controller's staged workers start before CRIU's post-restore hook creates the
 			// nodes for those GPUs in the restored /dev, so the controller creates them first.
-			if minors, ok := ctx.Value(keys.GPU_RESTORE_DEVICE_MINORS_CONTEXT_KEY).([]int); ok {
+			if minors, ok := ctx.Value(RESTORE_DEVICE_MINORS_CONTEXT_KEY).([]int); ok {
 				for _, minor := range minors {
 					req.DeviceMinors = append(req.DeviceMinors, uint32(minor))
 				}
@@ -842,10 +840,10 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 }
 
 // setChecksum hands the GPU state checksum to the adapter that asked for it in the context
-// (see keys.GPU_CHECKSUM_CONTEXT_KEY). The adapter reads it only after the GPU dump/restore
+// (see checksumKey). The adapter reads it only after the GPU dump/restore
 // goroutine is done, once dumpErr/restoreErr is drained.
 func setChecksum(ctx context.Context, checksum string) {
-	if p, ok := ctx.Value(keys.GPU_CHECKSUM_CONTEXT_KEY).(*string); ok {
+	if p, ok := ctx.Value(checksumKey).(*string); ok {
 		*p = checksum
 	}
 }
@@ -853,7 +851,7 @@ func setChecksum(ctx context.Context, checksum string) {
 // checkChecksum compares the checksum the restore read with the one recorded at dump. Only
 // strict fails; an empty expected checksum (older or verify-off dump) is not checked.
 func checkChecksum(ctx context.Context, verify *gpu.VerifySummary) error {
-	want, _ := ctx.Value(keys.GPU_EXPECTED_CHECKSUM_CONTEXT_KEY).(string)
+	want, _ := ctx.Value(expectedChecksumKey).(string)
 	if want == "" || verify.GetChecksum() == want {
 		return nil
 	}
@@ -1128,69 +1126,4 @@ func ShareWithJob(id, jobType string, uid, gid uint32) error {
 		}
 	}
 	return nil
-}
-
-// DumpChecksum hands the checksum of a GPU dump to an adapter that needs it before the CRIU
-// dump returns (see keys.GPU_DUMP_CHECKSUM_CONTEXT_KEY). The GPU dump runs beside the CRIU
-// dump, and may still be returning when CRIU's post-dump hooks run.
-type DumpChecksum struct {
-	done     chan struct{} // nil when no GPU dump was started
-	checksum string
-}
-
-func (d *DumpChecksum) start() {
-	if d != nil {
-		d.done = make(chan struct{})
-	}
-}
-
-func (d *DumpChecksum) finish(checksum string) {
-	if d != nil {
-		d.checksum = checksum
-		close(d.done)
-	}
-}
-
-// Wait returns the checksum of the GPU dump once it is over: empty if it failed, or if
-// there was none. Call it only after CRIU's pre-dump hooks have run.
-func (d *DumpChecksum) Wait() string {
-	if d == nil || d.done == nil {
-		return ""
-	}
-	<-d.done
-	return d.checksum
-}
-
-// fileHashes is whether the GPU plugin hashes the files it writes and checks the ones it
-// reads, so that signing and verifying a checkpoint need not read them again.
-func fileHashes() string {
-	switch {
-	case config.Global.Checkpoint.Signing == "warn":
-		return "warn" // a file that differs is logged
-	case config.Global.Checkpoint.Signing == "require", config.Global.Checkpoint.SigningKey != "":
-		return "1"
-	}
-	return "0"
-}
-
-// checkFiles fails a restore from a signed checkpoint whose GPU files the plugin did not
-// report having checked: the daemon left those to it (see signing.Verify).
-func checkFiles(ctx context.Context, verify *gpu.VerifySummary) error {
-	want, _ := ctx.Value(keys.GPU_EXPECTED_FILES_CONTEXT_KEY).(string)
-	if want == "" || signing.GPUFiles(verify.GetChecksum()) == want {
-		return nil
-	}
-	err := fmt.Errorf("the GPU plugin did not check the checkpoint's files against their signed hashes (is it older than the one that made the checkpoint?)")
-	if config.Global.Checkpoint.Signing == "require" {
-		return err
-	}
-	log.Warn().Err(err).Msg("continuing: checkpoint.signing is not \"require\"")
-	return nil
-}
-
-func boolEnv(b bool) string {
-	if b {
-		return "1"
-	}
-	return "0"
 }

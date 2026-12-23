@@ -343,7 +343,7 @@ func (s *Server) Compatibility(ctx context.Context, req *daemon.CompatibilityReq
 	if err != nil {
 		return nil, status.Error(codes.Internal, err.Error())
 	}
-	blocks, warnings := manifest.Check(m, manifest.Machine(installed))
+	blocks, warnings := manifest.Check(m, manifest.Machine(installed), partRules)
 	return &daemon.CompatibilityResp{Blocks: blocks, Warnings: warnings}, nil
 }
 

@@ -4,8 +4,8 @@
 // The Linux overlayfs contract states that modifying the underlying
 // upper/lower directories of a *mounted* overlay is undefined behavior.
 // Therefore the RW layer is restored into the upperdir while the overlay is
-// not mounted: the runc plugin unmounts the container's rootfs before the
-// restore, populates its upperdir and mounts it again with the same options.
+// not mounted: the caller unmounts the container's rootfs before the restore,
+// populates its upperdir and mounts it again with the same options.
 package overlay
 
 import (
@@ -34,8 +34,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// RW-layer dump file names. This is the single source of truth: the runc
-// plugin's dump and restore reference these constants.
+// RW-layer dump file names, for whoever dumps and restores one.
 const (
 	DumpRWLayerManifestKey    = "rw-layer.manifest"
 	DumpRWLayerBatchFormatter = "rw-layer-%d.img"

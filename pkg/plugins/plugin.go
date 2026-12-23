@@ -21,7 +21,7 @@ var (
 // FormatFlag asks an external plugin's first binary for its checkpoint format: it prints one
 // number, raised in that component's own repository only when it starts writing something its
 // older releases cannot read. Lines after it may name facts of this machine that a restore
-// compares, one "name=value" each (the GPU driver's version, for the gpu plugin).
+// compares, one "name=value" each (a driver's version).
 const FormatFlag = "--checkpoint-format"
 
 type (

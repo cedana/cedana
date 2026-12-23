@@ -23,6 +23,7 @@ import (
 	"github.com/cedana/cedana/pkg/metrics"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/profiling"
+	"github.com/cedana/cedana/pkg/signing"
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/cedana/cedana/pkg/version"
 	"github.com/mdlayher/vsock"
@@ -95,9 +96,18 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 		gpu.KeepWarm(ctx, wg, pluginManager)
 	}
 
-	jobManager, err := job.NewManagerLazy(ctx, wg, host, pluginManager, gpuManager, database)
+	jobManager, err := job.NewManagerLazy(ctx, wg, host, pluginManager, gpu.Jobs{Manager: gpuManager}, database)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create job manager: %w", err)
+	}
+
+	if path := config.Global.Checkpoint.SigningKey; path != "" {
+		// Not fatal: restores go on, and a dump loads the key itself and fails without it
+		if created, err := signing.CreateKey(path); err != nil {
+			log.Ctx(ctx).Error().Err(err).Str("path", path).Msg("cannot sign checkpoints: every dump will fail")
+		} else if created {
+			log.Ctx(ctx).Info().Str("path", path).Str("public_key", path+".pub").Msg("created the checkpoint signing key; copy the public key to the nodes that restore, to where their checkpoint.trusted_keys says")
+		}
 	}
 
 	server = &Server{

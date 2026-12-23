@@ -275,14 +275,14 @@ func TestChecksWithoutGPU(t *testing.T) {
 	m := &ManagerSimple{plugins: installedGPU{}}
 
 	NVIDIA_GPUS = t.TempDir()
-	if c := m.Checks().List[0](t.Context())[0]; len(c.Errors) > 0 || c.Data != "no NVIDIA GPU on this node" {
+	if c := m.Checks()[0](t.Context())[0]; len(c.Errors) > 0 || c.Data != "no NVIDIA GPU on this node" {
 		t.Errorf("no GPU: %q %v", c.Data, c.Errors)
 	}
 
 	if err := os.Mkdir(filepath.Join(NVIDIA_GPUS, "0000:00:1e.0"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if c := m.Checks().List[0](t.Context())[0]; len(c.Errors) == 0 {
+	if c := m.Checks()[0](t.Context())[0]; len(c.Errors) == 0 {
 		t.Errorf("a GPU node with no controller binary passed: %q", c.Data)
 	}
 }

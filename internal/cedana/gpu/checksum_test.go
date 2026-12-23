@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"buf.build/gen/go/cedana/cedana-gpu/protocolbuffers/go/gpu"
-	"github.com/cedana/cedana/pkg/keys"
 )
 
 func TestCheckChecksum(t *testing.T) {
@@ -30,7 +29,7 @@ func TestCheckChecksum(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := context.WithValue(context.Background(), keys.GPU_EXPECTED_CHECKSUM_CONTEXT_KEY, tt.want)
+			ctx := context.WithValue(context.Background(), expectedChecksumKey, tt.want)
 			if err := checkChecksum(ctx, tt.verify); (err != nil) != tt.wantErr {
 				t.Fatalf("checkChecksum() error = %v, wantErr %v", err, tt.wantErr)
 			}

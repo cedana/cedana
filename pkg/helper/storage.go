@@ -152,7 +152,7 @@ func (h *Helper) scan(ctx context.Context, result *apiv1.StorageResult, answer f
 				log.Warn().Err(err).Str("path", path).Msg("skipping unreadable manifest")
 				return
 			}
-			// SECURITY: on SLURM the user who took a dump may have written its manifest, so where it is
+			// SECURITY: a dump taken without the daemon has its manifest from the user who took it, so where it is
 			// decides what it is of: neither another dump nor another checkpoint.
 			m.Path = strings.TrimSuffix(path, manifest.Suffix)
 			if id := m.GetLabels()[manifest.LabelCheckpoint]; !names(entry.GetName(), id) {
@@ -185,7 +185,7 @@ func (h *Helper) scan(ctx context.Context, result *apiv1.StorageResult, answer f
 }
 
 // names reports whether a dump's file is named by the checkpoint it says it is part of, as every
-// dump the spoke asks for is: <id>, and on Kubernetes <id>-<container>.
+// dump the spoke asks for is: <id>, or <id>-<task> where a workload has several.
 func names(file, id string) bool {
 	return id == "" || strings.HasPrefix(file, id+".") || strings.HasPrefix(file, id+"-")
 }
@@ -269,7 +269,7 @@ func addManifest(byID map[string]*apiv1.Checkpoint, node string, m *daemon.Manif
 	c.SetTasks(append(c.GetTasks(), apiv1.TaskCheckpoint_builder{
 		TaskId: labels[manifest.LabelTask], TaskName: labels[manifest.LabelTaskName], Node: on,
 		Path: m.GetPath(), StorageState: stored(tierOf(m.GetStorageTier())), StorageTier: tierOf(m.GetStorageTier()),
-		Checksum: manifest.GPUChecksum(m), SizeBytes: m.GetSize(), Gpu: m.GetParts()[manifest.PartGPU] != nil,
+		Checksum: manifest.Checksum(m), SizeBytes: m.GetSize(), Gpu: m.GetParts()["gpu"] != nil,
 	}.Build()))
 	return c
 }

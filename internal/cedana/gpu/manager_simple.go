@@ -10,7 +10,6 @@ import (
 	"buf.build/gen/go/cedana/cedana-gpu/protocolbuffers/go/gpu"
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/criu"
-	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/rs/zerolog/log"
@@ -104,7 +103,7 @@ func (m *ManagerSimple) Attach(ctx context.Context, pid <-chan uint32) (id strin
 
 		if ok {
 			var minors []int
-			if allocated, set := ctx.Value(keys.GPU_RUN_DEVICE_MINORS_CONTEXT_KEY).(*[]int); set {
+			if allocated, set := ctx.Value(RUN_DEVICE_MINORS_CONTEXT_KEY).(*[]int); set {
 				minors = *allocated
 			}
 			err = controller.Attach(context.WithoutCancel(ctx), controller.AttachedPID, minors...)
@@ -163,7 +162,7 @@ func (m *ManagerSimple) Sync(ctx context.Context) error {
 // Where the NVIDIA driver lists the node's GPUs, one entry each
 var NVIDIA_GPUS = "/proc/driver/nvidia/gpus"
 
-func (m *ManagerSimple) Checks() types.Checks {
+func (m *ManagerSimple) Checks() []types.Check {
 	check := func(ctx context.Context) []*daemon.HealthCheckComponent {
 		statusComponent := &daemon.HealthCheckComponent{Name: "status"}
 
@@ -189,10 +188,7 @@ func (m *ManagerSimple) Checks() types.Checks {
 		return m.controllers.Check(binary)(ctx)
 	}
 
-	return types.Checks{
-		Name: "gpu",
-		List: []types.Check{check},
-	}
+	return []types.Check{check}
 }
 
 func (m *ManagerSimple) CRIUCallback(id string) *criu.NotifyCallback {

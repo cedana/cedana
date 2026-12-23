@@ -24,7 +24,7 @@ const (
 	PHASE_STOP         = "stop"              // they don't: the dump was asked to end them
 	PHASE_NAMESPACES   = "namespace restore" // of the first process, with its mounts
 	PHASE_RESTORE      = "process restore"   // the processes, their memory and files
-	PHASE_POST_RESTORE = "post-restore"      // what the container needs before they run: cgroups, hooks, GPU state
+	PHASE_POST_RESTORE = "post-restore"      // what they need before they run: cgroups, hooks, plugins' state
 )
 
 // scripts are the notifications that end the phase before them, with the phase that begins while

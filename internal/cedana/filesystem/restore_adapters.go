@@ -14,7 +14,6 @@ import (
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/io"
-	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/signing"
 	"github.com/cedana/cedana/pkg/types"
@@ -128,12 +127,14 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 				err = fmt.Errorf("checkpoint %s is not a directory only root can change", imagesDirectory)
 			}
 			if err == nil {
-				// An incremental GPU checkpoint is restored on top of the ones before it, which
-				// stay where they were dumped: those are verified as well
-				signed, err = signing.VerifyChain(imagesDirectory, config.Global.Checkpoint.TrustedKeys, true, rootOnly)
+				// A checkpoint made on top of others is restored on top of them, where they were
+				// dumped: those are verified as well
+				signed, err = signing.VerifyChain(imagesDirectory, config.Global.Checkpoint.TrustedKeys, opts.Hasher, rootOnly)
 			}
 			if err == nil {
-				ctx = context.WithValue(ctx, keys.GPU_EXPECTED_FILES_CONTEXT_KEY, signed.GPUFiles)
+				if signed.Proof != "" {
+					opts.Hasher.Expect(signed.Proof)
+				}
 				log.Ctx(ctx).Info().Str("name", signed.Name).Str("host", signed.Host).Time("created", signed.Created).Msg("checkpoint signature verified")
 			} else if mode == "require" {
 				return nil, status.Errorf(codes.PermissionDenied, "refusing to restore: %v", err)

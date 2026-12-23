@@ -2,8 +2,7 @@
 // work the spoke sends, has its platform's Dumper dump the tasks on this node, and reports how it
 // went. It also does the spoke's work in checkpoint storage, sends the restores the node's runtime
 // reports, and serves the door through which the node reaches the spoke. Its
-// platforms are Kubernetes (cedana k8s setup), SLURM (cedana-slurm helper) and a single machine
-// (cedana machine helper).
+// platforms each fill in what is theirs: how their tasks are dumped, and how the node proves itself.
 package helper
 
 import (
@@ -14,9 +13,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"os"
-	"os/exec"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -79,11 +76,13 @@ type Helper struct {
 	// install's own.
 	Upgrade func(ctx context.Context, work *apiv1.ReleaseWork) error
 	Release func() string
+	// GPUs lists the node's GPUs, for its hello; none, without an error, on a node that has none.
+	// nil where they are not listed.
+	GPUs func(context.Context) ([]*apiv1.Gpu, error)
 
-	listGPUs       func(context.Context) ([]*apiv1.Gpu, error) // nvidiaGPUs when nil
-	send           func(*apiv1.NodeMessage) error              // of the stream held now, one message at a time; nil between streams
-	mu             sync.Mutex                                  // guards all below but telling; not held while sending
-	telling        sync.Mutex                                  // the spoke hears what the node can checkpoint in order; taken before mu
+	send           func(*apiv1.NodeMessage) error // of the stream held now, one message at a time; nil between streams
+	mu             sync.Mutex                     // guards all below but telling; not held while sending
+	telling        sync.Mutex                     // the spoke hears what the node can checkpoint in order; taken before mu
 	cancels        map[string]context.CancelCauseFunc
 	checkpointable []string // what the node last said it can checkpoint; nil when its platform does not say
 	seq            uint64   // of the last report
@@ -212,7 +211,7 @@ func (h *Helper) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error,
 	// listing on a new stream where an earlier page might have been lost.
 	storageCtx, stopStorage := context.WithCancel(ctx)
 	defer stopStorage()
-	if len(hello.GetGpus()) == 0 {
+	if h.GPUs != nil && len(hello.GetGpus()) == 0 {
 		go h.tellGPUs(storageCtx, GPUS_AGAIN)
 	}
 	for _, msg := range again {
@@ -263,13 +262,12 @@ func (h *Helper) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error,
 	}
 }
 
-// gpus are the node's NVIDIA GPUs, none when its driver doesn't answer.
+// gpus are the node's GPUs, none when they can't be listed.
 func (h *Helper) gpus(ctx context.Context) []*apiv1.Gpu {
-	list := h.listGPUs
-	if list == nil {
-		list = nvidiaGPUs
+	if h.GPUs == nil {
+		return nil
 	}
-	gpus, err := list(ctx)
+	gpus, err := h.GPUs(ctx)
 	if err != nil {
 		log.Warn().Err(err).Msg("could not list the node's GPUs")
 	}
@@ -295,37 +293,6 @@ func (h *Helper) tellGPUs(ctx context.Context, every time.Duration) {
 		}
 		return
 	}
-}
-
-// nvidiaGPUs lists the GPUs nvidia-smi shows; none on a node without it.
-func nvidiaGPUs(ctx context.Context) ([]*apiv1.Gpu, error) {
-	if _, err := exec.LookPath("nvidia-smi"); err != nil {
-		return nil, nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "nvidia-smi", "--query-gpu=name,memory.total,uuid", "--format=csv,noheader,nounits").Output()
-	if err != nil {
-		return nil, fmt.Errorf("nvidia-smi: %w", err)
-	}
-	return parseGPUs(string(out)), nil
-}
-
-// parseGPUs reads nvidia-smi's "name, MiB, uuid" lines. One without a memory size is left out: the
-// spoke then counts the node as unmetered instead of metering it as nothing.
-func parseGPUs(out string) (gpus []*apiv1.Gpu) {
-	for line := range strings.Lines(out) {
-		f := strings.Split(line, ",")
-		if len(f) != 3 {
-			continue
-		}
-		mib, err := strconv.ParseInt(strings.TrimSpace(f[1]), 10, 64)
-		if err != nil || mib <= 0 {
-			continue
-		}
-		gpus = append(gpus, apiv1.Gpu_builder{Model: strings.TrimSpace(f[0]), MemoryBytes: mib << 20, Uuid: strings.TrimSpace(f[2])}.Build())
-	}
-	return gpus
 }
 
 // hello is what the node says of itself to the spoke.
@@ -367,7 +334,7 @@ func (h *Helper) upgrade(ctx context.Context, work *apiv1.ReleaseWork) {
 }
 
 // SetCheckpointable tells the spoke which workloads on this node it can checkpoint, where the node
-// is what knows (on SLURM, the jobs submitted with --cedana). It is told again on each new stream.
+// is what knows. It is told again on each new stream.
 func (h *Helper) SetCheckpointable(workloadIDs []string) {
 	slices.Sort(workloadIDs)
 	h.telling.Lock()

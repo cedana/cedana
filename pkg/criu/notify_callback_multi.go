@@ -68,7 +68,7 @@ func (n NotifyCallbackMulti) InitializeRestore(ctx context.Context, opts *criu.C
 }
 
 // Every callback is finalized, even after one fails: a callback left out keeps what it
-// holds, such as the GPU controller's termination lock.
+// holds.
 func (n NotifyCallbackMulti) FinalizeDump(ctx context.Context, opts *criu.CriuOpts, dumpErr error) error {
 	var errs error
 	for i := len(n.callbacks) - 1; i >= 0; i-- {

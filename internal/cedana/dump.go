@@ -38,6 +38,7 @@ func (s *Server) Dump(ctx context.Context, req *daemon.DumpReq) (*daemon.DumpRes
 		validation.ValidateDumpRequest,
 		criu.SeizeTogetherForDump,
 
+		gpu.HashFiles[daemon.DumpReq, daemon.DumpResp],
 		pluginDumpStorage,    // detects and plugs in the storage to use
 		pluginDumpMiddleware, // middleware from plugins
 
@@ -89,6 +90,7 @@ func (s *Cedana) Dump(req *daemon.DumpReq) (*daemon.DumpResp, error) {
 		defaults.FillMissingDumpDefaults,
 		validation.ValidateDumpRequest,
 
+		gpu.HashFiles[daemon.DumpReq, daemon.DumpResp],
 		pluginDumpStorage,    // detects and plugs in the storage to use
 		pluginDumpMiddleware, // middleware from plugins
 
@@ -215,7 +217,7 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 			filesystem = streamer.DumpFilesystem(streams)
 		}
 
-		stored := &types.Stored{}
+		stored := &types.Stored{Parts: map[string]map[string]string{}}
 		opts.Stored = stored
 		paths := len(resp.Paths)
 
@@ -230,7 +232,7 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 			if err != nil {
 				return err
 			}
-			return manifest.Write(ctx, storage, manifest.New(req, resp, resp.Paths[paths], stored.Size, installed))
+			return manifest.Write(ctx, storage, manifest.New(req, resp, resp.Paths[paths], stored.Size, stored.Parts, installed))
 		}
 
 		// An async dump returns before storage is done, so it reports no storage metrics: the

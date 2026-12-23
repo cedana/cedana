@@ -48,7 +48,7 @@ func SetupIO[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[REQ, RE
 			if openErr != nil {
 				return nil, status.Errorf(codes.Internal, "failed to open log file: %v", openErr)
 			}
-			// Closed once the job exits, as a runtime that copies its output (containerd)
+			// Closed once the job exits, as a runtime that copies its output
 			// writes to it until then
 			defer func() {
 				if err != nil {

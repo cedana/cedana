@@ -12,11 +12,9 @@ import (
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
-	"github.com/cedana/cedana/internal/cedana/gpu"
 	"github.com/cedana/cedana/pkg/config"
 	criu_client "github.com/cedana/cedana/pkg/criu"
 	"github.com/cedana/cedana/pkg/io"
-	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/signing"
 	"github.com/cedana/cedana/pkg/types"
@@ -106,10 +104,6 @@ func DumpFilesystem(next types.Dump) types.Dump {
 		// to the dump directory
 		opts.DumpFs = afero.NewBasePathFs(afero.NewOsFs(), imagesDirectory)
 
-		// The GPU dump's checksum says which files the plugin hashed itself
-		gpuDump := &gpu.DumpChecksum{}
-		ctx = context.WithValue(ctx, keys.GPU_DUMP_CHECKSUM_CONTEXT_KEY, gpuDump)
-
 		// Loaded before anything is dumped: a key that is missing or unusable fails here,
 		// with the process untouched
 		var key *signing.SigningKey
@@ -124,12 +118,13 @@ func DumpFilesystem(next types.Dump) types.Dump {
 			if key == nil {
 				return nil
 			}
-			// The job's user owns what its GPU controller wrote. A restore verifies only a
-			// checkpoint that nobody but root can change after its signature is checked.
+			// What ran as the job's user while it was dumped wrote files as that user. A restore
+			// verifies only a checkpoint that nobody but root can change after its signature is
+			// checked.
 			if err := makeRootOnly(imagesDirectory); err != nil {
 				return fmt.Errorf("failed to give checkpoint to root: %w", err)
 			}
-			if err := key.Sign(imagesDirectory, req.Name, gpuDump.Wait()); err != nil {
+			if err := key.Sign(imagesDirectory, req.Name, opts.Hasher); err != nil {
 				return fmt.Errorf("failed to sign checkpoint: %w", err)
 			}
 			return nil

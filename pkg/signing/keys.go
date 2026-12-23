@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,24 +19,49 @@ import (
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
 )
 
-// GenerateKey writes a new private key to path (hex seed, owner-only) and its public key to
-// path.pub (base64), and returns the key's ID.
-func GenerateKey(path string) (string, error) {
+// CreateKey makes a new key pair, unless there is a private key at path already: the private key
+// at path, for its owner only, and the public key at path.pub. It returns whether it did.
+//
+// Several nodes may do it for the same path at once: one pair is kept, and complete from the
+// moment anyone sees it. A public key left without its private one is an error: the private key is
+// lost or out of reach, and checkpoints signed with it still need that public key.
+func CreateKey(path string) (created bool, err error) {
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		_, err = LoadSigningKey(path)
+		return false, err
+	}
+	public := path + ".pub"
+	if _, err := os.Lstat(public); err == nil {
+		if _, err := LoadSigningKey(path); err != nil { // both may have been made just now
+			return false, fmt.Errorf("%w, though its public key is at %s: bring it back, or remove that public key for a new pair", err, public)
+		}
+		return false, nil
+	}
+
 	var seed [mldsa65.SeedSize]byte
 	if _, err := rand.Read(seed[:]); err != nil {
-		return "", err
+		return false, err
+	}
+	private, err := os.CreateTemp(filepath.Dir(path), ".signing-key-") // only its owner can open it
+	if err != nil {
+		return false, err
+	}
+	defer os.Remove(private.Name())
+	_, err = private.WriteString(hex.EncodeToString(seed[:]) + "\n")
+	if err = errors.Join(err, private.Sync(), private.Close()); err != nil {
+		return false, err
+	}
+	if err := os.Link(private.Name(), path); errors.Is(err, fs.ErrExist) {
+		_, err = LoadSigningKey(path)
+		return false, err
+	} else if err != nil {
+		return false, err
 	}
 	pk, _ := mldsa65.NewKeyFromSeed(&seed)
-	private, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return "", err
+	if err := writeNew(public, []byte(base64.StdEncoding.EncodeToString(pk.Bytes())+"\n")); err != nil {
+		return false, errors.Join(err, os.Remove(path))
 	}
-	_, err = private.WriteString(hex.EncodeToString(seed[:]) + "\n")
-	if err = errors.Join(err, private.Close()); err != nil {
-		return "", err
-	}
-	public := base64.StdEncoding.EncodeToString(pk.Bytes()) + "\n"
-	return KeyID(pk), os.WriteFile(path+".pub", []byte(public), 0o644)
+	return true, nil
 }
 
 func KeyID(pk *mldsa65.PublicKey) string {

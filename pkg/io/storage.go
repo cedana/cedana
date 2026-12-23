@@ -33,7 +33,7 @@ const (
 )
 
 // Storage metrics every storage reports, by name. A storage plugin's own are prefixed with its
-// name, such as "csx.failed_writes".
+// name, such as "<plugin>.failed_writes".
 const (
 	MetricBytesWritten  = "bytes_written"
 	MetricUploadSeconds = "upload_seconds"

@@ -17,7 +17,6 @@ import (
 	"buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
-	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
@@ -81,11 +80,11 @@ func Restore(gpus Manager) types.Adapter[types.Restore] {
 			if err = ShareWithJob(id, req.GetType(), uid, gid); err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to give the GPU controller's shared memory to the job: %v", err)
 			}
-			ctx = context.WithValue(ctx, keys.GPU_ID_CONTEXT_KEY, id)
+			ctx = context.WithValue(ctx, ID_CONTEXT_KEY, id)
 
 			var checksum string
-			ctx = context.WithValue(ctx, keys.GPU_CHECKSUM_CONTEXT_KEY, &checksum)
-			ctx = context.WithValue(ctx, keys.GPU_EXPECTED_CHECKSUM_CONTEXT_KEY, req.GetChecksum())
+			ctx = context.WithValue(ctx, checksumKey, &checksum)
+			ctx = context.WithValue(ctx, expectedChecksumKey, req.GetChecksum())
 
 			code, err = next(ctx, opts, resp, req)
 			if err != nil {
@@ -140,7 +139,7 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 		}
 		opts.InheritFdMap[key] = fd
 
-		id, ok := ctx.Value(keys.GPU_ID_CONTEXT_KEY).(string)
+		id, ok := ctx.Value(ID_CONTEXT_KEY).(string)
 		if !ok {
 			return nil, status.Errorf(codes.Internal, "failed to get GPU ID from context")
 		}
@@ -346,7 +345,7 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 			return nil, err
 		}
 
-		ctx = context.WithValue(ctx, keys.GPU_LOG_DIR_CONTEXT_KEY, logDir)
+		ctx = context.WithValue(ctx, LOG_DIR_CONTEXT_KEY, logDir)
 
 		return next(ctx, opts, resp, req)
 	}
@@ -389,7 +388,7 @@ func AddMountsForRestore(next types.Restore) types.Restore {
 // Each plugin must implement its own support for restoring GPU interception.
 func InterceptionRestore(next types.Restore) types.Restore {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req *daemon.RestoreReq) (code func() <-chan int, err error) {
-		id, ok := ctx.Value(keys.GPU_ID_CONTEXT_KEY).(string)
+		id, ok := ctx.Value(ID_CONTEXT_KEY).(string)
 		if !ok {
 			return nil, status.Errorf(codes.Internal, "failed to get GPU ID from context")
 		}
@@ -404,7 +403,7 @@ func InterceptionRestore(next types.Restore) types.Restore {
 			return nil, status.Errorf(codes.Internal, "failed to ensure GPU log dir: %v", err)
 		}
 
-		ctx = context.WithValue(ctx, keys.GPU_LOG_DIR_CONTEXT_KEY, logDir)
+		ctx = context.WithValue(ctx, LOG_DIR_CONTEXT_KEY, logDir)
 
 		t := req.GetType()
 		switch t {

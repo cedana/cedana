@@ -14,9 +14,7 @@ import (
 	"path/filepath"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
-	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
-	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
@@ -49,7 +47,7 @@ func Attach(gpus Manager) types.Adapter[types.Run] {
 			var id string
 
 			// Filled by the plugin's GPU interception below, read by the attach once the PID is sent
-			ctx = context.WithValue(ctx, keys.GPU_RUN_DEVICE_MINORS_CONTEXT_KEY, &[]int{})
+			ctx = context.WithValue(ctx, RUN_DEVICE_MINORS_CONTEXT_KEY, &[]int{})
 
 			if req.GPUID != "" {
 				id = req.GPUID
@@ -66,7 +64,7 @@ func Attach(gpus Manager) types.Adapter[types.Run] {
 			if err = ShareWithJob(id, req.GetType(), req.UID, req.GID); err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to give the GPU controller's shared memory to the job: %v", err)
 			}
-			ctx = context.WithValue(ctx, keys.GPU_ID_CONTEXT_KEY, id)
+			ctx = context.WithValue(ctx, ID_CONTEXT_KEY, id)
 
 			code, err = next(ctx, opts, resp, req)
 			if err != nil {
@@ -90,7 +88,7 @@ func Attach(gpus Manager) types.Adapter[types.Run] {
 // Each plugin must implement its own support for GPU interception.
 func Interception(next types.Run) types.Run {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.RunResp, req *daemon.RunReq) (code func() <-chan int, err error) {
-		id, ok := ctx.Value(keys.GPU_ID_CONTEXT_KEY).(string)
+		id, ok := ctx.Value(ID_CONTEXT_KEY).(string)
 		if !ok {
 			if req.GPUID != "" {
 				id = req.GPUID
@@ -98,7 +96,7 @@ func Interception(next types.Run) types.Run {
 				return nil, status.Errorf(codes.Internal, "failed to get GPU ID from context")
 			}
 		}
-		ctx = context.WithValue(ctx, keys.GPU_ID_CONTEXT_KEY, id)
+		ctx = context.WithValue(ctx, ID_CONTEXT_KEY, id)
 
 		plugin := opts.Plugins.Get("gpu")
 		if !plugin.IsInstalled() {
@@ -110,7 +108,7 @@ func Interception(next types.Run) types.Run {
 			return nil, status.Errorf(codes.Internal, "failed to ensure GPU log dir: %v", err)
 		}
 
-		ctx = context.WithValue(ctx, keys.GPU_LOG_DIR_CONTEXT_KEY, logDir)
+		ctx = context.WithValue(ctx, LOG_DIR_CONTEXT_KEY, logDir)
 
 		t := req.GetType()
 		switch t {
@@ -140,7 +138,7 @@ func Interception(next types.Run) types.Run {
 // Each plugin must implement its own support for GPU tracing.
 func Tracing(next types.Run) types.Run {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.RunResp, req *daemon.RunReq) (code func() <-chan int, err error) {
-		id, ok := ctx.Value(keys.GPU_ID_CONTEXT_KEY).(string) // Try to use existing ID
+		id, ok := ctx.Value(ID_CONTEXT_KEY).(string) // Try to use existing ID
 		if !ok {
 			if req.GPUID != "" {
 				id = req.GPUID
@@ -148,7 +146,7 @@ func Tracing(next types.Run) types.Run {
 				id = uuid.New().String()
 			}
 		}
-		ctx = context.WithValue(ctx, keys.GPU_ID_CONTEXT_KEY, id)
+		ctx = context.WithValue(ctx, ID_CONTEXT_KEY, id)
 
 		plugin := opts.Plugins.Get("gpu/tracer")
 		if !plugin.IsInstalled() {
@@ -160,7 +158,7 @@ func Tracing(next types.Run) types.Run {
 			return nil, status.Errorf(codes.Internal, "failed to ensure GPU log dir: %v", err)
 		}
 
-		ctx = context.WithValue(ctx, keys.GPU_LOG_DIR_CONTEXT_KEY, logDir)
+		ctx = context.WithValue(ctx, LOG_DIR_CONTEXT_KEY, logDir)
 
 		t := req.GetType()
 		switch t {
@@ -189,11 +187,11 @@ func Tracing(next types.Run) types.Run {
 // Adapter that adds GPU interception to a process
 func ProcessInterception(next types.Run) types.Run {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.RunResp, req *daemon.RunReq) (code func() <-chan int, err error) {
-		id, ok := ctx.Value(keys.GPU_ID_CONTEXT_KEY).(string)
+		id, ok := ctx.Value(ID_CONTEXT_KEY).(string)
 		if !ok {
 			return nil, status.Errorf(codes.Internal, "failed to get GPU ID from context")
 		}
-		logDir, ok := ctx.Value(keys.GPU_LOG_DIR_CONTEXT_KEY).(string)
+		logDir, ok := ctx.Value(LOG_DIR_CONTEXT_KEY).(string)
 		if !ok {
 			return nil, status.Errorf(codes.Internal, "failed to get GPU log dir from context")
 		}
@@ -212,7 +210,7 @@ func ProcessInterception(next types.Run) types.Run {
 		req.Env = append(req.Env, "CEDANA_GPU_ID="+id)
 		req.Env = append(req.Env, "CEDANA_GPU_LOG_DIR="+logDir)
 		req.Env = append(req.Env, fmt.Sprintf("LD_PRELOAD=%s:%s", libSymlink, utils.Getenv(req.Env, "LD_PRELOAD")))
-		req.Env = append(req.Env, config.GPUClientEnv(req.Env)...)
+		req.Env = append(req.Env, ClientEnv(req.Env)...)
 
 		return next(ctx, opts, resp, req)
 	}
@@ -221,11 +219,11 @@ func ProcessInterception(next types.Run) types.Run {
 // Adapter that adds GPU tracing to a process
 func ProcessTracing(next types.Run) types.Run {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.RunResp, req *daemon.RunReq) (code func() <-chan int, err error) {
-		id, ok := ctx.Value(keys.GPU_ID_CONTEXT_KEY).(string)
+		id, ok := ctx.Value(ID_CONTEXT_KEY).(string)
 		if !ok {
 			return nil, status.Errorf(codes.Internal, "failed to get GPU ID from context")
 		}
-		logDir, ok := ctx.Value(keys.GPU_LOG_DIR_CONTEXT_KEY).(string)
+		logDir, ok := ctx.Value(LOG_DIR_CONTEXT_KEY).(string)
 		if !ok {
 			return nil, status.Errorf(codes.Internal, "failed to get GPU log dir from context")
 		}

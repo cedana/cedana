@@ -14,7 +14,6 @@ import (
 const DEFAULT_LOG_PATH_FORMATTER string = "/var/log/cedana-output-%s.log"
 
 // Adapter that manages the job state.
-// Also attaches GPU support to the job, if requested.
 // Allows management of existing processes as well (not started by the daemon).
 func Manage(jobs Manager) types.Adapter[types.Run] {
 	return func(next types.Run) types.Run {

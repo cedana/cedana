@@ -32,7 +32,7 @@ type Report struct {
 	StartedAt  time.Time `json:"startedAt"`
 	DurationMs int64     `json:"durationMs"`
 	Bytes      int64     `json:"bytes,omitempty"` // read from the dump
-	// What ran the restore, as its log's service: cedana-oci-runtime, cedana-slurm-task
+	// What ran the restore, as its log's service
 	Service string          `json:"service,omitempty"`
 	Profile *profiling.Data `json:"profile,omitempty"` // cedana's of the restore (--profiling-path)
 }

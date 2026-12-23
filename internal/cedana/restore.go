@@ -35,6 +35,7 @@ func (s *Server) Restore(ctx context.Context, req *daemon.RestoreReq) (*daemon.R
 		validation.ValidateRestoreRequest,
 		process.WritePIDFileForRestore,
 
+		gpu.HashFiles[daemon.RestoreReq, daemon.RestoreResp],
 		pluginRestoreStorage, // detects and plugs in the storage to use
 
 		process.ReloadProcessStateForRestore,
@@ -90,6 +91,7 @@ func (s *Cedana) Restore(req *daemon.RestoreReq) (exitCode <-chan int, resp *dae
 		validation.ValidateRestoreRequest,
 		process.WritePIDFileForRestore,
 
+		gpu.HashFiles[daemon.RestoreReq, daemon.RestoreResp],
 		pluginRestoreStorage, // detects and plugs in the storage to use
 
 		process.ReloadProcessStateForRestore,
@@ -192,7 +194,7 @@ func pluginRestoreStorage(next types.Restore) types.Restore {
 		if err != nil {
 			return nil, status.Error(codes.Internal, err.Error())
 		}
-		blocks, warnings := manifest.Check(m, manifest.Machine(installed))
+		blocks, warnings := manifest.Check(m, manifest.Machine(installed), partRules)
 		if len(blocks) > 0 {
 			return nil, status.Errorf(codes.FailedPrecondition, "cannot restore %s: %s", dir, strings.Join(blocks, "; "))
 		}

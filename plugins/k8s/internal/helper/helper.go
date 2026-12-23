@@ -16,6 +16,7 @@ import (
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/plugins/k8s"
 	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
 	"buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	"github.com/cedana/cedana/internal/cedana/gpu"
 	"github.com/cedana/cedana/pkg/barrier"
 	"github.com/cedana/cedana/pkg/client"
 	"github.com/cedana/cedana/pkg/helper"
@@ -84,7 +85,7 @@ func New(cedana *client.Client, containerdAddress string) (*helper.Helper, error
 func newHelper(d Daemon, node string, pods *Pods) *helper.Helper {
 	return &helper.Helper{
 		Daemon: d, Node: node, Dumper: pods, Credentials: podToken{},
-		RestoreReports: filepath.Join(HOST_ROOT, restorereport.Dir),
+		RestoreReports: filepath.Join(HOST_ROOT, restorereport.Dir), GPUs: gpu.Devices,
 	}
 }
 

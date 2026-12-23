@@ -18,7 +18,7 @@ const (
 	LOG_TIME_FORMAT             = time.TimeOnly
 	LOG_CALLER_SKIP             = 3 // stack frame depth
 
-	SERVICE_FIELD = "service.name" // Logs another service's lines as that service, e.g. cedana-gpu
+	SERVICE_FIELD = "service.name" // Logs another service's lines as that service, e.g. a plugin's controller
 	TIME_FIELD    = "logged.at"    // When that service wrote the line, if it says
 )
 
@@ -51,7 +51,7 @@ func (h LineInfoHook) Run(e *zerolog.Event, l zerolog.Level, msg string) {
 }
 
 // Unfiltered returns the logger without the daemon's log level, for logs of programs
-// with their own log level (CRIU, streamer, GPU), whose details we log at trace.
+// with their own log level (CRIU, plugins' processes), whose details we log at trace.
 // Stays off if logging is disabled.
 func Unfiltered(logger zerolog.Logger) zerolog.Logger {
 	if Level == zerolog.Disabled {

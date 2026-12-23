@@ -12,6 +12,7 @@ import (
 	"github.com/cedana/cedana/pkg/criu"
 	cedana_io "github.com/cedana/cedana/pkg/io"
 	"github.com/cedana/cedana/pkg/plugins"
+	"github.com/cedana/cedana/pkg/signing"
 	"github.com/spf13/afero"
 )
 
@@ -26,7 +27,8 @@ type (
 		Lifetime     context.Context
 		Storage      cedana_io.Storage // Direct R/W access to underlying storage of the dump (use DumpFs instead)
 		DumpFs       afero.Fs          // Full filesystem to use for any dump/restore operations
-		Stored       *Stored           // What the dump filesystem stored, for the manifest
+		Stored       *Stored           // What the dump stored, for the manifest
+		Hasher       signing.Hasher    // Hashes the files of a signed checkpoint that a plugin writes; nil if none does
 		FdStore      *sync.Map
 		Serverless   bool // Whether the operation is being performed in serverless mode
 
@@ -39,9 +41,12 @@ type (
 		InheritFdMap map[string]int32
 	}
 
-	// Stored is filled in by the dump filesystem adapter.
+	// Stored is filled in by the adapters that write the dump.
 	Stored struct {
 		Size int64 // bytes, before compression; 0 when not known
+		// The parts of the dump that plugins released on their own wrote, by plugin, each with
+		// what the plugin reports of it (see manifest.New)
+		Parts map[string]map[string]string
 		// Set before the dump when storing outlives the request. Receives the result once.
 		Done chan error
 	}

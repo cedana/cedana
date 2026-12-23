@@ -3,7 +3,7 @@ package gpu
 import (
 	"context"
 
-	"github.com/cedana/cedana/pkg/keys"
+	"github.com/cedana/cedana/internal/cedana/gpu"
 	"github.com/cedana/cedana/pkg/types"
 	containerd_keys "github.com/cedana/cedana/plugins/containerd/pkg/keys"
 	"github.com/containerd/containerd"
@@ -23,7 +23,7 @@ func Interception[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[RE
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to get spec from container: %v", err)
 		}
-		id, ok := ctx.Value(keys.GPU_ID_CONTEXT_KEY).(string)
+		id, ok := ctx.Value(gpu.ID_CONTEXT_KEY).(string)
 		if !ok {
 			return nil, status.Errorf(codes.Internal, "failed to get GPU ID from context")
 		}
@@ -55,7 +55,7 @@ func Tracing[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[REQ, RE
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to get spec from container: %v", err)
 		}
-		id, ok := ctx.Value(keys.GPU_ID_CONTEXT_KEY).(string)
+		id, ok := ctx.Value(gpu.ID_CONTEXT_KEY).(string)
 		if !ok {
 			return nil, status.Errorf(codes.Internal, "failed to get GPU ID from context")
 		}

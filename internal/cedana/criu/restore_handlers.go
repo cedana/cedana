@@ -102,10 +102,9 @@ func Restore(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req
 	var exitCode chan int
 	var reaper bool
 
-	// Use existing exit code channel if available. For e.g. the runc plugin handles
-	// reaping restored containers on it's own, to correctly handle signal forwarding etc.
-	// so it creates an exit code handler earlier in the chain. So, the runc plugin
-	// is considered a reaper and we don't try to reap here.
+	// Use existing exit code channel if available. A plugin that reaps
+	// what it restores itself, to forward signals correctly etc., creates one earlier in the
+	// chain: we don't try to reap here then.
 	exitCode, reaper = ctx.Value(keys.EXIT_CODE_CHANNEL_CONTEXT_KEY).(chan int)
 	if !reaper {
 		exitCode = make(chan int, 1)

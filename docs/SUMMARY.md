@@ -44,8 +44,6 @@
   - [cedana attach](references/cli/cedana_attach.md)
   - [cedana check](references/cli/cedana_check.md)
   - [cedana checkpoint](references/cli/cedana_checkpoint.md)
-  - [cedana checkpoint keygen](references/cli/cedana_checkpoint_keygen.md)
-  - [cedana checkpoint verify](references/cli/cedana_checkpoint_verify.md)
   - [cedana checkpoints](references/cli/cedana_checkpoints.md)
   - [cedana completion](references/cli/cedana_completion.md)
   - [cedana completion bash](references/cli/cedana_completion_bash.md)

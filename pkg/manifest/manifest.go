@@ -26,15 +26,16 @@ func Path(dump string) string {
 	return strings.TrimRight(dump, "/") + Suffix
 }
 
-// New describes a finished dump.
-func New(req *daemon.DumpReq, resp *daemon.DumpResp, path string, size int64, installed []plugins.Plugin) *daemon.Manifest {
+// New describes a finished dump. parts are what plugins released on their own wrote of it, by
+// plugin, each with what it reports of its part.
+func New(req *daemon.DumpReq, resp *daemon.DumpResp, path string, size int64, parts map[string]map[string]string, installed []plugins.Plugin) *daemon.Manifest {
 	return &daemon.Manifest{
 		Name:        req.GetName(),
 		Path:        path,
 		Type:        req.GetType(),
 		CreatedAt:   time.Now().Unix(),
 		Size:        size,
-		Parts:       written(req, resp, path, installed),
+		Parts:       written(req, path, parts, installed),
 		Labels:      req.GetLabels(),
 		StorageTier: resp.GetStorageTier(),
 	}
@@ -50,7 +51,7 @@ func Write(ctx context.Context, storage cedana_io.Storage, m *daemon.Manifest) (
 	if !strings.Contains(path, "://") { // the local filesystem
 		// Beside it first: a write that fails (a full disk) must not leave half a manifest
 		// where a whole one was. Other storage replaces an object only once it has all of it,
-		// and names its files itself (CSX), so it can't be renamed with os.Rename.
+		// and names its files itself, so it can't be renamed with os.Rename.
 		to += ".tmp"
 	}
 	file, err := storage.Create(ctx, to)

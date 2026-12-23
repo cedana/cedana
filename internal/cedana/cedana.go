@@ -6,12 +6,14 @@ import (
 	"sync"
 
 	"github.com/cedana/cedana/internal/cedana/gpu"
+	"github.com/cedana/cedana/internal/cedana/streamer"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/logging"
 	"github.com/cedana/cedana/pkg/metrics"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/profiling"
+	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/version"
 )
 
@@ -67,6 +69,17 @@ func New(ctx context.Context, description ...any) (*Cedana, error) {
 		cancel:   cancel,
 		profile:  profile,
 	}, nil
+}
+
+// partRules are how what a plugin reports of its part of a dump must relate to this machine
+var partRules = gpu.PartRules
+
+// externalChecks are the health checks of the plugins released on their own, by plugin. Those
+// loaded as Go plugins export theirs (features.HealthChecks).
+func (c *Cedana) externalChecks() map[string][]types.Check {
+	checks := gpu.Checks(c.gpus, c.plugins)
+	checks["streamer"] = streamer.Checks(c.plugins)
+	return checks
 }
 
 // Profile ends the operation, whose trace is then complete, and returns its profile. What it

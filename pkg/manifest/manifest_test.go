@@ -22,17 +22,17 @@ func TestWriteThenRead(t *testing.T) {
 	}
 
 	req := &daemon.DumpReq{Name: "job", Type: "runc", Labels: map[string]string{"cedana.ai/checkpoint": "c1", LabelStreams: "img-0,img-1"}}
-	resp := &daemon.DumpResp{Checksum: "sha256:ab", State: &daemon.ProcessState{GPUEnabled: true}}
+	wrote := map[string]map[string]string{"streamer": nil, "gpu": {FactChecksum: "sha256:ab", FactParent: ""}}
 	installed := []plugins.Plugin{
 		{Name: "runc", Type: plugins.SUPPORTED, Version: "v1.2.3", Status: plugins.INSTALLED},
 		{Name: "criu", Type: plugins.EXTERNAL, Version: "v4.1", Status: plugins.INSTALLED},
 		{Name: "streamer", Type: plugins.EXTERNAL, Version: "v0.1", Status: plugins.INSTALLED},
 		{Name: "oci-runtime", Type: plugins.EXTERNAL, Version: "v0.2", Status: plugins.INSTALLED}, // writes no part of a dump
-		{Name: "gpu", Type: plugins.EXTERNAL, Version: "v9", Format: 1, Facts: map[string]string{FactGPUDriver: "580.159.04", FactCUDA: "13.0"}, Status: plugins.INSTALLED},
+		{Name: "gpu", Type: plugins.EXTERNAL, Version: "v9", Format: 1, Facts: map[string]string{"cuda.version": "13.0"}, Status: plugins.INSTALLED},
 		{Name: "storage/s3", Type: plugins.SUPPORTED, Version: "v1", Status: plugins.INSTALLED}, // on the machine, not needed by this dump
 		{Name: "crun", Type: plugins.SUPPORTED, Version: "v1", Status: plugins.AVAILABLE},
 	}
-	if err := Write(ctx, storage, New(req, resp, dump, 42, installed)); err != nil {
+	if err := Write(ctx, storage, New(req, &daemon.DumpResp{}, dump, 42, wrote, installed)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -40,22 +40,22 @@ func TestWriteThenRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Name != "job" || m.Path != dump || m.Size != 42 || GPUChecksum(m) != "sha256:ab" {
+	if m.Name != "job" || m.Path != dump || m.Size != 42 || Checksum(m) != "sha256:ab" {
 		t.Errorf("manifest = %v", m)
 	}
 	if m.Labels["cedana.ai/checkpoint"] != "c1" {
 		t.Errorf("labels = %v", m.Labels)
 	}
-	if len(m.Parts) != 4 || m.Parts[PartStreamer].GetVersion() != "v0.1" || m.Parts[PartCRIU] == nil || m.Parts[PartCedana].GetFacts()[FactArch] == nil ||
+	if len(m.Parts) != 4 || m.Parts["streamer"].GetVersion() != "v0.1" || m.Parts[PartCRIU] == nil || m.Parts[PartCedana].GetFacts()[FactArch] == nil ||
 		m.Parts[PartCedana].GetFormat() != Format || !slices.Equal(m.Parts[PartCedana].GetFacts()[FactPlugins].GetValues(), []string{"runc"}) ||
-		m.Parts[PartGPU].GetFacts()[FactCUDA].GetValues()[0] != "13.0" || m.Parts[PartGPU].GetFacts()[FactGPUDriver] == nil {
+		m.Parts["gpu"].GetFacts()["cuda.version"].GetValues()[0] != "13.0" || m.Parts["gpu"].GetFacts()[FactParent] != nil {
 		t.Errorf("parts = %v, want cedana with the plugin of the dump's type, criu, gpu and streamer", m.Parts)
 	}
 	machine := Machine(installed)
 	if got := machine[PartCedana].GetFacts()[FactPlugins].GetValues(); !slices.Equal(got, []string{"runc", "storage/s3"}) || machine["runc"] != nil || machine["oci-runtime"].GetVersion() != "v0.2" {
 		t.Errorf("machine = %v, want cedana with its installed plugins, and each component released on its own", machine)
 	}
-	if blocks, warnings := Check(m, Machine(installed)); len(blocks)+len(warnings) != 0 {
+	if blocks, warnings := Check(m, Machine(installed), nil); len(blocks)+len(warnings) != 0 {
 		t.Errorf("a dump just written cannot be restored here: %v %v", blocks, warnings)
 	}
 }
@@ -66,10 +66,14 @@ func TestCheck(t *testing.T) {
 		return &daemon.Part{Format: format, Version: release, Facts: facts}
 	}
 	machine := map[string]*daemon.Part{
-		PartCedana:   part(6, "v1.0.0", map[string]*daemon.Fact{FactArch: fact("amd64"), FactKernel: fact("6.8.0-1018-aws"), FactPlugins: fact("containerd", "runc")}),
-		PartCRIU:     part(6, "v4.1.2", nil),
-		PartGPU:      part(6, "v0.6.1", map[string]*daemon.Fact{FactGPUDriver: fact("570.86.15"), FactCUDA: fact("13.0")}),
-		PartStreamer: part(0, "v0.1.0", nil), // does not say its format
+		PartCedana: part(6, "v1.0.0", map[string]*daemon.Fact{FactArch: fact("amd64"), FactKernel: fact("6.8.0-1018-aws"), FactPlugins: fact("containerd", "runc")}),
+		PartCRIU:   part(6, "v4.1.2", nil),
+		"gpu":      part(6, "v0.6.1", map[string]*daemon.Fact{"driver": fact("570.86.15"), "runtime": fact("13.0")}),
+		"streamer": part(0, "v0.1.0", nil), // does not say its format
+	}
+	plugin := []Rule{
+		{Part: "gpu", Fact: "driver", Holds: SameMajor},
+		{Part: "gpu", Fact: "runtime", Holds: NotNewer},
 	}
 	dump := func(name string, format uint32, release string, facts map[string]*daemon.Fact) map[string]*daemon.Part {
 		return map[string]*daemon.Part{name: {Format: format, Version: release, Facts: facts}}
@@ -85,10 +89,10 @@ func TestCheck(t *testing.T) {
 		{"same format, any release", dump(PartCRIU, 6, "v3.0.0", nil), 0, 0},
 		{"4 formats behind is read", dump(PartCRIU, 2, "v4.1.2", nil), 0, 0},
 		{"5 formats behind is not", dump(PartCRIU, 1, "v4.1.2", nil), 1, 0},
-		{"a newer format than this machine's", dump(PartGPU, 7, "v0.7.0", nil), 1, 1},
-		{"a newer release in this machine's format only warns", dump(PartGPU, 6, "v0.7.0", nil), 0, 1},
-		{"a dump's part without a format is not compared", dump(PartGPU, 0, "v0.6.1", nil), 0, 0},
-		{"a machine's component without a format is not compared", dump(PartStreamer, 9, "v0.1.0", nil), 0, 0},
+		{"a newer format than this machine's", dump("gpu", 7, "v0.7.0", nil), 1, 1},
+		{"a newer release in this machine's format only warns", dump("gpu", 6, "v0.7.0", nil), 0, 1},
+		{"a dump's part without a format is not compared", dump("gpu", 0, "v0.6.1", nil), 0, 0},
+		{"a machine's component without a format is not compared", dump("streamer", 9, "v0.1.0", nil), 0, 0},
 		{"a part whose component is not installed", dump("elsewhere", 1, "v1.0.0", nil), 1, 0},
 		{"plugins the machine has", dump(PartCedana, 6, "v1.0.0", map[string]*daemon.Fact{FactPlugins: fact("runc")}), 0, 0},
 		{"plugins the machine lacks, each named", dump(PartCedana, 6, "v1.0.0", map[string]*daemon.Fact{FactPlugins: fact("podman", "storage/s3")}), 2, 0},
@@ -97,21 +101,21 @@ func TestCheck(t *testing.T) {
 		{"other arch", dump(PartCedana, 6, "v1.0.0", map[string]*daemon.Fact{FactArch: fact("arm64")}), 1, 0},
 		{"newer kernel warns", dump(PartCedana, 6, "v1.0.0", map[string]*daemon.Fact{FactKernel: fact("6.11.0")}), 0, 1},
 		{"older kernel is fine", dump(PartCedana, 6, "v1.0.0", map[string]*daemon.Fact{FactKernel: fact("5.15.0")}), 0, 0},
-		{"another GPU driver branch warns", dump(PartGPU, 6, "v0.6.1", map[string]*daemon.Fact{FactGPUDriver: fact("580.10")}), 0, 1},
-		{"the same GPU driver branch is fine", dump(PartGPU, 6, "v0.6.1", map[string]*daemon.Fact{FactGPUDriver: fact("570.211.01")}), 0, 0},
-		{"a newer CUDA than the machine's driver supports warns", dump(PartGPU, 6, "v0.6.1", map[string]*daemon.Fact{FactCUDA: fact("13.2")}), 0, 1},
-		{"an older CUDA is fine", dump(PartGPU, 6, "v0.6.1", map[string]*daemon.Fact{FactCUDA: fact("12.8")}), 0, 0},
-		{"a fact the machine does not report is not compared", dump(PartGPU, 6, "v0.6.1", map[string]*daemon.Fact{"model": fact("H100"), FactGPUChecksum: fact("sha256:abc")}), 0, 0},
+		{"another major version warns", dump("gpu", 6, "v0.6.1", map[string]*daemon.Fact{"driver": fact("580.10")}), 0, 1},
+		{"the same major version is fine", dump("gpu", 6, "v0.6.1", map[string]*daemon.Fact{"driver": fact("570.211.01")}), 0, 0},
+		{"a newer version than the machine's warns", dump("gpu", 6, "v0.6.1", map[string]*daemon.Fact{"runtime": fact("13.2")}), 0, 1},
+		{"an older version is fine", dump("gpu", 6, "v0.6.1", map[string]*daemon.Fact{"runtime": fact("12.8")}), 0, 0},
+		{"a fact the machine does not report is not compared", dump("gpu", 6, "v0.6.1", map[string]*daemon.Fact{"model": fact("H100"), FactChecksum: fact("sha256:abc")}), 0, 0},
 	}
 	for _, c := range cases {
-		blocks, warnings := Check(&daemon.Manifest{Parts: c.parts}, machine)
+		blocks, warnings := Check(&daemon.Manifest{Parts: c.parts}, machine, plugin)
 		if len(blocks) != c.blocks || len(warnings) != c.warnings {
 			t.Errorf("%s: blocks %v, warnings %v, want %d and %d", c.name, blocks, warnings, c.blocks, c.warnings)
 		}
 	}
 }
 
-// named is storage that names its own files, as CSX does: not the local filesystem, though not
+// named is storage that names its own files: not the local filesystem, though not
 // remote either.
 type named struct {
 	filesystem.Storage
@@ -132,7 +136,7 @@ func TestWriteInPlaceOffTheFilesystem(t *testing.T) {
 	ctx := context.Background()
 	storage := &named{dir: t.TempDir()}
 	dump := "csx://job.tar"
-	if err := Write(ctx, storage, New(&daemon.DumpReq{Name: "job"}, &daemon.DumpResp{}, dump, 1, nil)); err != nil {
+	if err := Write(ctx, storage, New(&daemon.DumpReq{Name: "job"}, &daemon.DumpResp{}, dump, 1, nil, nil)); err != nil {
 		t.Fatal(err)
 	}
 	if len(storage.created) != 1 || storage.created[0] != Path(dump) {

@@ -29,7 +29,7 @@ import (
 
 const (
 	LOGGER_FLUSH_INTERVAL = 5 * time.Second
-	// A burst (the GPU's logs of a restore) is sent before the interval is over, not dropped.
+	// A burst (another service's logs of a restore) is sent before the interval is over, not dropped.
 	LOGGER_FLUSH_LINES = 2000
 	// How many lines wait for the next flush at most. Past it, lines are dropped and counted:
 	// a burst, or a collector that does not answer, must not grow the process without end.

@@ -105,8 +105,8 @@ type (
 		// Async defers checkpoint compression and upload (in case of remote dir) to the background, and causes
 		// checkpoint request to return early, without storage metrics.
 		Async bool `json:"async" key:"async" yaml:"async" mapstructure:"async"`
-		// SigningKey is the path to a private key (see `cedana checkpoint keygen`). If set, every
-		// checkpoint is signed with it.
+		// SigningKey is the path to a private key. If set, every checkpoint is signed with it. The
+		// daemon creates it, and its public key at <path>.pub, if there is none.
 		SigningKey string `json:"signing_key" key:"signing_key" yaml:"signing_key" mapstructure:"signing_key"`
 		// TrustedKeys is the path to a public key file, or to a directory of them (*.pub), whose
 		// checkpoints may be restored
