@@ -42,7 +42,7 @@ func (d *fakeDaemon) Dump(_ context.Context, req *daemon.DumpReq, _ ...grpc.Call
 func work(execution string) *apiv1.CheckpointWork {
 	task := apiv1.Task_builder{Id: "train", Name: "train", Node: "box"}.Build()
 	return apiv1.CheckpointWork_builder{
-		CheckpointId: "cp-1", Storage: "cedana://ckpt",
+		CheckpointId: "cp-1", CheckpointDir: "cedana://ckpt",
 		Workload: apiv1.Workload_builder{Id: "train", Namespace: "alice", Kind: "job", Executions: []*apiv1.Execution{
 			apiv1.Execution_builder{Id: execution, Name: "train", Tasks: []*apiv1.Task{task}}.Build(),
 		}}.Build(),
