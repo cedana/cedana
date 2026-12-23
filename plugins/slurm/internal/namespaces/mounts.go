@@ -84,7 +84,7 @@ func slurmMounts(job, node []mount, jobID uint32) []PrivateMount {
 			continue
 		case ofJob(m.Root, id):
 			how = "the root of the mount is in the plugin's directory for the job"
-		case node != nil && m.FSType == disposableFSType && !onNode(m, node):
+		case node != nil && m.FSType == disposableFSType && isAllowedDisposableMount(m.Mountpoint) && !onNode(m, node):
 			how = "a tmpfs the node has no mount of"
 		default:
 			continue
@@ -93,6 +93,18 @@ func slurmMounts(job, node []mount, jobID uint32) []PrivateMount {
 		mounts = append(mounts, PrivateMount{Mountpoint: m.Mountpoint, FSType: m.FSType, Root: m.Root, Device: m.Device})
 	}
 	return mounts
+}
+
+// isAllowedDisposableMount restricts disposable tmpfs archiving to /tmp, /var/tmp,
+// and /dev/shm (and submounts under them) so container-internal tmpfs mounts such as
+// /dev or synthesized /etc bind files are never archived or overwritten.
+func isAllowedDisposableMount(mp string) bool {
+	for _, prefix := range []string{"/tmp", "/var/tmp", "/dev/shm"} {
+		if mp == prefix || strings.HasPrefix(mp, prefix+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // onNode tells whether the node mounts m's filesystem at or above m's root
@@ -191,8 +203,8 @@ func parseMountinfo(mountinfo io.Reader) ([]mount, error) {
 		mounts = append(mounts, mount{
 			ID:         id,
 			Device:     fields[2],
-			Root:       unescapeMountinfo(fields[3]),
-			Mountpoint: unescapeMountinfo(fields[4]),
+			Root:       UnescapeMountinfo(fields[3]),
+			Mountpoint: UnescapeMountinfo(fields[4]),
 			FSType:     fields[sep+1],
 			Source:     sourceOf(fields, sep),
 		})
@@ -203,7 +215,7 @@ func parseMountinfo(mountinfo io.Reader) ([]mount, error) {
 
 func sourceOf(fields []string, sep int) string {
 	if sep+2 < len(fields) {
-		return unescapeMountinfo(fields[sep+2])
+		return UnescapeMountinfo(fields[sep+2])
 	}
 	return ""
 }

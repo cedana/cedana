@@ -118,6 +118,11 @@ func ForwardSignals[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[
 					case syscall.SIGURG:
 						// Used by the Go runtime for async preemption, never meant for the process.
 						continue
+					case syscall.SIGPIPE:
+						// Raised by writes on closed internal sockets/pipes (such as the GPU
+						// controller's gRPC connection closing at normal shutdown); never meant
+						// for the child process.
+						continue
 					}
 					log.Debug().Int("PID", pid).Stringer("signal", sig).Msg("forwarding signal")
 					if err := syscall.Kill(pid, sig); err != nil {

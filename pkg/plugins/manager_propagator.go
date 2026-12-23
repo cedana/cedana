@@ -6,6 +6,7 @@ package plugins
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +23,16 @@ import (
 	"github.com/cedana/cedana/pkg/style"
 	"github.com/microsoft/kiota-abstractions-go/serialization"
 )
+
+type httpStatusError struct {
+	Binary     string
+	StatusCode int
+	Status     string
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("Failed to download %s: %s", e.Binary, e.Status)
+}
 
 const (
 	BINARY_PERMS       = 0o755
@@ -182,6 +193,9 @@ func (m *PropagatorManager) Install(names []string) (chan int, chan string, chan
 		defer close(msgs)
 		defer close(errs)
 
+		var failedMu sync.Mutex
+		failedPlugins := map[string]bool{}
+
 		for _, name := range names {
 			name := strings.Split(name, "@")[0]
 
@@ -206,22 +220,75 @@ func (m *PropagatorManager) Install(names []string) (chan int, chan string, chan
 				plugin := availableSet[name]
 
 				msgs <- fmt.Sprintf("Downloading plugin %s (%s)...", name, plugin.AvailableVersion)
-				for _, binary := range plugin.Binaries {
-					err := m.downloadBinary(binary.Name, plugin.AvailableVersion, m.arch, m.builds, BINARY_PERMS)
-					if err != nil {
+				type item struct {
+					bin   Binary
+					perms os.FileMode
+				}
+				var required []item
+				optGroups := map[string][]item{}
+				for _, b := range plugin.Binaries {
+					if b.OptionalGroup != "" {
+						optGroups[b.OptionalGroup] = append(optGroups[b.OptionalGroup], item{b, BINARY_PERMS})
+					} else {
+						required = append(required, item{b, BINARY_PERMS})
+					}
+				}
+				for _, l := range plugin.Libraries {
+					if l.OptionalGroup != "" {
+						optGroups[l.OptionalGroup] = append(optGroups[l.OptionalGroup], item{l, LIBRARY_PERMS})
+					} else {
+						required = append(required, item{l, LIBRARY_PERMS})
+					}
+				}
+
+				for _, it := range required {
+					if err := m.downloadBinary(it.bin.Name, plugin.AvailableVersion, m.arch, m.builds, it.perms); err != nil {
 						msgs <- err.Error()
 						msgs <- fmt.Sprintf("Will try a local version of %s if available", name)
 						return
 					}
 				}
 
-				for _, library := range plugin.Libraries {
-					err := m.downloadBinary(library.Name, plugin.AvailableVersion, m.arch, m.builds, LIBRARY_PERMS)
-					if err != nil {
-						msgs <- err.Error()
-						msgs <- fmt.Sprintf("Will try a local version of %s if available", name)
-						return
+				// Download each optional group all-or-none: all 200 -> keep all;
+				// all 404 -> legacy release without group (skip cleanly);
+				// partial/mixed -> remove partial downloads and abort this plugin.
+				for grp, items := range optGroups {
+					var downloaded []string
+					notFoundCount := 0
+					var firstErr error
+					for _, it := range items {
+						err := m.downloadBinary(it.bin.Name, plugin.AvailableVersion, m.arch, m.builds, it.perms)
+						if err == nil {
+							downloaded = append(downloaded, filepath.Join(m.downloadDir, it.bin.Name))
+							continue
+						}
+						var hse *httpStatusError
+						if errors.As(err, &hse) && hse.StatusCode == http.StatusNotFound {
+							notFoundCount++
+							if firstErr == nil {
+								firstErr = err
+							}
+							continue
+						}
+						if firstErr == nil {
+							firstErr = err
+						}
 					}
+					if len(downloaded) == len(items) {
+						continue
+					}
+					if notFoundCount == len(items) && len(downloaded) == 0 {
+						msgs <- fmt.Sprintf("Optional group %q not published for %s (%s); skipping", grp, name, plugin.AvailableVersion)
+						continue
+					}
+					for _, p := range downloaded {
+						_ = os.Remove(p)
+					}
+					failedMu.Lock()
+					failedPlugins[name] = true
+					failedMu.Unlock()
+					errs <- fmt.Errorf("Plugin %s optional group %q partially available (%d/%d downloaded): %w", name, grp, len(downloaded), len(items), firstErr)
+					return
 				}
 				msgs <- fmt.Sprintf("Downloaded plugin %s (%s)", name, plugin.AvailableVersion)
 			})
@@ -229,10 +296,21 @@ func (m *PropagatorManager) Install(names []string) (chan int, chan string, chan
 
 		wg.Wait()
 
+		filteredInstall := make([]string, 0, len(installList))
+		for _, n := range installList {
+			if !failedPlugins[n] {
+				filteredInstall = append(filteredInstall, n)
+			}
+		}
+		if len(filteredInstall) == 0 {
+			return
+		}
+
 		// Now call the local manager to install the plugins. Update its search path
-		// so it can find the downloaded plugins.
-		m.LocalManager.searchPath = fmt.Sprintf("%s:%s", m.LocalManager.searchPath, m.downloadDir)
-		i, a, e := m.LocalManager.Install(installList)
+		// so it can find the downloaded plugins (downloadDir first so downloaded
+		// files take precedence over stale working-directory files).
+		m.LocalManager.searchPath = fmt.Sprintf("%s:%s", m.downloadDir, m.LocalManager.searchPath)
+		i, a, e := m.LocalManager.Install(filteredInstall)
 		for {
 			select {
 			case val, ok := <-i:
@@ -288,19 +366,28 @@ func (m *PropagatorManager) downloadBinary(binary string, version string, arch s
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Failed to download %s: %s", binary, resp.Status)
+		return &httpStatusError{Binary: binary, StatusCode: resp.StatusCode, Status: resp.Status}
 	}
 
-	// Save the file to the download directory
+	// Save the file atomically to the download directory
 	path := filepath.Join(m.downloadDir, binary)
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, perms)
+	tmpPath := path + ".part"
+	file, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perms)
 	if err != nil {
 		return fmt.Errorf("Failed to save %s: %v", binary, err)
 	}
-	defer file.Close()
-
 	if _, err := io.Copy(file, resp.Body); err != nil {
+		file.Close()
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("Failed to save %s: %v", binary, err)
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("Failed to save %s: %v", binary, err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("Failed to finalize %s: %v", binary, err)
 	}
 
 	return nil

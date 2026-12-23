@@ -89,6 +89,13 @@ on:
           marshal passes), a branch ("main") or "release" for the latest release
         required: false
         default: "none"
+      wave1_manifest:
+        type: string
+        description: >-
+          Optional JSON manifest of immutable Wave 1 artifact versions and SHA-256 checksums for
+          two-version T22/T23 upgrade and cross-wave restore tests
+        required: false
+        default: ""
     outputs:
       slurm_versions:
         description: "SLURM versions, from cedana-slurm's slurm-versions file (JSON array)"
@@ -819,12 +826,12 @@ jobs:
             echo "checkout_sha=${CHECKOUT_SHA}"
           } > "$ORIGIN_FILE"
 
-          BINARIES=(
+          REQUIRED_BINARIES=(
             "cedana-slurm"
             "spank_cedana.so"
             "cedana-slurm-task"
           )
-          for binary in "${BINARIES[@]}"; do
+          for binary in "${REQUIRED_BINARIES[@]}"; do
             # Retry: the propagator occasionally refuses a request (e.g. a 401), for no reason
             curl -fL --retry 5 --retry-all-errors --retry-delay 2 \
               "${CEDANA_URL}/plugins/download/${binary}?version=${PKG_VERSION}&arch=${ARCH}&build=${BUILD}" \
@@ -833,6 +840,41 @@ jobs:
             test -f "slurm/build/${binary}"
             test -s "slurm/build/${binary}"
           done
+
+          # Optional Apptainer companion helper group (all-or-none: both 200 or both 404).
+          OPTIONAL_APPTAINER_BINARIES=(
+            "cedana-apptainer-helper"
+            "libcedana-apptainer.so"
+          )
+          OPT_FOUND=0
+          OPT_MISSING=0
+          for binary in "${OPTIONAL_APPTAINER_BINARIES[@]}"; do
+            out="slurm/build/${binary}"
+            code=""
+            for attempt in 1 2 3 4 5; do
+              code=$(curl -sS -L -w '%{http_code}' -o "$out" \
+                "${CEDANA_URL}/plugins/download/${binary}?version=${PKG_VERSION}&arch=${ARCH}&build=${BUILD}" \
+                -H "Authorization: Bearer $CEDANA_AUTH_TOKEN" || echo "000")
+              if [ "$code" = "200" ] || [ "$code" = "404" ]; then
+                break
+              fi
+              sleep 2
+            done
+            if [ "$code" = "200" ] && [ -s "$out" ]; then
+              OPT_FOUND=$((OPT_FOUND + 1))
+            elif [ "$code" = "404" ]; then
+              rm -f "$out"
+              OPT_MISSING=$((OPT_MISSING + 1))
+            else
+              rm -f "$out"
+              echo "Error downloading optional Apptainer helper ${binary}: HTTP ${code}" >&2
+              exit 1
+            fi
+          done
+          if [ "$OPT_FOUND" -gt 0 ] && [ "$OPT_MISSING" -gt 0 ]; then
+            echo "Incomplete optional Apptainer helper group (${OPT_FOUND}/2 found, ${OPT_MISSING}/2 missing) for ${PKG_VERSION}" >&2
+            exit 1
+          fi
           echo "${VERSION_REF}" > slurm/slurm-version.txt
 
       - name: Upload slurm artifacts
@@ -964,3 +1006,102 @@ jobs:
         with:
           name: samples-${{ matrix.arch }}
           path: samples-${{ matrix.arch }}.tar.gz
+
+  wave1-manifest:
+    name: Wave 1 Manifest
+    if: ${{ inputs.wave1_manifest != '' }}
+    needs: slurm-versions
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download and verify immutable Wave 1 artifacts
+        env:
+          CEDANA_AUTH_TOKEN: ${{ secrets.CEDANA_AUTH_TOKEN }}
+          WAVE1_MANIFEST: ${{ inputs.wave1_manifest }}
+          DEFAULT_SLURM_TAG: ${{ fromJSON(needs.slurm-versions.outputs.versions)[0] }}
+        run: |
+          set -euo pipefail
+          jq -e 'type == "object"' <<<"$WAVE1_MANIFEST" >/dev/null || { echo "::error::wave1_manifest must be a JSON object"; exit 1; }
+
+          OUT="wave1-manifest"
+          mkdir -p "$OUT/bin" "$OUT/lib" "$OUT/wlm" "$OUT/criu" "$OUT/gpu"
+
+          W1_CHANNEL=$(jq -r '.channel // "auto"' <<<"$WAVE1_MANIFEST")
+          W1_CEDANA=$(jq -r '.cedana_version // empty' <<<"$WAVE1_MANIFEST")
+          W1_SLURM=$(jq -r '.slurm_version // empty' <<<"$WAVE1_MANIFEST")
+          W1_SLURM_TAG=$(jq -r --arg d "$DEFAULT_SLURM_TAG" '.slurm_tag // $d' <<<"$WAVE1_MANIFEST")
+          W1_GPU=$(jq -r '.gpu_version // empty' <<<"$WAVE1_MANIFEST")
+          [ -n "$W1_CEDANA" ] || { echo "::error::wave1_manifest missing cedana_version"; exit 1; }
+          [ -n "$W1_SLURM" ] || { echo "::error::wave1_manifest missing slurm_version"; exit 1; }
+
+          resolve_build() {
+            local ver="$1"
+            case "$W1_CHANNEL" in
+              alpha)
+                if [ "$ver" = "latest" ] || [ "$ver" = "release" ]; then echo ""; else echo "alpha"; fi
+                ;;
+              release) echo "" ;;
+              auto)
+                if [ "${ver#v}" != "$ver" ] || [ "$ver" = "latest" ] || [ "$ver" = "release" ]; then echo ""; else echo "alpha"; fi
+                ;;
+              *) echo "::error::invalid wave1_manifest channel: $W1_CHANNEL" >&2; exit 1 ;;
+            esac
+          }
+
+          fetch_file() {
+            local file="$1" ver="$2" dest="$3" sha_key="$4"
+            local qver="$ver"
+            [ "$qver" = "release" ] && qver="latest"
+            local bld
+            bld=$(resolve_build "$ver")
+            curl -fL --retry 5 --retry-all-errors --retry-delay 2 \
+              "${CEDANA_URL}/plugins/download/${file}?version=${qver}&arch=amd64&build=${bld}" \
+              -H "Authorization: Bearer $CEDANA_AUTH_TOKEN" \
+              --output "$dest"
+            test -s "$dest"
+            local want_sha
+            want_sha=$(jq -r --arg k "$sha_key" '.sha256[$k] // empty' <<<"$WAVE1_MANIFEST")
+            if [ -n "$want_sha" ]; then
+              local got_sha
+              got_sha=$(sha256sum "$dest" | awk '{print $1}')
+              if [ "$got_sha" != "$want_sha" ]; then
+                echo "::error::Wave 1 checksum mismatch for ${sha_key}: got ${got_sha}, want ${want_sha}"
+                exit 1
+              fi
+            fi
+          }
+
+          fetch_file "cedana" "$W1_CEDANA" "$OUT/bin/cedana" "cedana"
+          chmod 0755 "$OUT/bin/cedana"
+          fetch_file "libcedana-slurm.so" "$W1_CEDANA" "$OUT/lib/libcedana-slurm.so" "libcedana-slurm.so"
+          chmod 0644 "$OUT/lib/libcedana-slurm.so"
+
+          W1_SLURM_REF="${W1_SLURM//\//-}"
+          W1_PKG="${W1_SLURM_REF}-${W1_SLURM_TAG}"
+          for b in cedana-slurm spank_cedana.so cedana-slurm-task cedana-apptainer-helper libcedana-apptainer.so; do
+            fetch_file "$b" "$W1_PKG" "$OUT/wlm/$b" "$b"
+          done
+          chmod 0755 "$OUT/wlm/cedana-slurm" "$OUT/wlm/cedana-slurm-task" "$OUT/wlm/cedana-apptainer-helper"
+          chmod 0644 "$OUT/wlm/spank_cedana.so" "$OUT/wlm/libcedana-apptainer.so"
+
+          if [ -n "$W1_GPU" ]; then
+            for b in cedana-gpu-controller libcedana-gpu.so libcedana-gpu-tracer.so; do
+              fetch_file "$b" "$W1_GPU" "$OUT/gpu/$b" "$b"
+            done
+            chmod 0755 "$OUT/gpu/cedana-gpu-controller"
+            chmod 0644 "$OUT/gpu/libcedana-gpu.so" "$OUT/gpu/libcedana-gpu-tracer.so"
+          fi
+
+          while IFS='=' read -r label cver; do
+            [ -n "$label" ] && [ -n "$cver" ] || continue
+            [[ "$label" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::invalid criu label: $label"; exit 1; }
+            fetch_file "criu" "$cver" "$OUT/criu/criu-${label}" "$label"
+            chmod 0755 "$OUT/criu/criu-${label}"
+          done < <(jq -r '(.criu_versions // {}) | to_entries[] | "\(.key)=\(.value)"' <<<"$WAVE1_MANIFEST")
+
+          jq --arg tag "$W1_SLURM_TAG" '. + {resolved_slurm_tag: $tag}' <<<"$WAVE1_MANIFEST" > "$OUT/manifest.json"
+
+      - name: Upload Wave 1 manifest bundle
+        uses: actions/upload-artifact@v6
+        with:
+          name: wave1-manifest-amd64
+          path: wave1-manifest/**

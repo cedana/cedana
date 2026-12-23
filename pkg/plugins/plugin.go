@@ -49,9 +49,10 @@ type Plugin struct {
 }
 
 type Binary struct {
-	Name       string `json:"name"`
-	Checksum   string `json:"checksum"`     // CRC32
-	InstallDir string `json:"install_path"` // Fixed path where the binary must be installed
+	Name          string `json:"name"`
+	Checksum      string `json:"checksum"`                 // CRC32
+	InstallDir    string `json:"install_path"`             // Fixed path where the binary must be installed
+	OptionalGroup string `json:"optional_group,omitempty"` // All-or-none optional companion group name
 }
 
 /////////////////
@@ -159,13 +160,23 @@ func (p Plugin) clone() Plugin {
 // Syncs plugin information with local info, whether it is installed or not.
 // Also fetches the local installed version.
 func (p *Plugin) SyncInstalled() {
-	// Check if all plugin files are installed
+	// Check if all required plugin files are installed; optional groups are tracked
+	// all-or-none so legacy 3-file installs are valid while partial groups are detected.
 	var err error
 	var s os.FileInfo
-	found := 0
+	reqLibs, foundReqLibs := 0, 0
+	reqBins, foundReqBins := 0, 0
 	size := int64(0)
 
+	groupTotal := map[string]int{}
+	groupFound := map[string]int{}
+
 	for i, file := range p.Libraries {
+		if file.OptionalGroup != "" {
+			groupTotal[file.OptionalGroup]++
+		} else {
+			reqLibs++
+		}
 		var path string
 		if file.InstallDir == "" {
 			path = filepath.Join(LibDir, file.Name)
@@ -173,18 +184,27 @@ func (p *Plugin) SyncInstalled() {
 			path = filepath.Join(file.InstallDir, file.Name)
 		}
 		if s, err = os.Stat(path); err != nil || s.IsDir() {
+			p.Libraries[i].Checksum = ""
 			continue
 		}
-		found += 1
 		size += s.Size()
 		p.Libraries[i].Checksum, _ = utils.FileCRC32Sum(path)
+		if file.OptionalGroup != "" {
+			groupFound[file.OptionalGroup]++
+		} else {
+			foundReqLibs++
+		}
 	}
-	if found < len(p.Libraries) {
+	if foundReqLibs < reqLibs {
 		return
 	}
 
-	found = 0
 	for i, file := range p.Binaries {
+		if file.OptionalGroup != "" {
+			groupTotal[file.OptionalGroup]++
+		} else {
+			reqBins++
+		}
 		var path string
 		if file.InstallDir == "" {
 			path = filepath.Join(BinDir, file.Name)
@@ -192,14 +212,29 @@ func (p *Plugin) SyncInstalled() {
 			path = filepath.Join(file.InstallDir, file.Name)
 		}
 		if s, err = os.Stat(path); err != nil || s.IsDir() {
+			p.Binaries[i].Checksum = ""
 			continue
 		}
-		found += 1
 		size += s.Size()
 		p.Binaries[i].Checksum, _ = utils.FileCRC32Sum(path)
+		if file.OptionalGroup != "" {
+			groupFound[file.OptionalGroup]++
+		} else {
+			foundReqBins++
+		}
 	}
-	if found < len(p.Binaries) {
+	if foundReqBins < reqBins {
 		return
+	}
+	// If an optional group is only partially present on disk, do not report INSTALLED so
+	// a subsequent install/update reconciles or removes the stale member.
+	for grp, total := range groupTotal {
+		if f := groupFound[grp]; f > 0 && f < total {
+			p.Status = OUTDATED
+			p.Size = size
+			p.SyncVersion()
+			return
+		}
 	}
 	p.Status = INSTALLED
 	p.Size = size
