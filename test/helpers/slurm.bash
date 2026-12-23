@@ -550,13 +550,17 @@ _wait_requeued_started() {
     return 1
 }
 
-# Whether the job's output has a line matching <pattern>, on whichever node has the file.
+# Whether the job's output gets a line with <text> within 10 s, on whichever node has the file: the job
+# writes there only after its monitor has logged the same.
 _job_output_has() {
     local out_file c
     out_file="$(slurm_exec scontrol show job "$1" 2>/dev/null | grep -oE 'StdOut=[^[:space:]]+' | head -1 | cut -d= -f2-)"
     [ -n "$out_file" ] || return 1
-    for c in "$SLURM_CONTROLLER_CONTAINER" $(_slurm_compute_containers); do
-        docker exec "$c" grep -qF -- "$2" "$out_file" 2>/dev/null && return 0
+    for _ in $(seq 10); do
+        for c in "$SLURM_CONTROLLER_CONTAINER" $(_slurm_compute_containers); do
+            docker exec "$c" grep -qF -- "$2" "$out_file" 2>/dev/null && return 0
+        done
+        sleep 1
     done
     return 1
 }

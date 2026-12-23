@@ -24,6 +24,7 @@ func fresh(t *testing.T) {
 
 func TestSaveToken(t *testing.T) {
 	fresh(t)
+	Global.CloudURL = DEFAULT_CLOUD_URL // CI sets its own
 	read := func() map[string]any {
 		t.Helper()
 		data, err := os.ReadFile(path())
