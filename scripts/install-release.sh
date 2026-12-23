@@ -1,12 +1,19 @@
 #!/bin/bash
 set -euo pipefail
 
-# This is a one-shot script to install the current release version of Cedana.
+# Installs Cedana on a single machine, which becomes a cluster of one node:
 #
-# With CEDANA_ENROLLMENT_TOKEN, from Cedana's UI, the machine becomes a cluster of one node: it runs
-# its own spoke, which enrolls it with Cedana Cloud and serves its UI on loopback, and Cedana and
-# its plugins install through that spoke. Run again, to upgrade, it needs no token. Kubernetes nodes
-# get Cedana from the Helm chart, and SLURM's from cedana-slurm's own install-release.sh.
+#   curl -fsSL https://cloud.cedana.ai/install/machine | sudo CEDANA_ENROLLMENT_TOKEN=<token> bash
+#
+# The token is from Cedana's UI. The machine runs its own spoke, which enrolls it with Cedana Cloud and
+# serves its UI on loopback, and Cedana and its plugins install through that spoke. Run again, it
+# upgrades, and needs no token. Kubernetes takes Cedana from its Helm chart, a SLURM cluster from
+# /install/slurm, and /install/cedana installs the cedana command alone.
+#
+# Cedana Cloud serves this script with what it installs put in as exports after the first line: its own
+# address and the release's versions.
+
+{ # read whole before any of it runs, so a download cut short runs nothing
 
 export APP_NAME="cedana"
 
@@ -36,17 +43,24 @@ fi
 
 # download <token command> <url> <file> [curl option...]: fetches the URL with the token the command
 # prints, or fails with the reason the answer gives, such as what the organization's agreement does not
-# include. It waits while the spoke is enrolling the cluster.
+# include. It tries again after a transfer that breaks off, and while the spoke enrolls the cluster.
 download() {
-    local token=$1 url=$2 file=$3 code=""
+    local token=$1 url=$2 file=$3 code="" broken=0
     shift 3
     for _ in $(seq 24); do
         # The token goes in by a file descriptor: every user can read a command line. It is made
-        # anew for each try, as MUNGE's works once.
-        code=$(curl -sSL -w '%{http_code}' -H @<(printf 'Authorization: Bearer %s' "$($token)") "$@" "$url" -o "$file") || true
-        [[ "$code" != 200 ]] || return 0
-        grep -q 'being enrolled' "$file" 2>/dev/null || break
-        echo "Waiting for the spoke to enroll the cluster..." >&2
+        # anew for each try, as the spoke's may work once.
+        if code=$(curl -sSL -w '%{http_code}' -H @<(printf 'Authorization: Bearer %s' "$($token)") "$@" "$url" -o "$file"); then
+            [[ "$code" != 200 ]] || return 0
+            grep -q 'being enrolled' "$file" 2>/dev/null || break
+            echo "Waiting for the spoke to enroll the cluster..." >&2
+        else
+            broken=$((broken + 1))
+            if ((broken == 3)); then
+                echo "Error: $url could not be downloaded" >&2
+                return 1
+            fi
+        fi
         sleep 5
     done
     echo "Error: $(grep -oP '"message"\s*:\s*"\K[^"]+' "$file" 2>/dev/null || head -c 500 "$file" 2>/dev/null || true) ($code)" >&2
@@ -198,3 +212,4 @@ $APP_PATH machine setup
 # It says hello again, now with the daemon's components.
 systemctl restart cedana-machine-helper.service
 echo "This machine is a Cedana cluster of one node. Its UI: ssh -L 3000:localhost:3000 <this machine>, then http://localhost:3000; sign in with the token of: cedana machine session"
+}
