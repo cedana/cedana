@@ -16,6 +16,7 @@ import (
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
 	"github.com/cedana/cedana/pkg/manifest"
+	"github.com/cedana/cedana/pkg/plugins"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -98,6 +99,23 @@ func TestCheckpointable(t *testing.T) {
 
 	close(s.stop)
 	<-done
+}
+
+// A daemon that could not load a plugin.
+type brokenPlugin struct{ Daemon }
+
+func (brokenPlugin) HealthCheck(context.Context, *daemon.HealthCheckReq, ...grpc.CallOption) (*daemon.HealthCheckResp, error) {
+	return &daemon.HealthCheckResp{Results: []*daemon.HealthCheckResult{
+		{Name: "criu", Components: []*daemon.HealthCheckComponent{{Name: "features", Errors: []string{"missing"}}}},
+		{Name: plugins.LOAD_CHECK, Components: []*daemon.HealthCheckComponent{{Name: "runc", Errors: []string{"another build"}}}},
+	}}, nil
+}
+
+func TestBrokenPluginDoesNotConnect(t *testing.T) {
+	err := (&Helper{Daemon: brokenPlugin{}, Node: "c1"}).Run(context.Background(), "spoke:1", "no-ca.pem")
+	if err == nil || err.Error() != "plugin runc: another build" {
+		t.Errorf("Run: %v", err)
+	}
 }
 
 func TestReportsKeptUntilAcked(t *testing.T) {

@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"runtime"
 
+	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
 	"github.com/cedana/cedana/pkg/door"
+	"github.com/cedana/cedana/pkg/helper"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/script"
 	"github.com/cedana/cedana/pkg/utils"
@@ -21,6 +23,7 @@ import (
 	"github.com/cedana/cedana/scripts"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
@@ -170,6 +173,9 @@ func upgrade(ctx context.Context, r *apiv1.ReleaseWork) error {
 	restarted := err == nil
 	if restarted {
 		if err = restart(ctx); err == nil {
+			err = healthy(ctx)
+		}
+		if err == nil {
 			err = keepRelease(r)
 		}
 	}
@@ -205,6 +211,15 @@ func install(ctx context.Context, r *apiv1.ReleaseWork) error {
 // restart restarts the host's daemon on the files that are there now.
 func restart(ctx context.Context) error {
 	return runUpgrade(ctx, script.Chroot("/host", scripts.ResetService), script.Chroot("/host", scripts.InstallService))
+}
+
+// healthy waits for the restarted daemon, and is an error if it could not load a plugin.
+func healthy(ctx context.Context) error {
+	health, err := cedana.HealthCheck(ctx, &daemon.HealthCheckReq{}, grpc.WaitForReady(true))
+	if err != nil {
+		return fmt.Errorf("cedana does not answer after its restart: %w", err)
+	}
+	return helper.PluginsLoaded(health)
 }
 
 func runUpgrade(ctx context.Context, steps ...string) error {

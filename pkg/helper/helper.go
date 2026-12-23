@@ -25,6 +25,7 @@ import (
 	"github.com/cedana/cedana/pkg/logging"
 	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/metrics"
+	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/restorereport"
 	"github.com/cedana/cedana/pkg/version"
@@ -99,8 +100,14 @@ type unacked struct {
 }
 
 // Run holds the stream to the spoke at address until it breaks or ctx is done. The spoke must
-// present a certificate signed by the CA in caPath; the helper sends it its Credentials.
+// present a certificate signed by the CA in caPath; the helper sends it its Credentials. A node
+// whose daemon could not load a plugin does not connect, so the spoke never has it as ready.
 func (h *Helper) Run(ctx context.Context, address, caPath string) error {
+	if health, err := h.Daemon.HealthCheck(ctx, &daemon.HealthCheckReq{}); err == nil {
+		if err := PluginsLoaded(health); err != nil {
+			return err
+		}
+	}
 	roots, err := spokeRoots(caPath)
 	if err != nil {
 		return err
@@ -449,6 +456,21 @@ func restoreOperation(r restorereport.Report) *apiv1.Operation {
 		op.SetMessage(fmt.Sprintf("%s: the restore failed: %s", container, r.Error))
 	}
 	return op
+}
+
+// PluginsLoaded is an error if the daemon could not load a plugin that is installed: such a node
+// would look ready, but every container started on it could fail.
+func PluginsLoaded(health *daemon.HealthCheckResp) error {
+	var errs []error
+	for _, result := range health.GetResults() {
+		if result.GetName() != plugins.LOAD_CHECK {
+			continue
+		}
+		for _, c := range result.GetComponents() {
+			errs = append(errs, fmt.Errorf("plugin %s: %s", c.GetName(), strings.Join(c.GetErrors(), "; ")))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // parts are the components on this node, from the daemon's health check. Without them the node

@@ -10,7 +10,7 @@ To do a simple health check, ensure the daemon is running, and then run:
 cedana daemon check
 ```
 
-This just checks for basic checkpoint/restore capabilities on the host.
+This checks for basic checkpoint/restore capabilities on the host, and that every installed plugin loads. A plugin loads only into the build of Cedana it was built with. If one doesn't load, the check fails and names it: install it again with `cedana plugin install`, or remove it with `cedana plugin remove`. A cluster's node isn't ready until all its plugins load.
 
 ### Complete
 

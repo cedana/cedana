@@ -14,12 +14,21 @@ import (
 	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/types"
+	"github.com/cedana/cedana/pkg/version"
 	"github.com/rs/zerolog/log"
 )
 
 const CRIU_EXPERIMENTAL_CHECKS = false
 
 func (s *Server) HealthCheck(ctx context.Context, req *daemon.HealthCheckReq) (*daemon.HealthCheckResp, error) {
+	return s.healthCheck(ctx, req.Full), nil
+}
+
+func (s *Cedana) HealthCheck(ctx context.Context, req *daemon.HealthCheckReq) (*daemon.HealthCheckResp, error) {
+	return s.healthCheck(s.lifetime, req.Full), nil
+}
+
+func (s *Cedana) healthCheck(ctx context.Context, full bool) *daemon.HealthCheckResp {
 	checklist := types.Checklist{
 		{
 			Name: "criu",
@@ -30,8 +39,10 @@ func (s *Server) HealthCheck(ctx context.Context, req *daemon.HealthCheckReq) (*
 			},
 		},
 	}
-
-	if req.Full {
+	if broken := plugins.Broken(); len(broken) > 0 {
+		checklist = append(checklist, types.Checks{Name: plugins.LOAD_CHECK, List: []types.Check{checkLoaded(broken)}})
+	}
+	if full {
 		checklist = append(checklist, s.pluginChecklist()...)
 	}
 
@@ -40,31 +51,7 @@ func (s *Server) HealthCheck(ctx context.Context, req *daemon.HealthCheckReq) (*
 	logResults(results)
 
 	parts := parts(s.plugins)
-	return &daemon.HealthCheckResp{Results: append(results, shown(parts)), Parts: parts}, nil
-}
-
-func (s *Cedana) HealthCheck(ctx context.Context, req *daemon.HealthCheckReq) (*daemon.HealthCheckResp, error) {
-	checklist := types.Checklist{
-		{
-			Name: "criu",
-			List: []types.Check{
-				criu.CheckVersion(s.plugins),
-				criu.CheckFeatures(s.plugins, CRIU_EXPERIMENTAL_CHECKS),
-				criu.CheckInotify(),
-			},
-		},
-	}
-
-	if req.Full {
-		checklist = append(checklist, s.pluginChecklist()...)
-	}
-
-	results := checklist.Run(s.lifetime)
-
-	logResults(results)
-
-	parts := parts(s.plugins)
-	return &daemon.HealthCheckResp{Results: append(results, shown(parts)), Parts: parts}, nil
+	return &daemon.HealthCheckResp{Results: append(results, shown(parts)), Parts: parts}
 }
 
 func (s *Cedana) pluginChecklist() types.Checklist {
@@ -101,6 +88,21 @@ func (s *Cedana) pluginChecklist() types.Checklist {
 	})
 
 	return checklist
+}
+
+// checkLoaded has an error for each installed plugin that could not be loaded.
+func checkLoaded(broken map[string]error) types.Check {
+	return func(ctx context.Context) (components []*daemon.HealthCheckComponent) {
+		for _, name := range slices.Sorted(maps.Keys(broken)) {
+			components = append(components, &daemon.HealthCheckComponent{
+				Name: name,
+				Data: "not loaded",
+				Errors: []string{fmt.Sprintf("%v. It must be of the same build as cedana (%s): install it again, or remove it with `cedana plugin remove %s`",
+					broken[name], version.Version, name)},
+			})
+		}
+		return components
+	}
 }
 
 // Assumes plugin is installed
