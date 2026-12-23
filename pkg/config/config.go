@@ -304,7 +304,8 @@ func Token() string {
 	return Global.Token
 }
 
-// SaveToken keeps the machine's login in the config file, and the rest of the file as it is. Only
+// SaveToken keeps the machine's login in the config file, with the Cedana Cloud it is for unless
+// that is the default one, and the rest of the file as it is. Only
 // root can read the file from then on.
 func SaveToken(token string) error {
 	fields := map[string]any{}
@@ -318,6 +319,9 @@ func SaveToken(token string) error {
 		return fmt.Errorf("failed to read %s: %w", path(), err)
 	}
 	fields["token"] = token
+	if Global.CloudURL != DEFAULT_CLOUD_URL {
+		fields["cloud_url"] = Global.CloudURL
+	}
 	if data, err = json.MarshalIndent(fields, "", "  "); err != nil {
 		return err
 	}

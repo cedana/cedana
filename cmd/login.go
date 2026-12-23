@@ -10,6 +10,7 @@ import (
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/login"
 	"github.com/cedana/cedana/pkg/utils"
+	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
 
@@ -35,7 +36,9 @@ var loginCmd = &cobra.Command{
 		if len(args) > 0 {
 			token = args[0]
 		} else {
-			fmt.Fprint(os.Stderr, "Token: ")
+			if isatty.IsTerminal(os.Stdin.Fd()) {
+				fmt.Fprint(os.Stderr, "Token: ")
+			}
 			token, _ = bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
 		}
 		if token = strings.TrimSpace(token); token == "" {

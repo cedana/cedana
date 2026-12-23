@@ -53,6 +53,16 @@ func TestSaveToken(t *testing.T) {
 		t.Errorf("a new config: %v", got)
 	}
 
+	// Another Cedana Cloud than the default is what the login is for
+	Global.CloudURL = "https://cloud.test"
+	if err := SaveToken("one"); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); len(got) != 2 || got["cloud_url"] != "https://cloud.test" {
+		t.Errorf("the login of another Cedana Cloud: %v", got)
+	}
+	Global.CloudURL = DEFAULT_CLOUD_URL
+
 	// The rest of the file stays as it is, and what the environment sets is not written to it
 	if err := os.WriteFile(path(), []byte(`{"log_level": "debug", "gpu": {"shm_size": 8589934592}, "mine": 1}`), FILE_PERM); err != nil {
 		t.Fatal(err)
