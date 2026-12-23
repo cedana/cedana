@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"slices"
+	"strings"
 	"testing"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
@@ -114,12 +115,13 @@ func TestCheck(t *testing.T) {
 // remote either.
 type named struct {
 	filesystem.Storage
+	dir     string
 	created []string
 }
 
 func (n *named) Create(ctx context.Context, path string) (io.WriteCloser, error) {
 	n.created = append(n.created, path)
-	return n.Storage.Create(ctx, path)
+	return n.Storage.Create(ctx, n.dir+strings.TrimPrefix(path, "csx:/"))
 }
 
 func (n *named) IsRemote() bool { return false }
@@ -128,8 +130,8 @@ func (n *named) IsRemote() bool { return false }
 // written in place.
 func TestWriteInPlaceOffTheFilesystem(t *testing.T) {
 	ctx := context.Background()
-	storage := &named{}
-	dump := t.TempDir() + "/job.tar"
+	storage := &named{dir: t.TempDir()}
+	dump := "csx://job.tar"
 	if err := Write(ctx, storage, New(&daemon.DumpReq{Name: "job"}, &daemon.DumpResp{}, dump, 1, nil)); err != nil {
 		t.Fatal(err)
 	}
