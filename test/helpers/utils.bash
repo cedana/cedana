@@ -33,6 +33,15 @@ unix_nano() {
     date +%s%N
 }
 
+# Inverts the byte at offset of file, in place
+flip_byte() {
+    local file=$1
+    local offset=$2
+    local byte
+    byte=$(od -An -tu1 -j "$offset" -N 1 "$file" | tr -d ' ')
+    printf "\\$(printf '%03o' $((byte ^ 255)))" | dd of="$file" bs=1 seek="$offset" conv=notrunc status=none
+}
+
 random_free_port() {
     while true; do
         PORT=$(( ( RANDOM % 64511 ) + 1024 ));
