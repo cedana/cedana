@@ -96,6 +96,7 @@ func TestWithoutDoor(t *testing.T) {
 	if err != nil || len(credential.Capabilities) != 1 {
 		t.Fatalf("login: %v, %v", credential, err)
 	}
+	config.Global.Token = "" // as in a daemon that started before the login
 	for range 2 {
 		if body, err := get(binary); err != nil || body != "a file" {
 			t.Errorf("with a login: %q, %v", body, err)

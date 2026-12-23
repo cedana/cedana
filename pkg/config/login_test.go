@@ -45,6 +45,10 @@ func TestSaveToken(t *testing.T) {
 	if err := SaveToken("one"); err != nil {
 		t.Fatal(err)
 	}
+	// A process that read its config before the login finds it too
+	if Global.Token = ""; Token() != "one" {
+		t.Errorf("the login of a process that started before it: %q", Token())
+	}
 	if got := read(); len(got) != 1 || got["token"] != "one" {
 		t.Errorf("a new config: %v", got)
 	}

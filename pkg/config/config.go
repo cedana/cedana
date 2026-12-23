@@ -291,6 +291,19 @@ func path() string {
 	return filepath.Join(Dir, FILE_NAME+"."+FILE_TYPE)
 }
 
+// Token is the machine's login as it is now: `cedana login` may have written it to the config file
+// since this process read its config. The environment's takes precedence, as for every setting.
+func Token() string {
+	if os.Getenv(ENV_PREFIX+"_TOKEN") != "" {
+		return Global.Token
+	}
+	var saved struct{ Token string }
+	if data, err := os.ReadFile(path()); err == nil && json.Unmarshal(data, &saved) == nil && saved.Token != "" {
+		return saved.Token
+	}
+	return Global.Token
+}
+
 // SaveToken keeps the machine's login in the config file, and the rest of the file as it is. Only
 // root can read the file from then on.
 func SaveToken(token string) error {

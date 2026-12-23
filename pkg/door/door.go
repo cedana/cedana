@@ -1,4 +1,4 @@
-// Package door is how what runs on a node (the daemon, plugin installs, the engine of a SLURM job)
+// Package door is how what runs on a node (the daemon, plugin installs, the runtime of a job)
 // reaches the cluster's spoke: a Unix socket the node's helper serves, at the config's door. Whoever
 // may open the socket may use it, so there is no address to set and no token to keep: the node's is
 // root's alone. On a machine that is in no cluster, and so has no door, plugins and cedana:// come
@@ -76,7 +76,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil, err
 	}
-	if config.Global.Token == "" {
+	if config.Token() == "" {
 		return fail(&NoLoginError{missing})
 	}
 	cloud, err := url.Parse(config.Global.CloudURL)
@@ -105,7 +105,7 @@ func fromCloud(path string) bool {
 // and waits for none.
 func Usable() bool {
 	err := unix.Access(config.Global.Door, unix.R_OK|unix.W_OK)
-	return err == nil || errors.Is(err, unix.ENOENT) && os.Geteuid() == 0 && config.Global.Token == ""
+	return err == nil || errors.Is(err, unix.ENOENT) && os.Geteuid() == 0 && config.Token() == ""
 }
 
 // Listen makes a door at path that only this process's user can open, in place of one left there.

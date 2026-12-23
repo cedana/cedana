@@ -46,7 +46,7 @@ var (
 func Get(ctx context.Context) (*Credential, error) {
 	mu.Lock()
 	defer mu.Unlock()
-	token := config.Global.Token
+	token := config.Token()
 	if kept.Credential != nil && kept.token == token && time.Until(kept.ExpiresAt) > time.Hour {
 		return kept.Credential, nil
 	}
@@ -60,7 +60,7 @@ func Get(ctx context.Context) (*Credential, error) {
 
 // Login logs this machine in with the token, in place of the one it has, and keeps it in the config
 func Login(ctx context.Context, token string) (*Credential, error) {
-	old := config.Global.Token
+	old := config.Token()
 	if old == token {
 		old = ""
 	}
@@ -135,7 +135,7 @@ func call(ctx context.Context, action string, in, out any) error {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("Cedana Cloud could not be reached: %w", err)
+		return fmt.Errorf("could not reach Cedana Cloud: %w", err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
