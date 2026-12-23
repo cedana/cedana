@@ -43,4 +43,14 @@ teardown_file() {
     [ -n "$node" ]
     out=$(curl -sf "$url/v1/clusters/local/nodes" -H "Authorization: Bearer $SPOKE_TOKEN")
     [[ "$out" == *"$node"* ]]
+
+    # Each is healthy: a check that fails on a node that works would show here
+    for _ in $(seq 30); do
+        out=$(curl -sf "$url/v1/clusters/local/nodes" -H "Authorization: Bearer $SPOKE_TOKEN" |
+            jq -r '.nodes[] | select(.state != "NODE_STATE_READY") | "\(.name) \(.state): \(.stateReason)"')
+        [ -n "$out" ] || break
+        sleep 2
+    done
+    echo "$out"
+    [ -z "$out" ]
 }
