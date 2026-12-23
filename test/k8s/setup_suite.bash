@@ -93,8 +93,12 @@ setup_suite() {
     # Install Cedana helm chart unless skipped
     if [ "${SKIP_HELM:-0}" != "1" ]; then
         # What a cancelled run left: its release, and the cluster's enrollment (its id is the UID of
-        # kube-system, the same each run), which would refuse this run's new enrollment token
-        helm_uninstall_cedana "$CEDANA_NAMESPACE"
+        # kube-system, the same each run), which would refuse this run's new enrollment token.
+        # One stopped halfway may not uninstall as it should, which is for teardown to test, not this
+        helm_uninstall_cedana "$CEDANA_NAMESPACE" || {
+            helm uninstall cedana -n "$CEDANA_NAMESPACE" --no-hooks --wait --timeout=2m
+            delete_namespace "$CEDANA_NAMESPACE"
+        }
         cloud_unenroll "$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')"
         cloud_forget_stale
         helm_install_cedana "$CLUSTER_NAME" "$CEDANA_NAMESPACE"
