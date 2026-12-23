@@ -142,7 +142,7 @@ session=""
 for _ in $(seq 60); do
     if [[ -s /var/lib/cedana-spoke/ca.crt ]] &&
         session=$(curl -fsS --unix-socket /run/cedana/spoke.sock -X POST http://spoke/session |
-            python3 -c 'import json,sys; print(json.load(sys.stdin)["token"], end="")'); then
+            python3 -c 'import json,sys; print(json.load(sys.stdin)["token"], end="")' 2>/dev/null); then
         break
     fi
     echo "Waiting for the spoke..."
