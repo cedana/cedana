@@ -32,20 +32,25 @@ func (noStorage) ReadPath(context.Context, *daemon.ReadPathReq, ...grpc.CallOpti
 }
 
 func (noStorage) HealthCheck(context.Context, *daemon.HealthCheckReq, ...grpc.CallOption) (*daemon.HealthCheckResp, error) {
-	return &daemon.HealthCheckResp{}, nil
+	return &daemon.HealthCheckResp{Parts: map[string]*daemon.Part{"cedana": {}}}, nil
 }
 
 // stream is a spoke that records what it is sent, and gives the work put on work.
 type stream struct {
-	mu   sync.Mutex
-	sent []*apiv1.NodeMessage
-	stop chan struct{}
-	work chan *apiv1.Work
+	mu     sync.Mutex
+	sent   []*apiv1.NodeMessage
+	health *apiv1.NodeHealth
+	stop   chan struct{}
+	work   chan *apiv1.Work
 }
 
 func (s *stream) send(m *apiv1.NodeMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if m.HasHealth() { // comes when the check is done, among whatever else is sent then
+		s.health = m.GetHealth()
+		return nil
+	}
 	s.sent = append(s.sent, m)
 	return nil
 }
@@ -83,7 +88,7 @@ func (s *stream) wait(t *testing.T, n int) []*apiv1.NodeMessage {
 
 func TestCheckpointable(t *testing.T) {
 	h := &Helper{Daemon: noStorage{}, Node: "c1"}
-	h.SetCheckpointable([]string{"13", "12"}) // before any stream: told after the hello
+	h.SetCheckpointable(map[string]string{"13": "", "12": "nightly"}) // before any stream: told after the hello
 	s := &stream{stop: make(chan struct{})}
 	done := make(chan error)
 	go func() { done <- h.Serve(context.Background(), s.send, s.recv) }()
@@ -91,8 +96,8 @@ func TestCheckpointable(t *testing.T) {
 	if !sent[0].HasHello() || !slices.Equal(sent[1].GetCheckpointable().GetWorkloadIds(), []string{"12", "13"}) {
 		t.Fatalf("hello, then what the node can checkpoint: %v", sent)
 	}
-	h.SetCheckpointable([]string{"12", "13"}) // no change: nothing sent
-	h.SetCheckpointable([]string{"12"})
+	h.SetCheckpointable(map[string]string{"12": "nightly", "13": ""}) // no change: nothing sent
+	h.SetCheckpointable(map[string]string{"12": "nightly"})
 	if sent := s.wait(t, 3); !slices.Equal(sent[2].GetCheckpointable().GetWorkloadIds(), []string{"12"}) {
 		t.Fatalf("a change is sent at once: %v", sent[2])
 	}
@@ -111,11 +116,17 @@ func (brokenPlugin) HealthCheck(context.Context, *daemon.HealthCheckReq, ...grpc
 	}}, nil
 }
 
-func TestBrokenPluginDoesNotConnect(t *testing.T) {
-	err := (&Helper{Daemon: brokenPlugin{}, Node: "c1"}).Run(context.Background(), "spoke:1", "no-ca.pem")
-	if err == nil || err.Error() != "plugin runc: another build" {
-		t.Errorf("Run: %v", err)
+func TestHealthIsTold(t *testing.T) {
+	s, done := serve(&Helper{Daemon: brokenPlugin{}, Node: "c1"})
+	s.wait(t, 2) // two hellos: the first lacks the components
+	s.mu.Lock()
+	checks := s.health.GetChecks()
+	s.mu.Unlock()
+	if len(checks) != 2 || checks[1].GetPart() != plugins.LOAD_CHECK || checks[1].GetName() != "runc" || checks[1].GetErrors()[0] != "another build" {
+		t.Errorf("the node's health: %v", checks)
 	}
+	close(s.stop)
+	<-done
 }
 
 func TestReportsKeptUntilAcked(t *testing.T) {

@@ -85,8 +85,8 @@ type Helper struct {
 	mu             sync.Mutex                     // guards all below but telling; not held while sending
 	telling        sync.Mutex                     // the spoke hears what the node can checkpoint in order; taken before mu
 	cancels        map[string]context.CancelCauseFunc
-	checkpointable []string // what the node last said it can checkpoint; nil when its platform does not say
-	seq            uint64   // of the last report
+	checkpointable *apiv1.Checkpointable // what the node last said it can checkpoint; nil when its platform does not say
+	seq            uint64                // of the last report
 	unacked        map[uint64]*unacked
 	restoring      map[string]bool // the restore reports sent and not yet acknowledged, by file
 	upgrading      bool            // a release is being installed
@@ -100,16 +100,9 @@ type unacked struct {
 }
 
 // Run holds the stream to the spoke at address until it breaks or ctx is done. The spoke must
-// present a certificate signed by the CA in caPath; the helper sends it its Credentials. A node
-// whose daemon is not up, or could not load a plugin, does not connect: the spoke never has it as ready.
+// present a certificate signed by the CA in caPath; the helper sends it its Credentials. What
+// the node's daemon can't do is told as its health (tellHealth), and keeps the node from being ready.
 func (h *Helper) Run(ctx context.Context, address, caPath string) error {
-	health, err := h.Daemon.HealthCheck(ctx, &daemon.HealthCheckReq{}, grpc.WaitForReady(true)) // it may start after the helper
-	if err != nil {
-		return fmt.Errorf("the daemon does not answer: %w", err)
-	}
-	if err := PluginsLoaded(health); err != nil {
-		return err
-	}
 	roots, err := spokeRoots(caPath)
 	if err != nil {
 		return err
@@ -198,7 +191,7 @@ func (h *Helper) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error,
 	checkpointable := h.checkpointable
 	h.mu.Unlock()
 	if checkpointable != nil {
-		if err := send(apiv1.NodeMessage_builder{Checkpointable: apiv1.Checkpointable_builder{WorkloadIds: checkpointable}.Build()}.Build()); err != nil {
+		if err := send(apiv1.NodeMessage_builder{Checkpointable: checkpointable}.Build()); err != nil {
 			h.telling.Unlock()
 			return err
 		}
@@ -223,6 +216,7 @@ func (h *Helper) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error,
 	if h.GPUs != nil && len(hello.GetGpus()) == 0 {
 		go h.tellGPUs(storageCtx, GPUS_AGAIN)
 	}
+	go h.tellHealth(storageCtx, HEALTH_AGAIN, len(hello.GetParts()) > 0)
 	for _, msg := range again {
 		if err := send(msg); err != nil {
 			return err
@@ -304,6 +298,62 @@ func (h *Helper) tellGPUs(ctx context.Context, every time.Duration) {
 	}
 }
 
+// How often the spoke is told the node's health; a tenth of it while there are errors, so that a node
+// that was mended soon shows as ready.
+const HEALTH_AGAIN = 5 * time.Minute
+
+// tellHealth tells the spoke what the daemon's health check finds, of every plugin, until ctx is done.
+// known is whether the hello had the node's components, which it lacks when the daemon starts after
+// the helper: they are then told with another hello.
+func (h *Helper) tellHealth(ctx context.Context, every time.Duration, known bool) {
+	for {
+		health := h.health(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		again := every
+		if slices.ContainsFunc(health.GetChecks(), func(c *apiv1.HealthCheck) bool { return len(c.GetErrors()) > 0 }) {
+			again = every / 10
+		}
+		messages := []*apiv1.NodeMessage{apiv1.NodeMessage_builder{Health: health}.Build()}
+		if !known && !slices.ContainsFunc(health.GetChecks(), func(c *apiv1.HealthCheck) bool { return c.GetPart() == DAEMON_CHECK }) {
+			known = true
+			messages = append(messages, apiv1.NodeMessage_builder{Hello: h.hello(ctx)}.Build())
+		}
+		for _, msg := range messages {
+			if err := h.sendNow(msg); err != nil {
+				log.Warn().Err(err).Msg("the spoke was not told the node's health")
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(again):
+		}
+	}
+}
+
+// DAEMON_CHECK is the part of a health check that says the daemon doesn't answer.
+const DAEMON_CHECK = "daemon"
+
+// health is the daemon's health check, of every plugin, as the spoke's API has it. It waits a while for
+// a daemon that is not up.
+func (h *Helper) health(ctx context.Context) *apiv1.NodeHealth {
+	health := apiv1.NodeHealth_builder{CheckedAt: timestamppb.Now()}.Build()
+	resp, err := h.Daemon.HealthCheck(ctx, &daemon.HealthCheckReq{Full: true}, grpc.WaitForReady(true))
+	if err != nil {
+		health.SetChecks([]*apiv1.HealthCheck{apiv1.HealthCheck_builder{Part: DAEMON_CHECK, Name: "answer", Errors: []string{err.Error()}}.Build()})
+	}
+	for _, result := range resp.GetResults() {
+		for _, c := range result.GetComponents() {
+			health.SetChecks(append(health.GetChecks(), apiv1.HealthCheck_builder{
+				Part: result.GetName(), Name: c.GetName(), Value: c.GetData(), Errors: c.GetErrors(), Warnings: c.GetWarnings(),
+			}.Build()))
+		}
+	}
+	return health
+}
+
 // hello is what the node says of itself to the spoke.
 func (h *Helper) hello(ctx context.Context) *apiv1.NodeHello {
 	hello := apiv1.NodeHello_builder{
@@ -343,20 +393,25 @@ func (h *Helper) upgrade(ctx context.Context, work *apiv1.ReleaseWork) {
 }
 
 // SetCheckpointable tells the spoke which workloads on this node it can checkpoint, where the node
-// is what knows. It is told again on each new stream.
-func (h *Helper) SetCheckpointable(workloadIDs []string) {
-	slices.Sort(workloadIDs)
+// is what knows, each with the checkpoint name it was submitted with, if any. It is told again on
+// each new stream.
+func (h *Helper) SetCheckpointable(names map[string]string) {
+	c := apiv1.Checkpointable_builder{WorkloadIds: slices.Sorted(maps.Keys(names)), CheckpointNames: map[string]string{}}.Build()
+	for id, name := range names {
+		if name != "" {
+			c.GetCheckpointNames()[id] = name
+		}
+	}
 	h.telling.Lock()
 	defer h.telling.Unlock()
 	h.mu.Lock()
-	if h.checkpointable != nil && slices.Equal(h.checkpointable, workloadIDs) {
+	if proto.Equal(h.checkpointable, c) {
 		h.mu.Unlock()
 		return
 	}
-	h.checkpointable = append([]string{}, workloadIDs...)
-	ids := h.checkpointable
+	h.checkpointable = c
 	h.mu.Unlock()
-	if err := h.sendNow(apiv1.NodeMessage_builder{Checkpointable: apiv1.Checkpointable_builder{WorkloadIds: ids}.Build()}.Build()); err != nil && err != errNotConnected {
+	if err := h.sendNow(apiv1.NodeMessage_builder{Checkpointable: c}.Build()); err != nil && err != errNotConnected {
 		log.Warn().Err(err).Msg("could not tell the spoke what this node can checkpoint; it is told on the next stream")
 	}
 }
@@ -460,8 +515,8 @@ func restoreOperation(r restorereport.Report) *apiv1.Operation {
 	return op
 }
 
-// PluginsLoaded is an error if the daemon could not load a plugin that is installed: such a node
-// would look ready, but every container started on it could fail.
+// PluginsLoaded is an error if the daemon could not load a plugin that is installed: every container
+// started on such a node could fail.
 func PluginsLoaded(health *daemon.HealthCheckResp) error {
 	var errs []error
 	for _, result := range health.GetResults() {

@@ -161,6 +161,9 @@ func run(t *testing.T, d fakeDaemon, work ...*apiv1.Work) []*apiv1.NodeMessage {
 	given := 0
 	err := h.Serve(context.Background(),
 		func(m *apiv1.NodeMessage) error {
+			if m.HasHealth() { // comes when the check is done
+				return nil
+			}
 			mu.Lock()
 			sent = append(sent, m)
 			mu.Unlock()
