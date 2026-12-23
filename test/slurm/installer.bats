@@ -129,6 +129,9 @@ teardown() {
 
 @test "installer: uninstalling leaves SLURM as it was" {
     local c
+    # The last test's job is gone, from the spoke's list too, which is up to a second old
+    until [ -z "$(slurm_exec squeue -h)" ]; do sleep 1; done
+    sleep 2
     for c in $(_slurm_login_containers); do
         run docker exec "$c" cedana slurm destroy
         assert_success
