@@ -96,7 +96,7 @@ setup_suite() {
         # kube-system, the same each run), which would refuse this run's new enrollment token.
         # One stopped halfway may not uninstall as it should, which is for teardown to test, not this
         helm_uninstall_cedana "$CEDANA_NAMESPACE" || {
-            helm uninstall cedana -n "$CEDANA_NAMESPACE" --no-hooks --wait --timeout=2m
+            helm uninstall cedana -n "$CEDANA_NAMESPACE" --no-hooks --wait --timeout=2m --ignore-not-found
             delete_namespace "$CEDANA_NAMESPACE"
         }
         cloud_unenroll "$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')"
