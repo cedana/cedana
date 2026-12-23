@@ -210,9 +210,8 @@ func WriteTo(src *os.File, dst io.Writer, compression string) (n int64, err erro
 	if err != nil {
 		return 0, err
 	}
-	defer writer.Close()
-
-	return src.WriteTo(writer)
+	n, err = src.WriteTo(writer)
+	return n, errors.Join(err, writer.Close()) // writes what is left to compress
 }
 
 // ReadFrom reads the contents of the src and writes it to the provided target.

@@ -122,6 +122,9 @@ func TestGlob(t *testing.T) {
 	if totalBytes == 0 {
 		t.Fatal("No data written to shards! Dump may have failed.")
 	}
+	if n := dumpFs.written.Load(); n != int64(totalBytes) {
+		t.Errorf("the dump is said to be %d bytes, and is %d", n, totalBytes)
+	}
 
 	t.Log("Phase 2: Serve - reading files from shards and testing afero.Glob")
 	restoreFs, waitRestore, err := NewStreamingFs(
@@ -273,6 +276,7 @@ func TestStreamedImages(t *testing.T) {
 		want    []string
 	}{
 		{"named, not listed", &unlisted{}, "cedana://ci/c1", streamed, names},
+		{"named like a tarball", &unlisted{}, "cedana://ci/c1.tar.lz4", streamed, names},
 		{"a tarball, not listed", &unlisted{}, "cedana://ci/c1.tar.lz4", &daemon.Manifest{}, nil},
 		{"not named", &filesystem.Storage{}, dir, &daemon.Manifest{}, names},
 		{"names of files elsewhere", &unlisted{}, "cedana://ci/c1", &daemon.Manifest{Labels: map[string]string{manifest.LabelStreams: "../img-0,../../x"}}, []string{"img-0"}},

@@ -124,8 +124,7 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 				return nil, err
 			}
 
-			var waitForIO func() error
-			opts.DumpFs, waitForIO, err = NewStreamingFs(
+			streamed, waitForIO, err := NewStreamingFs(
 				ctx,
 				imgStreamer.BinaryPaths()[0],
 				socketDir(f),
@@ -136,6 +135,7 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to create streaming fs: %v", err)
 			}
+			opts.DumpFs = streamed
 
 			// XXX: We do not differentiate between leave-running or not, because unfortunately CRIU
 			// does not close the streaming file descriptors on its side when the PostDumpFunc is triggered.
@@ -197,6 +197,7 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 
 				defer func() {
 					err = errors.Join(err, waitForIO())
+					opts.Stored.Size = streamed.written.Load()
 					if err != nil {
 						return
 					}
@@ -220,6 +221,7 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 					_, end := profiling.StartTimingCategory(ctx, "storage", waitForIO)
 					err = errors.Join(err, waitForIO())
 					end()
+					opts.Stored.Size = streamed.written.Load()
 				}()
 			}
 
@@ -228,6 +230,7 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 				req.Labels = map[string]string{}
 			}
 			req.Labels[manifest.LabelStreams] = strings.Join(images, ",")
+			opts.Stored.Parts["streamer"] = nil
 
 			return next(ctx, opts, resp, req)
 		}

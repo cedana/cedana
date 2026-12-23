@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -64,6 +65,7 @@ type Fs struct {
 	dir       string
 	globCache map[string][]string // Cache glob results since streamer state is consumed
 	globMutex sync.Mutex
+	written   atomic.Int64 // bytes of the dump, before compression; final once waited for
 }
 
 // The capture socket name must fit in sockaddr_un, including the terminating NUL.
@@ -96,6 +98,9 @@ func NewStreamingFs(
 	if streams < 2 {
 		return nil, nil, fmt.Errorf("invalid number of streams: %d", streams)
 	}
+
+	fs = &Fs{mode: mode, dir: imagesDir, globCache: make(map[string][]string)}
+	written := &fs.written // fs is nil in the goroutines below once this has failed
 
 	log := log.Ctx(ctx).With().Str("plugin", "streamer").Str("path", filepath.Dir(paths[0])).Int32("streams", streams).Str("mode", mode.String()).Logger()
 
@@ -170,7 +175,8 @@ func NewStreamingFs(
 					fmt.Sprintf("shard-%d", i),
 					compression,
 				)
-				_, err := cedana_io.WriteTo(readFds[i], file, compression)
+				n, err := cedana_io.WriteTo(readFds[i], file, compression)
+				written.Add(n)
 				readFds[i].Close()
 				if err != nil {
 					ioErr <- err
@@ -236,13 +242,6 @@ func NewStreamingFs(
 	err = cmd.Start()
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to start streamer: %w", err)
-	}
-
-	fs = &Fs{
-		mode:      mode,
-		conn:      nil,
-		dir:       imagesDir,
-		globCache: make(map[string][]string),
 	}
 
 	// Clean up on exit
@@ -617,11 +616,10 @@ func imgPaths(dir string, names []string) []string {
 // manifest names them; storage is listed only for a dump whose manifest does not, as whoever
 // restores a dump may not be let list its storage.
 func StreamedImages(ctx context.Context, storage cedana_io.Storage, path string, m *daemon.Manifest) (names []string, err error) {
-	if _, tarball := cedana_io.TarCompressionFromPath(path); tarball {
-		return nil, nil
-	}
 	if streams := m.GetLabels()[manifest.LabelStreams]; streams != "" {
 		names = strings.Split(streams, ",")
+	} else if _, tarball := cedana_io.TarCompressionFromPath(path); tarball {
+		return nil, nil
 	} else {
 		isDir, err := storage.IsDir(ctx, path)
 		if err != nil {
