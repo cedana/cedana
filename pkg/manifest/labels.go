@@ -13,4 +13,5 @@ const (
 	LabelTaskName       = "cedana.ai/task-name"       //
 	LabelSpec           = "cedana.ai/spec"            // the scheduler's own description of the execution, to restore from
 	LabelWorkload       = "cedana.ai/workload"        // the workload and the execution dumped, with its cluster, as JSON
+	LabelLabels         = "cedana.ai/labels"          // the labels the checkpoint was asked for with, as JSON
 )

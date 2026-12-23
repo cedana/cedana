@@ -2,6 +2,7 @@ package helper
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"sort"
@@ -241,6 +242,12 @@ func addManifest(byID map[string]*apiv1.Checkpoint, node string, m *daemon.Manif
 			CreatedAt: timestamppb.New(time.Unix(m.GetCreatedAt(), 0)),
 			Parts:     partsOf(m.GetParts()),
 		}.Build()
+		if asked := labels[manifest.LabelLabels]; asked != "" {
+			var l map[string]string
+			if json.Unmarshal([]byte(asked), &l) == nil {
+				c.SetLabels(l)
+			}
+		}
 		if source := labels[manifest.LabelWorkload]; source != "" {
 			w := &apiv1.Workload{}
 			if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal([]byte(source), w); err == nil {

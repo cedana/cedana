@@ -6,8 +6,16 @@ buf.build/gen/go/cedana/cedana-image-streamer/protocolbuffers/go v1.36.11-202609
 buf.build/gen/go/cedana/cedana-image-streamer/protocolbuffers/go v1.36.11-20260909161930-d6957fd0778a.1/go.mod h1:kV15BFc7NMSZ8iS0sr37eQoVFeeX616LLi5HCr9zDMI=
 buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-219d166d55c7.1 h1:sFN3z67xbH8jy2enFxX3dJs3di1J+tSylvPLLNhEMCQ=
 buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-219d166d55c7.1/go.mod h1:5BxSXJCxO+drw7CFqRoU6cqOeACxEXonn4zhI3fxHIo=
+buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-5498c84cd3b5.1 h1:Q2sW91ZIkf/W10A9akqtpMCBzT/nfFa4NtdbVWnEUyw=
+buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-5498c84cd3b5.1/go.mod h1:jtBA6LRWjh7l8I5+94KSeB1wlvQfKQ2OExlE0emqNu4=
+buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-bf168e0ea5c5.1 h1:Jlc9w7tjgUymI5VSYlkhn+0Kd1fKFcXXHPQZcVUqR3M=
+buf.build/gen/go/cedana/cedana/grpc/go v1.6.2-00000000000000-bf168e0ea5c5.1/go.mod h1:odOOjnN4rtELZEAKLMY+tY3y3WjJzmjQP39zI1YE5U4=
 buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-219d166d55c7.2 h1:w9awJS/20fLkn4p+L01sBQUuNzGPD4lbAkBN8FQZ5Ww=
 buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-219d166d55c7.2/go.mod h1:Ek6gksI7kc46l3nB1bJN4VWZwPAFAwCju+ntSX/w89A=
+buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-5498c84cd3b5.2 h1:HZ4tfZFZO9WPRQzoxcmEPO0ha10zOwzDQrKbvcY2Vr0=
+buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-5498c84cd3b5.2/go.mod h1:JcmjXI5XRn0qpJB1Nx5FFU5mU4xh8wUcbay0MFoBg/c=
+buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-bf168e0ea5c5.2 h1:J/q6K9xFbJP0IaofrOQqBZvPSUvHunOLNR0YQWrvv04=
+buf.build/gen/go/cedana/cedana/protocolbuffers/go v1.36.12-00000000000000-bf168e0ea5c5.2/go.mod h1:jQCIxa3Nxngdy/c1f5g9cmNQHXGTNYgJm/4MtteZ9IQ=
 buf.build/gen/go/cedana/criu/protocolbuffers/go v1.36.12-00000000000000-f9d4cbef61b2.2 h1:CLJ4Or74++cJYWrIFs4tLzyEMlTwxN0MztKDCyS5wrM=
 buf.build/gen/go/cedana/criu/protocolbuffers/go v1.36.12-00000000000000-f9d4cbef61b2.2/go.mod h1:o98Koki525dQuXUFPp8RwuyZ18vJ1gdJ7nAKaUtcXPM=
 cloud.google.com/go v0.26.0/go.mod h1:aQUYkXzVsufM+DwF1aE+0xfcU+56JwCaLick0ClmMTw=
