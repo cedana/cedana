@@ -89,6 +89,8 @@ jobs:
         run: |
           set -euo pipefail
           jq -e 'type == "object"' <<<"$PLAN" >/dev/null || { echo "::error::plan isn't a JSON object"; exit 1; }
+          # Marshal before CED-2382 passes no UI version: it is main's, but for that ticket's own runs
+          VERSIONS=$(jq '.ui_version //= (.cedana_version | if startswith("feature/ced-2382-") then . else "main" end)' <<<"$VERSIONS")
           # Every version is a branch, a tag or "none"; anything else is refused before it reaches a shell.
           jq -r 'to_entries[] | "\(.key)=\(.value)"' <<<"$VERSIONS" | while IFS= read -r kv; do
             [[ "$kv" =~ ^[a-z_]+_version=[A-Za-z0-9._/-]+$ ]] || { echo "::error::invalid version: $kv"; exit 1; }
@@ -99,7 +101,7 @@ jobs:
             printf 'slurm_installer_versions='
             jq -r '{VERSION: .slurm_version, CEDANA_VERSION: .cedana_version, CEDANA_PLUGINS_CRIU_VERSION: .criu_version,
               CEDANA_PLUGINS_GPU_VERSION: .gpu_version, CEDANA_PLUGINS_STREAMER_VERSION: .streamer_version,
-              CEDANA_PROPAGATOR_VERSION: .propagator_version, CEDANA_UI_VERSION: (.ui_version // .cedana_version)}
+              CEDANA_PROPAGATOR_VERSION: .propagator_version, CEDANA_UI_VERSION: .ui_version}
               | [to_entries[] | select(.value != null and .value != "none") | "\(.key)=\(.value)"] | join(" ")' <<<"$VERSIONS"
           } >> "$GITHUB_OUTPUT"
           for ref in "$(jq -r .cedana_ref <<<"$PLAN")" "$(jq -r '.slurm_ref // ""' <<<"$PLAN")"; do
@@ -130,7 +132,7 @@ jobs:
       csx_version: ${{ needs.manifest.outputs.csx_version }}
       oci_runtime_version: ${{ needs.manifest.outputs.oci_runtime_version }}
       propagator_version: ${{ needs.manifest.outputs.propagator_version }}
-      ui_version: ${{ needs.manifest.outputs.ui_version || needs.manifest.outputs.cedana_version }} # the ticket's UI branch unless marshal passes one (marshal before CED-2382 doesn't)
+      ui_version: ${{ needs.manifest.outputs.ui_version }}
       helm_chart_version: ${{ needs.manifest.outputs.helm_chart_version }}
       slurm_version: ${{ needs.manifest.outputs.slurm_version }}
       slurm_ref: ${{ fromJSON(inputs.plan).slurm_ref }}
