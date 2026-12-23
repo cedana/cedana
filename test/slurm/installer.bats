@@ -3,9 +3,9 @@
 # bats file_tags=slurm,installer
 
 # cedana-slurm's scripts/install-release.sh as an operator runs it, on a cluster without Cedana: from
-# Cedana Cloud, once, on the controller, which sets up the other nodes through SLURM, then on the login
-# node with the command that prints. Then what they would do next: run a job, checkpoint and restore
-# it, upgrade, and uninstall. The other suites set Cedana up from the run's artifacts instead.
+# Cedana Cloud, on the controller, then on another node and the login node, then on the controller for
+# every node at once. Then what they would do next: run a job, checkpoint and restore it, upgrade, and
+# uninstall. The other suites set Cedana up from the run's artifacts instead.
 #
 # SLURM_INSTALL_VERSIONS names what is installed, as the script's own environment does (e.g.
 # "VERSION=main CEDANA_VERSION=main ..."). The tests go in order, each on what the one before left.
@@ -27,12 +27,13 @@ nodes() {
     _slurm_compute_containers
 }
 
-# Runs the installer on the controller, as piped from Cedana Cloud, with more settings in ENVS
-#   installer [argument...]
+# Runs the installer on a node, as piped from Cedana Cloud, with more settings in ENVS
+#   installer <container> [argument...]
 installer() {
-    local env=()
+    local c="$1" env=()
+    shift
     read -r -a env <<<"$SLURM_INSTALL_VERSIONS ${ENVS:-}"
-    docker exec -i "$SLURM_CONTROLLER_CONTAINER" env "${env[@]}" bash -s -- "$@" <"$BATS_FILE_TMPDIR/install.sh"
+    docker exec -i "$c" env "${env[@]}" bash -s -- "$@" <"$BATS_FILE_TMPDIR/install.sh"
 }
 
 setup_file() {
@@ -65,7 +66,7 @@ teardown() {
 }
 
 @test "installer: a SLURM version without a build is refused, and nothing is changed" {
-    ENVS="CEDANA_SLURM_BUILDS=amd64/slurm-1-2-3-1 CEDANA_ENROLLMENT_TOKEN=$CEDANA_CLOUD_ENROLLMENT_TOKEN" run installer
+    ENVS="CEDANA_SLURM_BUILDS=amd64/slurm-1-2-3-1 CEDANA_ENROLLMENT_TOKEN=$CEDANA_CLOUD_ENROLLMENT_TOKEN" run installer "$SLURM_CONTROLLER_CONTAINER"
     assert_failure
     assert_output --partial "is not supported"
     assert_output --partial "It supports SLURM 1.2.3 on x86_64."
@@ -73,17 +74,34 @@ teardown() {
     refute_output --regexp '^/'
 }
 
-@test "installer: one command sets up the cluster, and the one it prints a login node" {
-    local c command
-    ENVS="CEDANA_ENROLLMENT_TOKEN=$CEDANA_CLOUD_ENROLLMENT_TOKEN CEDANA_STORAGE=$SLURM_INSTALL_STORAGE CEDANA_CLUSTER_NAME=$SLURM_INSTALL_NAME" run installer
+@test "installer: a node at a time, the controller first" {
+    local c one others
+    one="$(_slurm_compute_containers | awk '{ print $1 }')"
+    others="$(_slurm_compute_containers | wc -w)"
+    run installer "$one" --spoke "$SLURM_CONTROLLER_CONTAINER"
+    assert_failure
+    assert_output --partial "The spoke on $SLURM_CONTROLLER_CONTAINER doesn't answer"
+
+    ENVS="CEDANA_ENROLLMENT_TOKEN=$CEDANA_CLOUD_ENROLLMENT_TOKEN CEDANA_STORAGE=$SLURM_INSTALL_STORAGE CEDANA_CLUSTER_NAME=$SLURM_INSTALL_NAME" run installer "$SLURM_CONTROLLER_CONTAINER"
     assert_success
-    assert_output --partial "Cedana runs on $(nodes | wc -w) of $(nodes | wc -w) nodes"
-    command="$(grep -o 'curl .*/slurm/install' <<<"$output")"
-    [ -n "$command" ]
-    for c in $(_slurm_login_containers); do
-        run docker exec "$c" bash -c "set -o pipefail; $command | bash"
+    assert_output --partial "Cedana doesn't run yet on $others of SLURM's $others other nodes"
+    assert_output --partial "sudo bash -s -- --spoke $SLURM_CONTROLLER_CONTAINER"
+    # A machine without Cedana still submits and runs jobs
+    slurm_submit_exec sbatch --help >/dev/null
+    slurm_submit_exec srun -w "$one" true
+
+    for c in "$one" $(_slurm_login_containers); do
+        run installer "$c" --spoke "$SLURM_CONTROLLER_CONTAINER"
         assert_success
     done
+    slurm_submit_exec sbatch --help 2>&1 | grep -- --cedana-restore-job
+}
+
+@test "installer: all nodes at once, from the controller" {
+    local c
+    run installer "$SLURM_CONTROLLER_CONTAINER" --all-nodes
+    assert_success
+    assert_output --partial "Cedana runs on $(nodes | wc -w) of $(nodes | wc -w) nodes"
     wait_for_slurm_helpers
 
     # Only the spoke's node has a token of the organization's
@@ -93,7 +111,6 @@ teardown() {
         assert_failure
         assert_output ""
     done
-    slurm_submit_exec sbatch --help 2>&1 | grep -- --cedana-restore-job
 }
 
 # bats test_tags=dump,restore
@@ -106,9 +123,12 @@ teardown() {
     job=$(slurm_submit_job "$SLURM_SAMPLES_DIR/$SAMPLE")
     wait_for_slurm_job_state "$job" RUNNING 90
 
-    run installer
-    assert_success
-    assert_output --partial "Cedana runs on $(nodes | wc -w) of $(nodes | wc -w) nodes"
+    local host c
+    host="$(_get_batch_host "$job")"
+    for c in "$SLURM_CONTROLLER_CONTAINER" "$host"; do
+        run installer "$c"
+        assert_success
+    done
     # What the first run was told is kept
     docker exec "$SLURM_CONTROLLER_CONTAINER" grep -q -- "--storage=$SLURM_INSTALL_STORAGE " /etc/systemd/system/cedana-spoke.service
     wait_for_slurm_helpers
@@ -121,10 +141,12 @@ teardown() {
     wait_for_slurm_operation "$(checkpoint_slurm_job "$job" 120)" 180
 
     # Nor is Cedana removed from under it
-    run installer --uninstall
+    run installer "$host" --uninstall
     assert_failure
     assert_output --partial "Job $job runs under Cedana"
-    assert_output --partial "Nothing was removed."
+    run installer "$SLURM_CONTROLLER_CONTAINER" --uninstall --all-nodes
+    assert_failure
+    assert_output --partial "Job $job runs under Cedana"
 }
 
 @test "installer: uninstalling leaves SLURM as it was" {
@@ -133,14 +155,18 @@ teardown() {
     until [ -z "$(slurm_exec squeue -h)" ]; do sleep 1; done
     sleep 2
     for c in $(_slurm_login_containers); do
-        run docker exec "$c" cedana slurm destroy
+        run installer "$c" --uninstall
         assert_success
     done
-    run installer --uninstall
+    # Not the spoke alone, while nodes use it
+    run installer "$SLURM_CONTROLLER_CONTAINER" --uninstall
+    assert_failure
+    assert_output --partial "without the spoke on this node"
+    run installer "$SLURM_CONTROLLER_CONTAINER" --uninstall --all-nodes
     assert_success
     for c in $(nodes) $(_slurm_login_containers); do
         run docker exec "$c" bash -c 'ls -d /etc/cedana /usr/local/bin/*cedana* /usr/local/bin/criu /usr/local/lib/*cedana* /usr/local/sbin/cedana-spoke \
-            /etc/systemd/system/cedana* 2>/dev/null; grep -s spank_cedana /etc/slurm/plugstack.conf; pgrep -ax "cedana|cedana-slurm|cedana-spoke"'
+            /etc/systemd/system/cedana* 2>/dev/null; grep -s cedana /etc/slurm/plugstack.conf; pgrep -ax "cedana|cedana-slurm|cedana-spoke"'
         assert_output ""
     done
 
