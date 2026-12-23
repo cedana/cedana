@@ -101,12 +101,14 @@ type unacked struct {
 
 // Run holds the stream to the spoke at address until it breaks or ctx is done. The spoke must
 // present a certificate signed by the CA in caPath; the helper sends it its Credentials. A node
-// whose daemon could not load a plugin does not connect, so the spoke never has it as ready.
+// whose daemon is not up, or could not load a plugin, does not connect: the spoke never has it as ready.
 func (h *Helper) Run(ctx context.Context, address, caPath string) error {
-	if health, err := h.Daemon.HealthCheck(ctx, &daemon.HealthCheckReq{}); err == nil {
-		if err := PluginsLoaded(health); err != nil {
-			return err
-		}
+	health, err := h.Daemon.HealthCheck(ctx, &daemon.HealthCheckReq{}, grpc.WaitForReady(true)) // it may start after the helper
+	if err != nil {
+		return fmt.Errorf("the daemon does not answer: %w", err)
+	}
+	if err := PluginsLoaded(health); err != nil {
+		return err
 	}
 	roots, err := spokeRoots(caPath)
 	if err != nil {

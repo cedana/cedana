@@ -261,6 +261,7 @@ func (m *RegistryManager) Install(names []string) (chan int, chan string, chan e
 	noteNotEntitled(asked, m.refused)
 
 	wg := sync.WaitGroup{}
+	var failures sync.Map // the plugins an exact install could not download
 
 	go func() {
 		defer close(installed)
@@ -299,6 +300,7 @@ func (m *RegistryManager) Install(names []string) (chan int, chan string, chan e
 				plugin := availableSet[name]
 				failed := func(err error) {
 					if m.Exact {
+						failures.Store(name, true)
 						errs <- err
 						return
 					}
@@ -327,6 +329,10 @@ func (m *RegistryManager) Install(names []string) (chan int, chan string, chan e
 		}
 
 		wg.Wait()
+		installList = slices.DeleteFunc(installList, func(name string) bool {
+			_, failed := failures.Load(name)
+			return failed
+		})
 
 		// Now call the local manager to install the plugins. Update its search path
 		// so it can find the downloaded plugins.
@@ -395,7 +401,7 @@ func (m *RegistryManager) get(path string) (*http.Response, error) {
 
 // downloadBinary saves a file the registry listed to the download directory, and checks
 // it against the checksum it was listed with.
-func (m *RegistryManager) downloadBinary(binary string, perms os.FileMode) error {
+func (m *RegistryManager) downloadBinary(binary string, perms os.FileMode) (err error) {
 	listed := m.files[binary]
 	query := url.Values{"release": {m.release}, "arch": {m.arch}, "build": {m.builds}}
 	if listed.Version != "" {
@@ -415,6 +421,11 @@ func (m *RegistryManager) downloadBinary(binary string, perms os.FileMode) error
 		return fmt.Errorf("failed to save %s: %v", binary, err)
 	}
 	defer file.Close()
+	defer func() {
+		if err != nil {
+			os.Remove(path) // or an install would find it
+		}
+	}()
 
 	if _, err := io.Copy(file, resp.Body); err != nil {
 		return fmt.Errorf("failed to save %s: %v", binary, err)
@@ -422,7 +433,6 @@ func (m *RegistryManager) downloadBinary(binary string, perms os.FileMode) error
 
 	if listed.Checksum != "" {
 		if sum, err := utils.FileCRC32Sum(path); err != nil || sum != listed.Checksum {
-			os.Remove(path)
 			return fmt.Errorf("failed to download %s: checksum %s is not the registry's %s", binary, sum, listed.Checksum)
 		}
 	}

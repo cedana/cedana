@@ -67,6 +67,9 @@ func testRegistry(t *testing.T, files, listed map[string]string, names *[]string
 			http.NotFound(w, r)
 			return
 		}
+		if strings.HasPrefix(content, "cut short") {
+			w.Header().Set("Content-Length", "1000")
+		}
 		w.Write([]byte(content))
 	})
 	doortest.Serve(t, mux)
@@ -239,6 +242,11 @@ func TestRegistryManagerInstallExact(t *testing.T) {
 		listed["cedana-image-streamer"] = "new streamer" // which the download is not
 		if _, errs := install(m, "criu@v1.0.0", "streamer@v1.0.0"); len(errs) != want {
 			t.Errorf("exact %v, a failed download: %v", exact, errs)
+		}
+		files["cedana-image-streamer"] = "cut short"
+		installed, errs := install(m, "criu@v1.0.0", "streamer@v1.0.0")
+		if got, _ := os.ReadFile(filepath.Join(BinDir, "cedana-image-streamer")); len(errs) != want || string(got) != "old streamer" || exact && installed != 0 {
+			t.Errorf("exact %v, a download cut short: %v, installed %d, the file has %q", exact, errs, installed, got)
 		}
 		delete(files, "cedana-image-streamer")
 		if _, errs := install(m, "criu@v1.0.0", "streamer@v1.0.0"); len(errs) != want {
