@@ -277,9 +277,19 @@ require_reset_fix() {
 
 # bats test_tags=restore,globals
 @test "[$GPU_INFO] restore GPU process using device globals" {
-    # XXX: remove once fixed, this test found it
-    skip "known bug: after the restore, cudaMemcpyFromSymbol fails with 13 (invalid device symbol)"
     restore_sample device_globals
+}
+
+# Copies and memsets into the middle of a driver-API module global, through the address it had
+# before the checkpoint (globals moved, CED-2342)
+# bats test_tags=run,globals,memcpy
+@test "[$GPU_INFO] run GPU process copying into the middle of a module global" {
+    run_sample module_global_copies
+}
+
+# bats test_tags=restore,globals,memcpy
+@test "[$GPU_INFO] restore GPU process copying into the middle of a module global" {
+    restore_sample module_global_copies
 }
 
 # Driver-API modules JIT-compiled from PTX, one image loaded twice (images shared, #305)
