@@ -383,6 +383,48 @@ func TestVerifyStripesInMemory(t *testing.T) {
 	}
 }
 
+// gpuChain is the GPU plugin's file naming parent, with a header of the given size
+func gpuChain(parent string, header int) []byte {
+	out := make([]byte, header)
+	binary.LittleEndian.PutUint64(out, gpuFileMagic)
+	binary.LittleEndian.PutUint16(out[8:], gpuChainType)
+	binary.LittleEndian.PutUint16(out[10:], gpuChainVersion)
+	binary.LittleEndian.PutUint32(out[12:], uint32(header))
+	out = append(out, make([]byte, gpuChainIDLen)...)
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(parent)))
+	return append(out, parent...)
+}
+
+func TestGPUParent(t *testing.T) {
+	newer := gpuChain("/a", gpuFileHeader)
+	newer[10]++
+	oversized := gpuChain("/a", gpuFileHeader)
+	binary.LittleEndian.PutUint32(oversized[12:], 1<<31)
+	for _, c := range []struct {
+		name, parent string
+		data         []byte
+		ok           bool
+	}{
+		{"no parent", "", gpuChain("", gpuFileHeader), true},
+		{"parent", "/a", gpuChain("/a", gpuFileHeader), true},
+		{"longer header", "/a", gpuChain("/a", gpuFileHeader+16), true},
+		{"relative parent", "", gpuChain("a", gpuFileHeader), false},
+		{"newer version", "", newer, false},
+		{"header past the end", "", oversized, false},
+		{"cut short", "", gpuChain("/a", gpuFileHeader)[:gpuFileHeader+10], false},
+		{"trailing bytes", "", append(gpuChain("/a", gpuFileHeader), 'x'), false},
+		{"empty", "", nil, false},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, gpuChainFile), c.data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := GPUParent(dir); (err == nil) != c.ok || got != c.parent {
+			t.Errorf("%s: got %q, %v", c.name, got, err)
+		}
+	}
+}
+
 func TestVerifyChain(t *testing.T) {
 	key := filepath.Join(t.TempDir(), "key")
 	if _, err := GenerateKey(key); err != nil {
@@ -390,13 +432,7 @@ func TestVerifyChain(t *testing.T) {
 	}
 	// What the GPU plugin writes in a checkpoint made on top of parent
 	chainFile := func(dir, parent string) {
-		out := &bytes.Buffer{}
-		binary.Write(out, binary.LittleEndian, uint32(gpuChainMagic))
-		binary.Write(out, binary.LittleEndian, uint32(1))
-		out.Write(make([]byte, gpuChainIDLen))
-		binary.Write(out, binary.LittleEndian, uint32(len(parent)))
-		out.WriteString(parent)
-		if err := os.WriteFile(filepath.Join(dir, gpuChainFile), out.Bytes(), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, gpuChainFile), gpuChain(parent, gpuFileHeader), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -479,13 +515,7 @@ func TestVerifyChainChecksParentsWithoutProof(t *testing.T) {
 	// On top of it, a checkpoint whose own files the plugin did not hash
 	leaf := t.TempDir()
 	os.WriteFile(filepath.Join(leaf, "pages-1.img"), []byte("pages"), 0o644)
-	chain := &bytes.Buffer{}
-	binary.Write(chain, binary.LittleEndian, uint32(gpuChainMagic))
-	binary.Write(chain, binary.LittleEndian, uint32(1))
-	chain.Write(make([]byte, gpuChainIDLen))
-	binary.Write(chain, binary.LittleEndian, uint32(len(parent)))
-	chain.WriteString(parent)
-	os.WriteFile(filepath.Join(leaf, gpuChainFile), chain.Bytes(), 0o600)
+	os.WriteFile(filepath.Join(leaf, gpuChainFile), gpuChain(parent, gpuFileHeader), 0o600)
 	if err := Sign(leaf, "leaf", key, ""); err != nil {
 		t.Fatal(err)
 	}

@@ -14,12 +14,16 @@ import (
 )
 
 // The file in which the GPU plugin names the checkpoint that an incremental one was made
-// on top of: "FMCG", a version, the checkpoint's ID, then the parent's directory.
+// on top of: the header all its files start with (cedana-gpu's ckpt_format.h), the
+// checkpoint's ID, then the parent's directory.
 const (
-	gpuChainFile  = "gpu-delta-manifest"
-	gpuChainMagic = 0x47434D46
-	gpuChainIDLen = 36
-	maxChain      = 64
+	gpuChainFile    = "gpu-delta-manifest"
+	gpuFileMagic    = 0x48465550474E4443 // "CDNGPUFH"
+	gpuFileHeader   = 48                 // magic, type, version, header size, writer
+	gpuChainType    = 15
+	gpuChainVersion = 1
+	gpuChainIDLen   = 36
+	maxChain        = 64
 )
 
 // GPUParent returns the directory of the checkpoint that the GPU plugin restores the
@@ -32,15 +36,24 @@ func GPUParent(dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	const header = 4 + 4 + gpuChainIDLen + 4
-	if len(data) < header || binary.LittleEndian.Uint32(data) != gpuChainMagic {
+	le := binary.LittleEndian
+	if len(data) < gpuFileHeader || le.Uint64(data) != gpuFileMagic || le.Uint16(data[8:]) != gpuChainType {
 		return "", fmt.Errorf("%s in %s is not a GPU checkpoint chain file", gpuChainFile, dir)
 	}
-	length := int(binary.LittleEndian.Uint32(data[header-4:]))
-	if length != len(data)-header {
+	if version := le.Uint16(data[10:]); version != gpuChainVersion {
+		return "", fmt.Errorf("%s in %s has version %d, this release reads %d", gpuChainFile, dir, version, gpuChainVersion)
+	}
+	// A later release may append to the header, so the body is where the header says it is
+	const fixed = gpuChainIDLen + 4
+	header := int64(le.Uint32(data[12:]))
+	if header < gpuFileHeader || int64(len(data)) < header+fixed {
 		return "", fmt.Errorf("%s in %s is not a GPU checkpoint chain file", gpuChainFile, dir)
 	}
-	parent := string(data[header:])
+	body := data[header:]
+	if int64(le.Uint32(body[gpuChainIDLen:])) != int64(len(body)-fixed) {
+		return "", fmt.Errorf("%s in %s is not a GPU checkpoint chain file", gpuChainFile, dir)
+	}
+	parent := string(body[fixed:])
 	if parent != "" && !filepath.IsAbs(parent) {
 		return "", fmt.Errorf("%s in %s names a parent that is not an absolute path", gpuChainFile, dir)
 	}
