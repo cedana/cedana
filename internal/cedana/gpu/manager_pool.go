@@ -159,7 +159,7 @@ func (m *ManagerPool) Sync(ctx context.Context) error {
 		wg := &sync.WaitGroup{}
 		for i := len(free); i < m.poolSize; i++ {
 			wg.Go(func() {
-				controller, err := m.controllers.Spawn(ctx, m.plugins.Get("gpu").BinaryPaths()[0])
+				controller, err := m.controllers.Spawn(ctx, Build{Plugin: m.plugins.Get("gpu")})
 				if err != nil {
 					log.Ctx(ctx).Debug().Err(err).Msg("failed to spawn GPU controller to maintain pool size")
 					return

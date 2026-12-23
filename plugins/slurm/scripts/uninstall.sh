@@ -39,7 +39,7 @@ rm -rf /dev/shm/*cedana*
 
 # Remove all binaries and libraries from the host's filesystem
 if [[ "$SHARED" != 1 ]]; then
-    rm -f "${CEDANA_PLUGINS_LIB_DIR}"/*cedana*
+    rm -rf "${CEDANA_PLUGINS_LIB_DIR}"/*cedana* # with the directory of the builds kept for jobs
     rm -f /usr/local/bin/*cedana* "${CEDANA_PLUGINS_BIN_DIR}"/*cedana*
     rm -f "${CEDANA_PLUGINS_BIN_DIR}/criu" "${CEDANA_PLUGINS_BIN_DIR}/test-preemption.sh" # the criu and slurm/tests plugins
 fi

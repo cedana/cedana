@@ -290,3 +290,46 @@ teardown_file() {
     wait_for_container_status "$jid" "stopped"
     run runc delete "$jid"
 }
+
+# With the plugins in directories of its own, as another build of the GPU plugin is installed while
+# the container runs, and other tests run with the installed one
+# bats test_tags=dump,restore,serverless
+@test "[$GPU_INFO] restore GPU container started before another build of the plugin was installed" {
+    local id dir log bundle value
+    id=$(unix_nano)
+    dir=$(mktemp -d)
+    log="$dir/log"
+    bundle="$(create_samples_workload_bundle_cuda "gpu_smr/cuda_graph_loop")" # checks its GPU memory as it goes
+
+    mkdir "$dir"/{lib,bin,old,new}
+    cp /usr/local/lib/libcedana-runc.so "$dir/lib"
+    cp /usr/local/bin/criu "$dir/bin"
+    cp /usr/local/lib/libcedana-gpu.so /usr/local/bin/cedana-gpu-controller "$dir/old"
+    cp "$dir"/old/* "$dir/new"
+    echo >>"$dir/new/libcedana-gpu.so" # another build, as far as anyone can tell
+    export CEDANA_PLUGINS_LIB_DIR="$dir/lib" CEDANA_PLUGINS_BIN_DIR="$dir/bin"
+
+    (cd "$dir/old" && cedana plugin install gpu)
+    cedana run runc --no-server --detach --bundle "$bundle" --gpu-enabled "$id" > >(cat >>"$log" 3>&-) 2>&1 </dev/null
+    sleep 5
+
+    (cd "$dir/new" && cedana plugin install gpu)
+    cmp "$dir/lib/libcedana-gpu.so" "$dir/new/libcedana-gpu.so"
+    cedana dump runc "$id" --no-server --dir "$dir" --name dump --compression none
+    runc delete --force "$id"
+
+    value=$(grep -c OK "$log")
+    cedana restore runc --no-server --detach --path "$dir/dump" --id "$id" --bundle "$bundle" > >(cat >>"$log" 3>&-) 2>&1 </dev/null
+    sleep 5
+
+    run cat "$log"
+    refute_output --partial "MISMATCH"
+    assert [ "$(grep -c OK "$log")" -gt "$value" ]
+    # Both builds, and the container on the one it started with
+    assert_equal "$(ls "$dir/lib/cedana/gpu" | wc -l)" 2
+    pid=$(runc state "$id" | jq .pid)
+    cmp "/proc/$pid/root/usr/local/lib/libcuda.so.1" "$dir/old/libcedana-gpu.so"
+
+    runc delete --force "$id"
+    rm -rf "$dir"
+}

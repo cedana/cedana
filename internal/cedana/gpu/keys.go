@@ -12,6 +12,9 @@ const (
 	// string: directory for the logs of the GPU controller and interception
 	LOG_DIR_CONTEXT_KEY
 
+	// Build: the build of the GPU plugin that the operation's workload runs with
+	BUILD_CONTEXT_KEY
+
 	// []int: device minors of the GPUs a restore moves the process onto, set by a plugin that
 	// restores onto other GPUs than the checkpoint's (see the runc plugin's GPU remap). Passed
 	// to the GPU controller, whose restore workers may start before the restored /dev has them.

@@ -93,6 +93,16 @@ sudo cedana plugin install <plugin>@<version> <plugin> ...
 
 The registry offers each organization what its agreement with Cedana includes. An install of several plugins leaves out a `gpu` plugin the organization isn't entitled to, with a notice, and installs the others; the next install or upgrade adds it once your organization is entitled to it. Until then `cedana check` lists it as `plugins.not-entitled`.
 
+### Upgrading the GPU plugin
+
+GPU workloads can keep running while the `gpu` plugin is upgraded or downgraded. Each one runs with the build of the plugin it started with until it ends, and its checkpoints name that build, so a restore uses it too, whichever build is installed.
+
+Builds are kept in `/usr/local/lib/cedana/gpu`. One that was replaced is deleted by an install more than 30 days later, once no workload runs with it. A restore that needs a build the machine doesn't have downloads it from the registry. It fails, and names the build, if the machine can't: it has no connection to the registry, the restore doesn't run as root (a SLURM job's never does), or it is a build of a branch that the registry has replaced since.
+
+{% hint style="warning" %}
+Releases before this one don't keep builds. After a downgrade to one, restart the GPU workloads that started since the upgrade: a checkpoint that release takes of them can't be restored.
+{% endhint %}
+
 ## Uninstall
 
 To uninstall a plugin, use:

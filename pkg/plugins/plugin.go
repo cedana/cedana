@@ -57,6 +57,7 @@ type Plugin struct {
 	Binaries         []Binary          `json:"binaries"`
 	Size             int64             `json:"size"` // in bytes
 	PublishedAt      time.Time         `json:"published_at"`
+	Held             bool              `json:"-"` // workloads hold its files: each build is kept (see builds.go)
 }
 
 type Binary struct {
@@ -112,8 +113,7 @@ func (p *Plugin) SyncVersion() {
 		}
 		binary := p.Binaries[0]
 		if !strings.HasSuffix(binary.Name, ".sh") { // dont do for scripts
-			cmd := exec.Command(binary.Name, "--version")
-			cmd.Env = append(os.Environ(), "PATH="+BinDir+":"+os.Getenv("PATH"))
+			cmd := exec.Command(p.BinaryPaths()[0], "--version")
 			if out, err := cmd.Output(); err == nil {
 				if v := strings.TrimSpace(string(out)); v != "" {
 					version = v
@@ -170,52 +170,34 @@ func (p Plugin) clone() Plugin {
 // Syncs plugin information with local info, whether it is installed or not.
 // Also fetches the local installed version.
 func (p *Plugin) SyncInstalled() {
-	// Check if all plugin files are installed
-	var err error
-	var s os.FileInfo
-	found := 0
-	size := int64(0)
-
-	for i, file := range p.Libraries {
-		var path string
-		if file.InstallDir == "" {
-			path = filepath.Join(LibDir, file.Name)
-		} else {
-			path = filepath.Join(file.InstallDir, file.Name)
-		}
-		if s, err = os.Stat(path); err != nil || s.IsDir() {
-			continue
-		}
-		found += 1
-		size += s.Size()
-		p.Libraries[i].Checksum, _ = utils.FileCRC32Sum(path)
-	}
-	if found < len(p.Libraries) {
-		return
-	}
-
-	found = 0
-	for i, file := range p.Binaries {
-		var path string
-		if file.InstallDir == "" {
-			path = filepath.Join(BinDir, file.Name)
-		} else {
-			path = filepath.Join(file.InstallDir, file.Name)
-		}
-		if s, err = os.Stat(path); err != nil || s.IsDir() {
-			continue
-		}
-		found += 1
-		size += s.Size()
-		p.Binaries[i].Checksum, _ = utils.FileCRC32Sum(path)
-	}
-	if found < len(p.Binaries) {
+	size, ok := p.syncChecksums()
+	if !ok {
 		return
 	}
 	p.Status = INSTALLED
 	p.Size = size
 	p.SyncVersion()
 	p.SyncFormat()
+}
+
+// syncChecksums fetches the checksums of the plugin's files, and returns their total size and
+// whether all are there.
+func (p *Plugin) syncChecksums() (size int64, ok bool) {
+	ok = true
+	sync := func(files []Binary, paths []string) {
+		for i, path := range paths {
+			s, err := os.Stat(path)
+			if err != nil || s.IsDir() {
+				ok = false
+				continue
+			}
+			size += s.Size()
+			files[i].Checksum, _ = utils.FileCRC32Sum(path)
+		}
+	}
+	sync(p.Libraries, p.LibraryPaths())
+	sync(p.Binaries, p.BinaryPaths())
+	return size, ok
 }
 
 // External is whether the plugin is released on its own, rather than with cedana.

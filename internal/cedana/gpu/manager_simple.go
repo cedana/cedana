@@ -71,23 +71,16 @@ func newSimpleManager(ctx context.Context, serverWg *sync.WaitGroup, plugins plu
 	return manager, nil
 }
 
-func (m *ManagerSimple) Attach(ctx context.Context, pid <-chan uint32) (id string, err error) {
-	// Check if GPU plugin is installed
-	var gpuPlugin *plugins.Plugin
-	if gpuPlugin = m.plugins.Get("gpu"); !gpuPlugin.IsInstalled() {
-		return "", fmt.Errorf("please install the GPU plugin to use GPU support")
-	}
-	binary := gpuPlugin.BinaryPaths()[0]
-
-	if _, err := os.Stat(binary); err != nil {
+func (m *ManagerSimple) Attach(ctx context.Context, pid <-chan uint32, build Build) (id string, err error) {
+	if _, err := os.Stat(build.Controller()); err != nil {
 		return "", err
 	}
 
 	start := time.Now()
-	controller := m.controllers.Book()
+	controller := m.controllers.Book(build)
 
 	if controller == nil {
-		controller, err = m.controllers.Spawn(ctx, binary)
+		controller, err = m.controllers.Spawn(ctx, build)
 		if err != nil {
 			return "", err
 		}
@@ -185,7 +178,7 @@ func (m *ManagerSimple) Checks() []types.Check {
 			return []*daemon.HealthCheckComponent{statusComponent}
 		}
 
-		return m.controllers.Check(binary)(ctx)
+		return m.controllers.Check(Build{Plugin: gpuPlugin})(ctx)
 	}
 
 	return []types.Check{check}

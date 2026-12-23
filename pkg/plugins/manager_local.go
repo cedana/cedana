@@ -34,7 +34,8 @@ func (m *LocalManager) Get(name string) *Plugin {
 		if p.Name == name {
 			p := p.clone()
 			p.SyncInstalled()
-			return &p
+			in, _ := p.inBuild()
+			return in
 		}
 	}
 
@@ -169,7 +170,7 @@ func (m *LocalManager) Install(names []string) (chan int, chan string, chan erro
 			}
 
 			if plugin.Status == INSTALLED {
-				msgs <- fmt.Sprintf("Plugin %s is already installed", name)
+				msgs <- plugin.alreadyInstalled()
 				continue
 			} else if plugin.Status == AVAILABLE {
 				msgs <- fmt.Sprintf("Installing plugin %s...", name)
@@ -178,48 +179,14 @@ func (m *LocalManager) Install(names []string) (chan int, chan string, chan erro
 			}
 
 			// Copy the plugin files from the source directory to the installation directory
-			srcDir := m.srcDir[name]
-			var err error
-			for _, file := range plugin.Libraries {
-				src := filepath.Join(srcDir, file.Name)
-				var dest string
-				if file.InstallDir != "" {
-					os.MkdirAll(file.InstallDir, os.ModePerm)
-					dest = filepath.Join(file.InstallDir, file.Name)
-				} else {
-					dest = filepath.Join(LibDir, file.Name)
-				}
-				if s, e := os.Stat(src); e != nil || os.IsNotExist(e) || s.IsDir() {
-					err = fmt.Errorf("no local plugin found")
-					break
-				}
-				os.Remove(dest)
-				if e := utils.CopyFile(src, dest); e != nil {
-					err = fmt.Errorf("failed to install %s: %w", name, e)
-					break
-				}
-			}
-			for _, file := range plugin.Binaries {
-				src := filepath.Join(srcDir, file.Name)
-				var dest string
-				if file.InstallDir != "" {
-					os.MkdirAll(file.InstallDir, os.ModePerm)
-					dest = filepath.Join(file.InstallDir, file.Name)
-				} else {
-					dest = filepath.Join(BinDir, file.Name)
-				}
-				if s, e := os.Stat(src); e != nil || os.IsNotExist(e) || s.IsDir() {
-					err = fmt.Errorf("no local plugin found")
-					break
-				}
-				os.Remove(dest)
-				if e := utils.CopyFile(src, dest); e != nil {
-					err = fmt.Errorf("failed to install %s: %w", name, e)
-					break
-				}
+			err := fmt.Errorf("no local plugin found")
+			if srcDir, ok := m.srcDir[name]; ok && plugin.Held {
+				err = plugin.installBuild(srcDir)
+			} else if ok {
+				err = plugin.install(srcDir)
 			}
 			if err != nil {
-				errs <- err
+				errs <- fmt.Errorf("failed to install %s: %w", name, err)
 				continue
 			}
 
@@ -233,6 +200,32 @@ func (m *LocalManager) Install(names []string) (chan int, chan string, chan erro
 	}()
 
 	return installed, msgs, errs
+}
+
+// install copies the plugin's files from srcDir to where they are installed.
+func (p *Plugin) install(srcDir string) error {
+	dests := p.paths()
+	for i, file := range p.files() {
+		if file.InstallDir != "" {
+			os.MkdirAll(file.InstallDir, os.ModePerm)
+		}
+		os.Remove(dests[i])
+		if err := utils.CopyFile(filepath.Join(srcDir, file.Name), dests[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// alreadyInstalled says that the plugin is, once its build is kept: it may be from before builds were.
+func (p *Plugin) alreadyInstalled() string {
+	msg := fmt.Sprintf("Plugin %s is already installed", p.Name)
+	if p.Held {
+		if err := p.keepInstalled(); err != nil {
+			msg += fmt.Sprintf(", but its build can't be kept for the workloads that run with it: %v", err)
+		}
+	}
+	return msg
 }
 
 func (m *LocalManager) Remove(names []string) (chan int, chan string, chan error) {
@@ -273,6 +266,13 @@ func (m *LocalManager) Remove(names []string) (chan int, chan string, chan error
 			}
 
 			msgs <- fmt.Sprintf("Removing %s...", name)
+
+			if plugin.Held {
+				if err := plugin.keepInstalled(); err != nil {
+					errs <- fmt.Errorf("failed to remove %s: %w", name, err)
+					continue
+				}
+			}
 
 			// Remove the plugin files from the installation directory
 			for _, file := range plugin.Libraries {

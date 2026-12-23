@@ -285,7 +285,7 @@ func (m *RegistryManager) Install(names []string) (chan int, chan string, chan e
 			}
 
 			if availableSet[name].Status == INSTALLED {
-				msgs <- fmt.Sprintf("Plugin %s is already installed", name)
+				msgs <- availableSet[name].alreadyInstalled()
 				continue
 			}
 

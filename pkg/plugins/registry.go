@@ -89,6 +89,7 @@ var Registry = []Plugin{
 		Type:      EXTERNAL,
 		Libraries: []Binary{{Name: "libcedana-gpu.so"}},
 		Binaries:  []Binary{{Name: "cedana-gpu-controller"}},
+		Held:      true,
 	},
 	{
 		Name:      "gpu/tracer",
