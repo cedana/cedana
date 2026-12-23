@@ -88,6 +88,9 @@ jobs:
       - name: Create tarballs
         run: |
           tar -czf cedana-${{ matrix.arch }}.tar.gz cedana
+          # Anyone can download a release's files: not those only some agreements with Cedana include,
+          # which Cedana Cloud gives out (fileEntitlements in cedana-cloud's internal/api/registry.go)
+          rm -f libcedana-k8s.so libcedana-slurm.so libcedana-storage-cedana.so libcedana-storage-csx.so
           find . -maxdepth 1 -type f -name "libcedana*.so" -exec sh -c 'base=$(basename "$1" .so); tar -czf "${base}-${{ matrix.arch }}.tar.gz" "$1"' _ {} \;
 
       - name: Create release

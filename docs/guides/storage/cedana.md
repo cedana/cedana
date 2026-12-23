@@ -1,6 +1,6 @@
 # Cedana Storage
 
-Cedana Storage (`cedana://`) keeps checkpoints in Cedana Cloud's object storage, which nodes are let into through their cluster's spoke. This is the fastest way to get started with remote checkpoint/restore, as it needs no bucket or credentials of your own.
+Cedana Storage (`cedana://`) keeps checkpoints in Cedana Cloud's object storage, which a node is let into through its cluster's spoke, or with the machine's own login. This is the fastest way to get started with remote checkpoint/restore, as it needs no bucket or credentials of your own.
 
 {% hint style="warning" %}
 If you're using Cedana on an Amazon EKS cluster, you'll likely get higher performance using [Amazon S3](s3.md).
@@ -9,8 +9,8 @@ If you're using Cedana on an Amazon EKS cluster, you'll likely get higher perfor
 ## Prerequisites
 
 1. An agreement with Cedana that includes `storage` (the Cedana UI's Billing page lists what yours includes). Without it a checkpoint to `cedana://` is refused before the workload is touched, and a daemon asked directly fails as it stores the checkpoint; checkpoints already there can still be restored, listed and deleted.
-2. An enrolled Kubernetes or SLURM cluster, or [single machine](../../get-started/installation.md#a-single-machine-as-a-cluster), whose nodes get access through the spoke and need no credential configured. The files themselves don't pass through the spoke: for each file (each part, when uploading a large one) Cedana Cloud gives the node a link that works for 15 minutes, and the node uploads or downloads it directly, so nodes need outbound HTTPS to Amazon S3. On SLURM a job is restored as its user, who gets links only to the files of a checkpoint they may restore. Cedana Storage does not work with the daemon on its own.
-3. Install the **storage/cedana** plugin with `sudo cedana plugin install storage/cedana`.
+2. An enrolled Kubernetes or SLURM cluster, or [single machine](../../get-started/installation.md#a-single-machine-as-a-cluster), whose nodes get access through the spoke and need no credential configured; or a machine with `cedana` by itself, once [logged in](../../get-started/authentication.md#cedana-by-itself). The files themselves don't pass through the spoke: for each file (each part, when uploading a large one) Cedana Cloud gives the node a link that works for 15 minutes, and the node uploads or downloads it directly, so nodes need outbound HTTPS to Amazon S3. On SLURM a job is restored as its user, who gets links only to the files of a checkpoint they may restore.
+3. Install the **storage/cedana** plugin with `sudo cedana plugin install storage/cedana`, which needs `storage` in the agreement too.
 4. Ensure the daemon is running, see [installation](../../get-started/installation.md).
 5. Do a health check to ensure the plugin is ready, see [health checks](../../get-started/health.md).
 

@@ -11,13 +11,13 @@ The daemon runs as root and has no authentication of its own. Whoever can reach 
 | Daemon socket (`/run/cedana.sock`) | Root only (`0660 root:root`). Access to the socket is root access, as with `docker.sock`. |
 | TCP and VSOCK addresses | Anyone who can connect. Use them only on a network you trust. |
 | Door socket (`/run/cedana/door.sock`, on a node of a cluster) | Root only (`0600`). Cedana reaches the cluster's spoke through it. |
-| Config (`/etc/cedana/config.json`) | Root writes it, every user can read it. If you put storage credentials in it, make it readable by root alone. |
+| Config (`/etc/cedana/config.json`) | Root writes it, every user can read it. Once `cedana login` has put the machine's login in it, only root can. If you put storage credentials in it, make it readable by root alone too. |
 
 A user who is not root runs `cedana` with `sudo`, or without the daemon (`--no-server`), where everything runs as that user with that user's privileges.
 
 ## Credentials
 
-A node holds no Cedana credential: it reaches the cluster's spoke through the door socket, and only the spoke has one. AWS keys, if you set them, stay in the daemon's config or environment. The config that the daemon hands on with a containerd container leaves them out, so nobody who can inspect the container sees them.
+A node of a cluster holds no Cedana credential: it reaches the cluster's spoke through the door socket, and only the spoke has one. A machine in no cluster has its login in the config. The login, and AWS keys if you set them, stay in the daemon's config or environment. The config that the daemon hands on with a containerd or Podman container leaves them out, so nobody who can inspect the container sees them.
 
 ## Reading checkpoints through the daemon
 

@@ -1,6 +1,6 @@
 package plugins
 
-// Implements a plugin manager, that uses the Cedana registry as a backend, through the node's door.
+// Implements a plugin manager, that uses the Cedana registry as a backend, through the node's door or with the machine's login.
 // Has embedded LocalManager, and only needs to override a few methods.
 
 import (
@@ -167,7 +167,7 @@ func (m *RegistryManager) List(latest bool, filter ...string) ([]Plugin, error) 
 		resp.Body.Close()
 	}
 	if err != nil {
-		fmt.Println(style.WarningColors.Sprintf("Using local list. The registry could not be reached through this node's helper: %v", err))
+		fmt.Println(style.WarningColors.Sprintf("Using local list: %v", reason(err)))
 		return list, nil
 	}
 
@@ -355,6 +355,14 @@ func (m *RegistryManager) Remove(names []string) (chan int, chan string, chan er
 ////////////////////////
 //// Helper Methods ////
 ////////////////////////
+
+// reason is why the registry could not be asked, without the request it was asked with
+func reason(err error) error {
+	if failed := (*url.Error)(nil); errors.As(err, &failed) {
+		return failed.Err
+	}
+	return err
+}
 
 // get requests path from the registry, and returns the response when it is a 200
 func (m *RegistryManager) get(path string) (*http.Response, error) {

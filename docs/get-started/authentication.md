@@ -1,6 +1,6 @@
 ## Authentication
 
-A cluster has one Cedana credential, and its spoke holds it. The daemon on each node reaches Cedana through the spoke, which serves it plugins and keeps its telemetry. Two things go directly between a node and Cedana: a Kubernetes node pulls Cedana's images from `registry.cedana.ai`, and with [Cedana Storage](../guides/storage/cedana.md) a node uploads and downloads checkpoints over short-lived links the spoke gets it.
+`cedana` runs either as part of a cluster, or [by itself](#cedana-by-itself) on a machine. A cluster has one Cedana credential, and its spoke holds it. The daemon on each node reaches Cedana through the spoke, which serves it plugins and keeps its telemetry. Two things go directly between a node and Cedana: a Kubernetes node pulls Cedana's images from `registry.cedana.ai`, and with [Cedana Storage](../guides/storage/cedana.md) a node uploads and downloads checkpoints over short-lived links the spoke gets it.
 
 #### Kubernetes
 
@@ -23,6 +23,14 @@ A machine installed with an enrollment token (see [installation](installation.md
 
 Who you are on the machine is your Unix user. `cedana machine session` asks the spoke, on its Unix socket `/run/cedana/spoke.sock`, for a session as the user the kernel says you are, and prints it: sign in to the UI with it, or send it as the bearer token to the spoke's API, `http://localhost:3000/v1` on the machine. It lasts 12 hours. root and the members of the groups `sudo` and `wheel` (the spoke's `--admin-groups`) are `cedana-admin`; everyone else may checkpoint, restore and set policies for their own jobs, and see the rest. No Cedana account is needed. These rules are the spoke's. The daemon's own socket, which the `cedana` command uses, is root's alone, since the daemon runs, checkpoints and restores as any user: use `sudo cedana`, or the UI and the API as yourself (see [security](../guides/security.md)).
 
-#### The daemon on its own
+#### Cedana by itself
 
-The daemon needs no account and no spoke to checkpoint and restore. Plugins from the online registry, Cedana Storage and telemetry do need a spoke. There is nothing to set for it, no URL and no token: on a node of a cluster, the Cedana helper opens the socket `/run/cedana/door.sock`, and the daemon reaches the spoke through that. Only root can open it, so use `sudo` for the `cedana plugin` commands that reach the registry.
+`cedana` needs no account to checkpoint and restore. To install plugins from the online registry, or to use [Cedana Storage](../guides/storage/cedana.md), log the machine in with a token from the Cedana UI (Settings, Clusters):
+
+```sh
+sudo cedana login <token>
+```
+
+A token is for one machine, and is good for 7 days until it is used. The login is the only thing kept, as `token` in `/etc/cedana/config.json`, which only root can read from then on, so use `sudo` for the `cedana plugin` commands. Logging in with another token replaces it. An admin can remove the machine in the Cedana UI.
+
+A machine that is in a cluster needs no login: its Cedana helper opens the socket `/run/cedana/door.sock`, which only root can open, and `cedana` reaches the spoke through that. There is no URL and no token to set there.

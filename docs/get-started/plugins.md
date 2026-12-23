@@ -5,7 +5,7 @@ Plugins extend the support of Cedana's checkpoint/restore to various container r
 ## Online registry
 
 {% hint style="success" %}
-Released plugins come from Cedana's registry, through a cluster's spoke. See [authentication](authentication.md). Run `cedana plugin list` with `sudo`: only root can reach the registry. For the daemon on its own, see [installation](installation.md#download-latest-release).
+Released plugins come from Cedana's registry. On a machine that is in no cluster, log in first with `sudo cedana login <token>` (see [authentication](authentication.md#cedana-by-itself)). Run `cedana plugin list` with `sudo`: only root can reach the registry.
 {% endhint %}
 
 You can list all available plugins with:
@@ -43,6 +43,19 @@ streamer  6 MiB   available                     v0.0.5             4 months ago
 
 0 installed, 2 available
 ```
+
+### Which plugins you can install
+
+Most plugins are open to every organization, `criu` and its `criu/cuda` included. Some need a capability in your organization's agreement with Cedana, which the Cedana UI's Billing page lists:
+
+| Capability | Plugins |
+|---|---|
+| `gpu` | `gpu`, `gpu/tracer` |
+| `storage` | `storage/cedana`, `storage/csx`, `csx` |
+| `kubernetes` | `k8s` |
+| `slurm` | `slurm`, `slurm/wlm`, `slurm/tests` |
+
+An install leaves out a plugin your agreement does not include, says so, and installs the others. Plugins already installed keep working if the agreement changes.
 
 ## Locally built plugins
 

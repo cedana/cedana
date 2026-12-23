@@ -24,22 +24,22 @@ yum install -y libnet-devel protobuf-c-devel libnl3-devel libbsd-devel libcap-de
 Cedana is supported on both linux/amd64 and linux/arm64 platforms.
 {% endhint %}
 
-On Kubernetes the [Helm chart](https://github.com/cedana/cedana-helm-charts) installs the daemon on every node. For a machine of its own with the UI and every plugin, see [a single machine as a cluster](#a-single-machine-as-a-cluster).
+On Kubernetes the [Helm chart](https://github.com/cedana/cedana-helm-charts) installs the daemon on every node. For a machine of its own with the UI and an API, see [a single machine as a cluster](#a-single-machine-as-a-cluster).
 
-For the daemon alone, download it from its [releases](https://github.com/cedana/cedana/releases) (`arm64` instead of `amd64` on Arm):
+To use `cedana` by itself on a machine, download it from its [releases](https://github.com/cedana/cedana/releases) (`arm64` instead of `amd64` on Arm):
 
 ```sh
 curl -fsSL https://github.com/cedana/cedana/releases/latest/download/cedana-amd64.tar.gz | sudo tar -xz -C /usr/local/bin
 ```
 
-Ensure `/usr/local/bin` is in your `PATH`. The container runtime and storage plugins are in the same release, as `libcedana-<plugin>-<arch>.tar.gz`: extract the ones you need and install them from that directory, in the same version as the daemon.
+Ensure `/usr/local/bin` is in your `PATH`. Then log in with a token from the Cedana UI (Settings, Clusters), and install the [plugins](plugins.md) you need:
 
 ```sh
-curl -fsSL https://github.com/cedana/cedana/releases/latest/download/libcedana-runc-amd64.tar.gz | tar -xz
-sudo cedana plugin install runc
+sudo cedana login <token>
+sudo cedana plugin install criu runc
 ```
 
-The other plugins (`criu`, `gpu`, `streamer`, `oci-runtime`, `csx`) come only from the [online registry](plugins.md#online-registry). Without the `criu` plugin, install CRIU yourself.
+Once is enough: the login is kept in `/etc/cedana/config.json`, which only root can read from then on. The machine is listed in the Cedana UI, where an admin can remove it; it then keeps the plugins it has and can install no more. See [authentication](authentication.md#cedana-by-itself).
 
 ## A single machine as a cluster
 
@@ -88,7 +88,7 @@ Try `make help` to see all available targets.
 ## Install CRIU
 
 {% hint style="success" %}
-Plugins from the online registry come through a cluster's spoke (see [authentication](authentication.md)), so the machine must be in a cluster, if only [its own](#a-single-machine-as-a-cluster); on Kubernetes the chart installs plugins itself. See [plugins](plugins.md) for more information.
+Log in first with `sudo cedana login <token>` (see [above](#download-latest-release)). In a cluster there is no need: a SLURM node reaches the registry through the spoke, and on Kubernetes the chart installs plugins itself. See [plugins](plugins.md) for more information.
 {% endhint %}
 
 A modified version of CRIU is shipped as a plugin for Cedana, so you don't need to install it separately. You can simply do:

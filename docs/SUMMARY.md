@@ -90,6 +90,7 @@
   - [cedana k8s destroy](references/cli/cedana_k8s_destroy.md)
   - [cedana k8s setup](references/cli/cedana_k8s_setup.md)
   - [cedana kill](references/cli/cedana_kill.md)
+  - [cedana login](references/cli/cedana_login.md)
   - [cedana machine](references/cli/cedana_machine.md)
   - [cedana machine helper](references/cli/cedana_machine_helper.md)
   - [cedana machine session](references/cli/cedana_machine_session.md)

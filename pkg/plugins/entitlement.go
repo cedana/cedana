@@ -1,7 +1,7 @@
 package plugins
 
 // Plugins that Cedana Cloud's registry refuses an organization that is not entitled to them. An
-// install leaves out those it can do without, the GPU plugin's, and goes on; the machine keeps note
+// install leaves them out and goes on; the machine keeps note
 // of them, so that its node can say why it lacks them.
 
 import (
@@ -24,11 +24,6 @@ type NotEntitledError struct{ Plugin string }
 func (e *NotEntitledError) Error() string {
 	return fmt.Sprintf("Plugin %s is left out: your organization is not entitled to it. "+
 		"Ask Cedana (contact@cedana.ai) to enable it; the next install or upgrade then adds it.", e.Plugin)
-}
-
-// Optional is whether an install of other plugins is whole without this one
-func (e *NotEntitledError) Optional() bool {
-	return e.Plugin == "gpu" || e.Plugin == "gpu/tracer"
 }
 
 // NotEntitled returns the plugins the last install on this machine left out

@@ -1,8 +1,13 @@
 package config
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/cedana/cedana/pkg/flags"
@@ -16,6 +21,7 @@ const (
 	FILE_TYPE  = "json"
 	DIR_PERM   = 0o755
 	FILE_PERM  = 0o644
+	LOGIN_PERM = 0o600 // once it holds a login
 	ENV_PREFIX = "CEDANA"
 
 	// NOTE: `localhost` server inside kubernetes may or may not work
@@ -43,7 +49,8 @@ const (
 	DEFAULT_PROFILING_DETAILED  = true
 	DEFAULT_PROFILING_PRECISION = "auto"
 
-	DEFAULT_DOOR = "/run/cedana/door.sock"
+	DEFAULT_DOOR      = "/run/cedana/door.sock"
+	DEFAULT_CLOUD_URL = "https://cloud.cedana.ai"
 
 	DEFAULT_METRICS = false
 
@@ -115,7 +122,8 @@ var Global Config = Config{
 		Detailed:  DEFAULT_PROFILING_DETAILED,
 		Precision: DEFAULT_PROFILING_PRECISION,
 	},
-	Door: DEFAULT_DOOR,
+	Door:     DEFAULT_DOOR,
+	CloudURL: DEFAULT_CLOUD_URL,
 	Client: Client{
 		WaitForReady: DEFAULT_CLIENT_WAIT_FOR_READY,
 	},
@@ -254,7 +262,10 @@ func Load(args ...Args) (err error) {
 
 	err = viper.ReadInConfig()
 	if err != nil {
-		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
+		if errors.Is(err, fs.ErrPermission) {
+			// It holds a login (cedana login), which is root's
+			fmt.Fprintf(os.Stderr, "Warning: only root can read %s: going on with the defaults\n", viper.ConfigFileUsed())
+		} else if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
 			return fmt.Errorf("Config file %s is either outdated or invalid. Please delete or update it: %w", viper.ConfigFileUsed(), err)
 		}
 	}
@@ -275,8 +286,72 @@ func Load(args ...Args) (err error) {
 	return nil
 }
 
-// Init initializes and writes the config file. Overwrites any existing config file, and the values
-// used are from the global defaults overridden by env vars.
+// path of the config file
+func path() string {
+	return filepath.Join(Dir, FILE_NAME+"."+FILE_TYPE)
+}
+
+// SaveToken keeps the machine's login in the config file, and the rest of the file as it is. Only
+// root can read the file from then on.
+func SaveToken(token string) error {
+	fields := map[string]any{}
+	data, err := os.ReadFile(path())
+	if err == nil {
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.UseNumber()
+		err = decoder.Decode(&fields)
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("failed to read %s: %w", path(), err)
+	}
+	fields["token"] = token
+	if data, err = json.MarshalIndent(fields, "", "  "); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(Dir, DIR_PERM); err != nil {
+		return err
+	}
+	// Beside it first, so that nobody finds half a file, nor one they can read with the token in it
+	tmp := path() + ".tmp"
+	os.Remove(tmp)
+	if err := os.WriteFile(tmp, append(data, '\n'), LOGIN_PERM); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path()); err != nil {
+		return errors.Join(err, os.Remove(tmp))
+	}
+	Global.Token = token
+	viper.SetDefault("token", token)
+	return nil
+}
+
+// ForContainer is the config as JSON for the cedana a container's runtime runs, which goes in the
+// container's annotations: whoever inspects the container sees them. Credentials are left out (not
+// blanked: that cedana merges this over the host's config, so a missing key keeps the host's value).
+func ForContainer() ([]byte, error) {
+	cfg := Global
+	// NOTE: inner cedana shares the container's stdio, so would print profiling data into it, and
+	// would write the daemon's profiling JSON over the daemon's own
+	cfg.Profiling.Enabled, cfg.Profiling.Path = false, ""
+
+	full, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(full, &fields); err != nil {
+		return nil, err
+	}
+	delete(fields, "token")
+	if aws, ok := fields["aws"].(map[string]any); ok {
+		delete(aws, "access_key_id")
+		delete(aws, "secret_access_key")
+	}
+	return json.Marshal(fields)
+}
+
+// Init initializes and writes the config file. Overwrites any existing config file but for its login,
+// and the values used are from the global defaults overridden by env vars.
 func Init(args ...Args) error {
 	var a Args
 	if len(args) > 0 {
@@ -299,6 +374,17 @@ func Init(args ...Args) error {
 	if os.IsNotExist(err) {
 		err = os.MkdirAll(Dir, DIR_PERM)
 		if err != nil {
+			return err
+		}
+	}
+
+	var login struct{ Token string }
+	if data, err := os.ReadFile(path()); err == nil && json.Unmarshal(data, &login) == nil && login.Token != "" {
+		viper.SetDefault("token", login.Token)
+	}
+	if viper.GetString("token") != "" {
+		viper.SetConfigPermissions(LOGIN_PERM)
+		if err := os.Chmod(path(), LOGIN_PERM); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}

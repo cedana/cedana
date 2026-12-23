@@ -21,7 +21,7 @@ func CheckConfig() types.Check {
 		switch {
 		case err == nil:
 		case errors.As(err, new(transient)):
-			component.Data, component.Errors = "unreachable", []string{"storage is not reached through this node's helper: " + err.Error()}
+			component.Data, component.Errors = "unreachable", []string{"storage is not reached: " + err.Error()}
 		default:
 			component.Data, component.Errors = "refused", []string{err.Error()}
 		}

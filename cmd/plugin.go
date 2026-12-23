@@ -160,7 +160,7 @@ var pluginInstallCmd = &cobra.Command{
 					errs = nil
 					break
 				}
-				if refused := (*plugins.NotEntitledError)(nil); errors.As(err, &refused) && refused.Optional() && len(names) > 1 {
+				if refused := (*plugins.NotEntitledError)(nil); errors.As(err, &refused) && len(names) > 1 {
 					leftOut++
 					fmt.Fprintln(os.Stderr, "NOTICE:", err)
 					break

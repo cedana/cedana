@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 
+	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/types"
 	containerd_keys "github.com/cedana/cedana/plugins/containerd/pkg/keys"
 	"github.com/containerd/containerd"
@@ -30,7 +31,7 @@ func withOCIRuntime(opts types.Opts, runtime string, annotations map[string]stri
 	}
 	ociRuntime := plugin.BinaryPaths()[0]
 
-	configJson, err := shimConfig()
+	configJson, err := config.ForContainer()
 	if err != nil {
 		return nil, nil, status.Errorf(codes.Internal, "failed to marshal config: %v", err)
 	}
