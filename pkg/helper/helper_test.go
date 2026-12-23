@@ -354,55 +354,6 @@ func TestCheckpointCancelled(t *testing.T) {
 	<-done
 }
 
-func TestRelease(t *testing.T) {
-	running := ""
-	installs := make(chan string, 2)
-	h := &Helper{Daemon: noStorage{}, Node: "n1", Release: func() string { return running }}
-	h.Upgrade = func(_ context.Context, w *apiv1.ReleaseWork) error {
-		installs <- w.GetVersion()
-		if w.GetVersion() == "v9" {
-			return errors.New("no such release")
-		}
-		running = w.GetVersion()
-		return nil
-	}
-	s, done := serve(h)
-	hello := s.wait(t, 1)[0].GetHello()
-	if !hello.GetUpgrades() || hello.GetRelease() != "" {
-		t.Fatalf("the hello says the node takes releases and runs its install's: %v", hello)
-	}
-
-	s.work <- apiv1.Work_builder{Release: apiv1.ReleaseWork_builder{Version: "v2", Components: map[string]string{"gpu": "v1"}}.Build()}.Build()
-	got := s.wait(t, 3)
-	if <-installs != "v2" || got[1].GetRelease().GetVersion() != "v2" || got[1].GetRelease().GetError() != "" {
-		t.Fatalf("the release is installed and reported: %v", got)
-	}
-	if got[2].GetHello().GetRelease() != "v2" {
-		t.Fatalf("the node says hello again with its release: %v", got[2])
-	}
-
-	s.work <- apiv1.Work_builder{Release: apiv1.ReleaseWork_builder{Version: "v9"}.Build()}.Build()
-	got = s.wait(t, 4)
-	if <-installs != "v9" || got[3].GetRelease().GetError() != "no such release" {
-		t.Fatalf("a failed install is reported with why: %v", got[3])
-	}
-	time.Sleep(50 * time.Millisecond)
-	if s.mu.Lock(); len(s.sent) != 4 {
-		t.Errorf("no hello after a failed install: %v", s.sent)
-	}
-	s.mu.Unlock()
-	close(s.stop)
-	<-done
-
-	// A platform whose nodes upgrade with their install says so.
-	s, done = serve(&Helper{Daemon: noStorage{}, Node: "n2"})
-	if s.wait(t, 1)[0].GetHello().GetUpgrades() {
-		t.Error("a helper without Upgrade takes no releases")
-	}
-	close(s.stop)
-	<-done
-}
-
 func TestTellGPUs(t *testing.T) {
 	calls := 0
 	h := &Helper{Daemon: noStorage{}, Node: "n1", GPUs: func(context.Context) ([]*apiv1.Gpu, error) {

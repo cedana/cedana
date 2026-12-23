@@ -14,6 +14,7 @@ rm -rf /host/dev/shm/*cedana*
 rm -f /host/"$CEDANA_PLUGINS_LIB_DIR"/*cedana*
 rm -f /host/"$CEDANA_PLUGINS_BIN_DIR"/*cedana*
 rm -f /host/"$CEDANA_PLUGINS_BIN_DIR"/criu # installed by the criu plugin
+rm -f /host/var/lib/cedana/plugins-* # what is noted of them
 
 # Remove leftover systemd unit files (reset-service.sh already stops and
 # disables the service when systemd is available)

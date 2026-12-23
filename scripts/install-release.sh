@@ -123,7 +123,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/sbin/cedana-spoke --platform=machine --cloud=${CEDANA_CLOUD_URL} --enrollment-token-file=/etc/cedana/enrollment-token --remote-control=${CEDANA_REMOTE_CONTROL:-true} --storage=${CEDANA_STORAGE} --ui-dir=/usr/local/share/cedana-ui
+ExecStart=/usr/local/sbin/cedana-spoke --platform=machine --installed-release=${VERSION} --cloud=${CEDANA_CLOUD_URL} --enrollment-token-file=/etc/cedana/enrollment-token --remote-control=${CEDANA_REMOTE_CONTROL:-true} --storage=${CEDANA_STORAGE} --ui-dir=/usr/local/share/cedana-ui
 User=root
 Restart=always
 RestartSec=5
