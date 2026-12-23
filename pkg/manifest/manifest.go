@@ -66,7 +66,7 @@ type Manifest struct {
 	// hashed (see GPUFiles). Empty when there are none.
 	GPUFiles string `json:"gpu_files,omitempty"`
 	// For an incremental GPU checkpoint: the directory of the checkpoint it was made on top
-	// of (see GPUParent), and the SHA-512 of that checkpoint's signature. A restore reads
+	// of (the GPU plugin names it when it dumps), and the SHA-512 of that checkpoint's signature. A restore reads
 	// both checkpoints, so it verifies both (VerifyChain).
 	Parents map[string]string `json:"parents,omitempty"`
 }
@@ -79,17 +79,18 @@ type Signature struct {
 
 // Sign writes the manifest of the checkpoint in dir, and its signature made with the key
 // at keyPath, into dir. gpuChecksum is what the GPU plugin returned from its dump, if there
-// was one: the files it reports having hashed are not hashed again.
-func Sign(dir, name, keyPath, gpuChecksum string) error {
+// was one: the files it reports having hashed are not hashed again. gpuParent is the
+// checkpoint it reports having made this one on top of, empty if none.
+func Sign(dir, name, keyPath, gpuChecksum, gpuParent string) error {
 	key, err := LoadSigningKey(keyPath)
 	if err != nil {
 		return err
 	}
-	return key.Sign(dir, name, gpuChecksum)
+	return key.Sign(dir, name, gpuChecksum, gpuParent)
 }
 
 // Sign is the package's Sign with a key that is already loaded
-func (key *SigningKey) Sign(dir, name, gpuChecksum string) error {
+func (key *SigningKey) Sign(dir, name, gpuChecksum, gpuParent string) error {
 	pk, sk := key.pk, key.sk
 
 	// Hashes that the plugin does not vouch for could have been left here by anyone. They
@@ -117,7 +118,7 @@ func (key *SigningKey) Sign(dir, name, gpuChecksum string) error {
 		return err
 	}
 
-	parents, err := signedParent(dir)
+	parents, err := signedParent(gpuParent)
 	if err != nil {
 		return err
 	}

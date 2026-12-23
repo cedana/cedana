@@ -5,7 +5,6 @@ package manifest
 
 import (
 	"crypto/sha512"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,39 +12,8 @@ import (
 	"path/filepath"
 )
 
-// The file in which the GPU plugin names the checkpoint that an incremental one was made
-// on top of: "FMCG", a version, the checkpoint's ID, then the parent's directory.
-const (
-	gpuChainFile  = "gpu-delta-manifest"
-	gpuChainMagic = 0x47434D46
-	gpuChainIDLen = 36
-	maxChain      = 64
-)
-
-// GPUParent returns the directory of the checkpoint that the GPU plugin restores the
-// checkpoint in dir on top of, empty if there is none.
-func GPUParent(dir string) (string, error) {
-	data, err := readNoFollow(filepath.Join(dir, gpuChainFile), 1<<16)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	const header = 4 + 4 + gpuChainIDLen + 4
-	if len(data) < header || binary.LittleEndian.Uint32(data) != gpuChainMagic {
-		return "", fmt.Errorf("%s in %s is not a GPU checkpoint chain file", gpuChainFile, dir)
-	}
-	length := int(binary.LittleEndian.Uint32(data[header-4:]))
-	if length != len(data)-header {
-		return "", fmt.Errorf("%s in %s is not a GPU checkpoint chain file", gpuChainFile, dir)
-	}
-	parent := string(data[header:])
-	if parent != "" && !filepath.IsAbs(parent) {
-		return "", fmt.Errorf("%s in %s names a parent that is not an absolute path", gpuChainFile, dir)
-	}
-	return parent, nil
-}
+// The most checkpoints a restore follows from one to the one it was made on top of
+const maxChain = 64
 
 func signatureHash(dir string) (string, error) {
 	sig, err := readNoFollow(filepath.Join(dir, SIGNATURE_FILE), 1<<20)
@@ -56,14 +24,17 @@ func signatureHash(dir string) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// signedParent returns what Sign records of the checkpoint that dir was made on top of. A
-// parent that is not signed is recorded too, with no hash: no restore that verifies will
-// accept it.
-func signedParent(dir string) (map[string]string, error) {
-	parent, err := GPUParent(dir)
-	if err != nil || parent == "" {
-		return nil, err
+// signedParent returns what Sign records of parent, the checkpoint that the one being
+// signed was made on top of. A parent that is not signed is recorded too, with no hash: no
+// restore that verifies will accept it.
+func signedParent(parent string) (map[string]string, error) {
+	if parent == "" {
+		return nil, nil
 	}
+	if !filepath.IsAbs(parent) {
+		return nil, fmt.Errorf("parent checkpoint %s is not an absolute path", parent)
+	}
+	parent = filepath.Clean(parent)
 	hash, err := signatureHash(parent)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
@@ -86,12 +57,19 @@ func VerifyChain(dir string, trustedKeys string, gpuChecks bool, ok func(dir str
 	gpuChecks = gpuChecks && signed.GPUFiles != ""
 	seen := map[string]bool{dir: true}
 	for child, at := signed, dir; ; {
-		parent, err := GPUParent(at)
-		if err != nil {
-			return nil, err
-		}
-		if parent == "" {
+		// The parent is the one the GPU plugin named when this checkpoint was dumped, as its
+		// signed manifest has it: the plugin's own record of it is one of the signed files.
+		if len(child.Parents) == 0 {
 			return signed, nil
+		}
+		if len(child.Parents) > 1 {
+			return nil, fmt.Errorf("checkpoint %s names more than one parent", at)
+		}
+		parent := ""
+		for parent = range child.Parents {
+		}
+		if !filepath.IsAbs(parent) {
+			return nil, fmt.Errorf("checkpoint %s names a parent that is not an absolute path", at)
 		}
 		parent = filepath.Clean(parent)
 		if seen[parent] || len(seen) > maxChain {
