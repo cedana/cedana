@@ -21,7 +21,7 @@ Who you are is your Unix user, which MUNGE proves, and SLURM's rules decide what
 
 A machine installed with an enrollment token (see [installation](installation.md#a-single-machine-as-a-cluster)) is a cluster of one node: it runs its own spoke, which enrolls it, and the daemon reaches Cedana through it.
 
-Who you are on the machine is your Unix user. `cedana machine session` asks the spoke, on its Unix socket `/run/cedana/spoke.sock`, for a session as the user the kernel says you are, and prints it: sign in to the UI with it, or send it as the bearer token to the spoke's API. It lasts 12 hours. root and the members of the groups `sudo` and `wheel` (the spoke's `--admin-groups`) are `cedana-admin`; everyone else may checkpoint, restore and set policies for their own jobs, and see the rest. No Cedana account is needed. These rules are the spoke's: the daemon's own socket, which the `cedana` command uses, is open to every user of the machine.
+Who you are on the machine is your Unix user. `cedana machine session` asks the spoke, on its Unix socket `/run/cedana/spoke.sock`, for a session as the user the kernel says you are, and prints it: sign in to the UI with it, or send it as the bearer token to the spoke's API. It lasts 12 hours. root and the members of the groups `sudo` and `wheel` (the spoke's `--admin-groups`) are `cedana-admin`; everyone else may checkpoint, restore and set policies for their own jobs, and see the rest. No Cedana account is needed. These rules are the spoke's. The daemon's own socket, which the `cedana` command uses, is root's alone, since the daemon runs, checkpoints and restores as any user: use `sudo cedana`, or the UI and the API as yourself (see [security](../guides/security.md)).
 
 #### The daemon on its own
 

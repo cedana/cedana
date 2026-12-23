@@ -69,7 +69,10 @@ func Dump(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daem
 		return nil, status.Errorf(codes.Internal, "failed CRIU dump: %v", err)
 	}
 
-	utils.ChownAll(criuOpts.GetImagesDir(), int(uids[0]), int(gids[0]))
+	// A signed checkpoint was given to root when it was signed, and stays root's
+	if config.Global.Checkpoint.SigningKey == "" {
+		utils.ChownAll(criuOpts.GetImagesDir(), int(uids[0]), int(gids[0]))
+	}
 
 	return channel.Broadcaster(utils.WaitForPidCtx(opts.Lifetime, resp.State.PID)), nil
 }

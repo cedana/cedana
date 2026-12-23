@@ -125,6 +125,29 @@ start_daemon_at() {
     wait_for_start "$sock" $!
 }
 
+# Starts one more daemon, with the environment given (VAR=value ...) on top of the test's, and
+# sets OTHER_SOCK to its socket: for a test that needs a daemon configured differently from
+# the file's. Reach it with CEDANA_ADDRESS="$OTHER_SOCK", stop it with stop_other_daemon.
+start_other_daemon() {
+    OTHER_SOCK=$(random_sock)
+    (
+        export "$@"
+        export CEDANA_CONFIG_DIR="/tmp/cedana-$(basename "$OTHER_SOCK")"
+        export CEDANA_GPU_LOG_DIR="$CEDANA_CONFIG_DIR"
+        export CEDANA_GPU_SOCK_DIR="$CEDANA_CONFIG_DIR"
+        export CEDANA_DB_PATH=/tmp/cedana-"$(basename "$OTHER_SOCK")".db
+        export CEDANA_ADDRESS="$OTHER_SOCK"
+        start_daemon_at "$OTHER_SOCK"
+    )
+}
+
+stop_other_daemon() {
+    if [ -n "$OTHER_SOCK" ]; then
+        stop_daemon_at "$OTHER_SOCK"
+        OTHER_SOCK=""
+    fi
+}
+
 # Shows the daemon's log in the test's output, from the given line (+1 for all, 0 for new)
 follow_daemon_log() {
     local sock=$1

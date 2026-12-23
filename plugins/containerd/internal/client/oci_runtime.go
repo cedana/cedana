@@ -2,11 +2,9 @@ package client
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"maps"
 	"os"
 
-	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/types"
 	containerd_keys "github.com/cedana/cedana/plugins/containerd/pkg/keys"
 	"github.com/containerd/containerd"
@@ -32,11 +30,7 @@ func withOCIRuntime(opts types.Opts, runtime string, annotations map[string]stri
 	}
 	ociRuntime := plugin.BinaryPaths()[0]
 
-	cfg := config.Global
-	// NOTE: inner cedana shares the container's stdio, so would print profiling data into it, and
-	// would write the daemon's profiling JSON over the daemon's own
-	cfg.Profiling.Enabled, cfg.Profiling.Path = false, ""
-	configJson, err := json.Marshal(cfg)
+	configJson, err := shimConfig()
 	if err != nil {
 		return nil, nil, status.Errorf(codes.Internal, "failed to marshal config: %v", err)
 	}

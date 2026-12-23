@@ -47,7 +47,9 @@ func init() {
 	rootCmd.AddCommand(utils.AliasOf(listJobCmd, "jobs"))
 	rootCmd.AddCommand(utils.AliasOf(deleteJobCmd))
 	rootCmd.AddCommand(utils.AliasOf(killJobCmd))
-	rootCmd.AddCommand(utils.AliasOf(jobCheckpointCmd))
+	checkpointCmd := utils.AliasOf(jobCheckpointCmd)
+	checkpointCmd.AddCommand(checkpointKeygenCmd, checkpointVerifyCmd)
+	rootCmd.AddCommand(checkpointCmd)
 	rootCmd.AddCommand(utils.AliasOf(listJobCheckpointCmd, "checkpoints"))
 }
 

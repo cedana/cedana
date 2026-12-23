@@ -4,14 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/profiling"
+	"github.com/cedana/cedana/pkg/signing"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/rs/zerolog/log"
@@ -29,6 +34,7 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 		path := req.GetPath()
 
 		var isDir bool
+		var extracted bool // from an archive, to a temporary directory
 		var imagesDirectory string
 
 		path, cleanup, err := storage.ReadPath(ctx, path)
@@ -59,6 +65,7 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 			profiling.AddIO(ctx, size)
 		} else {
 			// Create a temporary directory for the restore
+			extracted = true
 			imagesDirectory = filepath.Join(os.TempDir(), fmt.Sprintf("restore-%d", time.Now().UnixNano()))
 
 			if err := os.Mkdir(imagesDirectory, DUMP_DIR_PERMS); err != nil {
@@ -107,6 +114,36 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 			}
 		}
 
+		// Nothing has read the checkpoint's contents yet
+		if mode := config.Global.Checkpoint.Signing; mode == "warn" || mode == "require" {
+			// Whoever else can write to the checkpoint could change a file between its check
+			// and its use. A signed dump leaves it root's (makeRootOnly); one extracted above
+			// is as its archive had it, in a directory of the daemon's own.
+			var signed *signing.Manifest
+			var err error
+			if extracted {
+				err = makeRootOnly(imagesDirectory)
+			}
+			if err == nil && !rootOnly(imagesDirectory) {
+				err = fmt.Errorf("checkpoint %s is not a directory only root can change", imagesDirectory)
+			}
+			if err == nil {
+				// An incremental GPU checkpoint is restored on top of the ones before it, which
+				// stay where they were dumped: those are verified as well
+				signed, err = signing.VerifyChain(imagesDirectory, config.Global.Checkpoint.TrustedKeys, true, rootOnly)
+			}
+			if err == nil {
+				ctx = context.WithValue(ctx, keys.GPU_EXPECTED_FILES_CONTEXT_KEY, signed.GPUFiles)
+				log.Ctx(ctx).Info().Str("name", signed.Name).Str("host", signed.Host).Time("created", signed.Created).Msg("checkpoint signature verified")
+			} else if mode == "require" {
+				return nil, status.Errorf(codes.PermissionDenied, "refusing to restore: %v", err)
+			} else {
+				log.Ctx(ctx).Warn().Err(err).Msg("checkpoint failed verification, restoring anyway (checkpoint.signing is \"warn\")")
+			}
+		} else if mode != "" && mode != "off" {
+			return nil, status.Errorf(codes.InvalidArgument, "invalid checkpoint.signing %q (off, warn, require)", mode)
+		}
+
 		dir, err := os.Open(imagesDirectory)
 		if err != nil {
 			os.RemoveAll(imagesDirectory)
@@ -127,4 +164,27 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 
 		return next(ctx, opts, resp, req)
 	}
+}
+
+// rootOnly reports whether only root can change the checkpoint in dir: the directory (see
+// signing.RootOnly) and everything in it. A link in it is judged by signing.Verify.
+func rootOnly(dir string) bool {
+	if !signing.RootOnly(dir) {
+		return false
+	}
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		writable := info.Mode().Perm()&0o022 != 0 && info.Mode()&fs.ModeSymlink == 0
+		if !ok || !signing.OwnUser(stat.Uid) || writable {
+			return fs.ErrPermission
+		}
+		return nil
+	}) == nil
 }
