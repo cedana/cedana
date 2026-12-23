@@ -34,9 +34,14 @@ if [[ "$CEDANA_PLUGINS_BUILDS" != "local" && "$CEDANA_PLUGINS_SLURM_WLM_VERSION"
     # Get the latest version from cedana plugin list slurm/wlm
     # Example output: "v0.9.291-slurm-25-11-5-1"
     # We extract just the version part: "v0.9.291" (or a release candidate, "v0.9.291-rc1")
-    latest_version=$($APP_PATH plugin list slurm/wlm | awk '/AVAILABLE VERSION/ {getline; print $NF}')
+    plugin_list=$($APP_PATH plugin list slurm/wlm 2>&1 || true)
+    latest_version=$(echo "$plugin_list" | awk '
+        { gsub(/\033\[[0-9;]*m/, "") }
+        col { v = substr($0, col); sub(/^ +/, "", v); sub(/ .*/, "", v); if (v ~ /^v[0-9]+\.[0-9]+\.[0-9]+/) print v; exit }
+        /AVAILABLE VERSION/ { col = index($0, "AVAILABLE VERSION") }')
     [[ -n "$latest_version" ]] || {
-        echo "Error: could not parse version from 'cedana plugin list slurm/wlm'" >&2
+        echo "Error: could not parse the available version from 'cedana plugin list slurm/wlm':" >&2
+        echo "$plugin_list" >&2
         exit 1
     }
     CEDANA_PLUGINS_SLURM_WLM_VERSION=$(echo "$latest_version" | grep -oP '^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?')
