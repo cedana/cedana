@@ -359,11 +359,9 @@ func (p *pool) Spawn(ctx context.Context, binary string, env ...string) (c *cont
 	cmd.Env = append(cmd.Env, env...)
 
 	c.Address = fmt.Sprintf(CONTROLLER_ADDRESS_FORMATTER, config.Global.GPU.SockDir, id)
-	c.Booking = flock.New(fmt.Sprintf(CONTROLLER_BOOKING_LOCK_FILE_FORMATTER, id), flock.SetFlag(os.O_CREATE|os.O_RDWR))
-	locked, _ := c.Booking.TryLock() // Locked until whoever spawned us sets us free
-	if !locked {
-		os.Remove(fmt.Sprintf(CONTROLLER_BOOKING_LOCK_FILE_FORMATTER, id))
-		return nil, fmt.Errorf("failed to lock GPU controller booking")
+	c.Booking, err = newBooking(fmt.Sprintf(CONTROLLER_BOOKING_LOCK_FILE_FORMATTER, id))
+	if err != nil {
+		return nil, fmt.Errorf("failed to lock GPU controller booking: %w", err)
 	}
 
 	if logDir != "" {
@@ -897,6 +895,26 @@ func (p *pool) Check(binary string) types.Check {
 
 		return append([]*daemon.HealthCheckComponent{component}, components...)
 	}
+}
+
+// newBooking creates the lock file at path, and returns it locked, until whoever spawned the
+// controller sets it free. Only this creates the file (and Sync, for a controller started by hand): a sync may still try to book a controller that
+// has just been terminated, and would otherwise leave a file behind that nobody removes.
+func newBooking(path string) (*flock.Flock, error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	file.Close()
+	booking := flock.New(path, flock.SetFlag(os.O_RDWR))
+	locked, err := booking.TryLock()
+	if err == nil && !locked {
+		err = errors.New("it is locked already")
+	}
+	if err != nil {
+		return nil, errors.Join(err, os.Remove(path))
+	}
+	return booking, nil
 }
 
 //////////////////
