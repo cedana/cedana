@@ -129,6 +129,24 @@ func TestHealthIsTold(t *testing.T) {
 	<-done
 }
 
+// A daemon that is down: a call that waits for it ends with its context.
+type noDaemon struct{ Daemon }
+
+func (noDaemon) HealthCheck(ctx context.Context, _ *daemon.HealthCheckReq, _ ...grpc.CallOption) (*daemon.HealthCheckResp, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestStoppedDaemonIsTold(t *testing.T) {
+	saved := HEALTH_TIMEOUT
+	defer func() { HEALTH_TIMEOUT = saved }()
+	HEALTH_TIMEOUT = 20 * time.Millisecond
+	h := &Helper{Daemon: noDaemon{}, Node: "c1"}
+	if checks := h.health(t.Context()).GetChecks(); len(checks) != 1 || checks[0].GetPart() != DAEMON_CHECK || len(checks[0].GetErrors()) != 1 {
+		t.Errorf("the health of a node whose daemon is down: %v", checks)
+	}
+}
+
 func TestReportsKeptUntilAcked(t *testing.T) {
 	h := &Helper{Daemon: noStorage{}, Node: "c1"}
 	ended := apiv1.Operation_builder{Id: "op-1", State: apiv1.OperationState_OPERATION_STATE_SUCCEEDED}.Build()

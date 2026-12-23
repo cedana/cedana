@@ -336,9 +336,14 @@ func (h *Helper) tellHealth(ctx context.Context, every time.Duration, known bool
 // DAEMON_CHECK is the part of a health check that says the daemon doesn't answer.
 const DAEMON_CHECK = "daemon"
 
-// health is the daemon's health check, of every plugin, as the spoke's API has it. It waits a while for
-// a daemon that is not up.
+// HEALTH_TIMEOUT is how long a health check may take, starting a GPU controller included. A daemon that
+// is down has as long to come up.
+var HEALTH_TIMEOUT = 2 * time.Minute
+
+// health is the daemon's health check, of every plugin, as the spoke's API has it.
 func (h *Helper) health(ctx context.Context) *apiv1.NodeHealth {
+	ctx, cancel := context.WithTimeout(ctx, HEALTH_TIMEOUT)
+	defer cancel()
 	health := apiv1.NodeHealth_builder{CheckedAt: timestamppb.Now()}.Build()
 	resp, err := h.Daemon.HealthCheck(ctx, &daemon.HealthCheckReq{Full: true}, grpc.WaitForReady(true))
 	if err != nil {
