@@ -1,3 +1,8 @@
+---
+description: A local cache and transfer daemon that speeds up remote checkpoints.
+icon: bolt
+---
+
 # Cedana Storage Express (CSX)
 
 Cedana Storage Express (CSX) is Cedana's NFS-backed storage solution. It uses tmpfs, local disk and NFS to efficiently do checkpoint/restore.
@@ -18,7 +23,10 @@ Once the Cedana daemon is running, start the CSX daemon:
 sudo ./csx
 ```
 
+{% hint style="info" icon="lock" %}
 The CSX daemon requires root privileges because it creates `tmpfs` mounts. The **storage/csx** plugin connects to its Unix socket, configured by `CSX.SockAddr` in the [daemon configuration](../../get-started/configuration.md), so the CSX daemon must remain running while checkpointing or restoring.
+{% endhint %}
+
 Complete documentation for the CSX daemon is work in progress.
 
 ## Checkpoint

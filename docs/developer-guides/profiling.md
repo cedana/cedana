@@ -1,3 +1,8 @@
+---
+description: Collect timing data for checkpoint and restore operations.
+icon: gauge-high
+---
+
 # Profiling
 
 The profiling system tries to be contextual and _invisible_. Profiling data is sent as [gRPC Metadata](https://grpc.io/docs/guides/metadata/). To enable, set `Profiling.Enabled=true` in [configuration](../get-started/configuration.md).
@@ -14,6 +19,6 @@ In many cases, we may need to add more context to this data, or add more compone
 
 These helpers use the passed `context` to store profiling data. If the `context` already has parent profiling data, the data is added as a component to the parent.
 
-{% hint style="info" %}
+{% hint style="info" icon="chart-line" %}
 Behind the scenes, if metrics is enabled ([configuration](../get-started/configuration.md) `Metrics=true`), this data is also captured as OTel spans.
 {% endhint %}

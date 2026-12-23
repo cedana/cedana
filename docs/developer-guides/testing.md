@@ -1,3 +1,8 @@
+---
+description: Run the unit, regression and plugin test suites.
+icon: flask
+---
+
 ## Testing
 
 Tests are configured to run inside a Docker container, ridding the need for tedious setup scripts. This allows for testing locally, during development, without affecting the environment.
@@ -50,7 +55,9 @@ When running any of the test commands locally, the tests are automatically run i
 
 ### Running GPU tests
 
+{% hint style="info" icon="lightbulb" %}
 Use `GPU=1` to include all GPU tests. If `GPU=0`, any tests that require GPU-support automatically get skipped. You may want to specify a low `PARALLELISM` value when running GPU tests, as each test requires a significant amount of RAM.
+{% endhint %}
 
 ### Running specific tests
 

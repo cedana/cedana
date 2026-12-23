@@ -1,3 +1,8 @@
+---
+description: Checkpoint and restore a Linux process, with compression and remote storage.
+icon: floppy-disk
+---
+
 # Checkpoint/restore basics
 
 The Cedana daemon is designed to checkpoint/restore processes as well as containers.
@@ -20,7 +25,7 @@ cedana dump process <PID> --dir /tmp
 
 A `--dir` flag can be used to specify the _parent_ directory where the checkpoint will be stored. If not provided, the checkpoint will be stored in the default checkpoint directory as specified in the [configuration](../get-started/configuration.md), or in `/tmp` if not set. You may also specify a `--name` flag to give a custom name to the checkpoint file.
 
-{% hint style="info" %}
+{% hint style="info" icon="terminal" %}
 See [CLI reference](../references/cli/cedana_dump_process.md) for all available options for process checkpoint.
 {% endhint %}
 
@@ -56,7 +61,7 @@ cedana restore process --path <path-to-dump> --no-server
 
 This is useful for scenarios where you want to restore a process as a child of the current shell, for example, to restore a shell process and interact with it directly.
 
-{% hint style="info" %}
+{% hint style="info" icon="terminal" %}
 See [CLI reference](../references/cli/cedana_restore_process.md) for all available options for process restore.
 {% endhint %}
 
@@ -99,7 +104,7 @@ cedana restore process --path /tmp/xyz.tar.gz
 
 Supported values for `--compression` are `none`, `tar`, `gzip`, `lz4`, `zlib`.
 
-{% hint style="info" %}
+{% hint style="info" icon="gauge-high" %}
 You may also specify the default compression algorithm in the [configuration](../get-started/configuration.md).
 {% endhint %}
 
@@ -121,3 +126,13 @@ Cedana supports checkpointing/restoring to/from remote storage, through storage 
 - [Checkpoint/restore podman](podman.md)
 - [Checkpoint/restore streamer](streamer.md)
 - [Checkpoint/restore kubernetes](kubernetes.md)
+
+## Next steps
+
+{% content-ref url="gpu.md" %}
+[gpu.md](gpu.md)
+{% endcontent-ref %}
+
+{% content-ref url="storage/s3.md" %}
+[s3.md](storage/s3.md)
+{% endcontent-ref %}

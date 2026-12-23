@@ -1,3 +1,8 @@
+---
+description: Checkpoint and restore containerd containers.
+icon: cubes
+---
+
 # Checkpoint/restore containerd
 
 ## Prerequisites
@@ -14,57 +19,81 @@
 
 ## Basic
 
-1. Run a new containerd container, for example:
+{% stepper %}
+{% step %}
+Run a new containerd container, for example:
 
 ```sh
 sudo ctr run docker.io/library/nginx:latest <container_id>
 ```
+{% endstep %}
 
-2. Checkpoint:
+{% step %}
+Checkpoint:
 
 ```sh
 cedana dump containerd <container_id> --dir <dump-dir>
 ```
+{% endstep %}
 
-3. Restore is currently WIP. However, you can restore this container as a runc container, see [checkpoint/restore runc](runc.md).
+{% step %}
+Restore is currently WIP. However, you can restore this container as a runc container, see [checkpoint/restore runc](runc.md).
+{% endstep %}
+{% endstepper %}
 
 ## Managed
 
-1. Run a new managed containerd container:
+{% stepper %}
+{% step %}
+Run a new managed containerd container:
 
 ```sh
 cedana run containerd --attach --jid <job_id> --image docker.io/library/nginx:latest
 ```
+{% endstep %}
 
-2. Checkpoint:
+{% step %}
+Checkpoint:
 
 ```sh
 cedana dump job <job_id>
 ```
+{% endstep %}
 
-3. Restore is currently WIP.
+{% step %}
+Restore is currently WIP.
+{% endstep %}
+{% endstepper %}
 
 ## GPU support
 
 Just like for processes, as explained in [checkpoint/restore with GPUs](gpu.md), GPU support is also available for managed containerd containers.
 
-1. Run a new managed containerd container with GPU support:
+{% stepper %}
+{% step %}
+Run a new managed containerd container with GPU support:
 
 ```sh
 cedana run containerd --attach --gpu-enabled --jid <job_id> --image docker.io/library/nginx:latest
 ```
+{% endstep %}
 
-2. Checkpoint:
+{% step %}
+Checkpoint:
 
 ```sh
 cedana dump job <job_id>
 ```
+{% endstep %}
 
-3. Restore:
+{% step %}
+Restore:
 
 ```sh
 cedana restore job --attach <job_id>
 ```
+{% endstep %}
+{% endstepper %}
 
 ## Supported runtimes
 
@@ -78,7 +107,9 @@ The currently supported runtimes are:
 | crun            | `io.containerd.runc.v2` (`BinaryName = "crun"`)                     | `crun`, `containerd/runtime-runc` |
 | nvidia (legacy) | `io.containerd.runc.v2` (`BinaryName = "nvidia-container-runtime"`) | `runc`, `containerd/runtime-runc` |
 
-Note that **crun** runs under the same shim as **runc**, so both runtimes share the **containerd/runtime-runc** plugin.
+{% hint style="info" icon="layer-group" %}
+**crun** runs under the same shim as **runc**, so both runtimes share the **containerd/runtime-runc** plugin.
+{% endhint %}
 
 The **nvidia** runtime (`nvidia-container-runtime`) is a thin wrapper around **runc** — it injects NVIDIA's prestart hook into the container spec and then execs **runc** — so its containers are regular runc containers, handled by the **runc** plugin. This hook-based runtime is NVIDIA's legacy approach to GPU support: modern containerd injects GPU devices through [CDI](https://github.com/cncf-tags/container-device-interface) (supported natively since containerd 1.7, enabled by default in 2.0) without requiring a special runtime, and CDI is also what Cedana's own GPU interception uses. Containers using the nvidia runtime nevertheless continue to work.
 
@@ -105,8 +136,10 @@ Whether the read/write layer can be captured depends on the filesystem of the co
 | `native`                                  | plain directory   | ✖                        |
 | others (`btrfs`, `zfs`, `devmapper`, ...) | various           | ✖                        |
 
+{% hint style="warning" %}
 For unsupported snapshotters, the read/write layer is skipped gracefully — the checkpoint still succeeds, but changes made to the container's rootfs are not preserved across a restore.
+{% endhint %}
 
-{% hint style="info" %}
+{% hint style="info" icon="terminal" %}
 For all available CLI options, see [CLI reference](../references/cli/cedana.md). Directly interacting with daemon is also possible through gRPC, see [API reference](../references/api.md).
 {% endhint %}

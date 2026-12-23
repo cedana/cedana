@@ -1,3 +1,8 @@
+---
+description: Which features each plugin supports today.
+icon: list-check
+---
+
 # Features
 
 Run `cedana features` (shorthand for `cedana plugin features`) to see the features currently supported by each plugin.
@@ -50,10 +55,10 @@ Not showing external plugins: criu, criu/cuda, criu/nvidia-dev, criu/infiniband,
 
 When developing a new plugin, or adding a feature to a plugin, it's helpful to see more information on any compatibility issues. Use `cedana features --errors` to see any incompatibility errors.
 
-{% hint style="info" %}
+{% hint style="info" icon="puzzle-piece" %}
 Check out the guide on [writing plugins](../developer-guides/writing_plugins.md) for more information.
 {% endhint %}
 
-{% hint style="info" %}
+{% hint style="info" icon="terminal" %}
 Check out the [CLI reference](../references/cli/cedana_plugin.md) for all plugin-related subcommands.
 {% endhint %}

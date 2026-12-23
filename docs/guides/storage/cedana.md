@@ -1,3 +1,8 @@
+---
+description: Checkpoint to and restore from Cedana-managed storage.
+icon: database
+---
+
 # Cedana Storage
 
 Cedana Storage is a global storage for checkpoints that is backed by multiple cloud providers, providing low latency and high availability. This is the fastest way to get started with remote checkpoint/restore, as you only need to be [authenticated](../../get-started/authentication.md) with Cedana.
@@ -55,7 +60,7 @@ This will automatically restore from the latest checkpoint for `my-job-1`, which
 
 All compression algorithms supported for basic checkpoint/restore are supported. See [compression](../basics.md#compression) for more information.
 
-{% hint style="info" %}
+{% hint style="info" icon="gauge-high" %}
 For better performance when remote checkpointing/restoring large processes/containers, especially when using [checkpoint/restore with GPUs](../gpu.md), always use compression. The `lz4` compression algorithm is a good compromise between speed and compression ratio.
 {% endhint %}
 

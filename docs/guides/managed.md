@@ -1,10 +1,42 @@
+---
+icon: layer-group
+cover:
+  light: ../.gitbook/assets/banner-checkpoint-restore-light.png
+  dark: ../.gitbook/assets/banner-checkpoint-restore-dark.png
+coverY: 0
+layout:
+  width: default
+  cover:
+    visible: true
+    size: hero
+    mask: none
+  title:
+    visible: true
+  description:
+    visible: true
+  tableOfContents:
+    visible: true
+  outline:
+    visible: true
+  pagination:
+    visible: true
+  metadata:
+    visible: true
+  tags:
+    visible: true
+  actions:
+    visible: true
+  anchors:
+    visible: true
+---
+
 # Managed process/container
 
 The Cedana daemon is designed to manage the entire lifecycle of a process/container, including checkpoint/restore, in the larger Cedana system.
 
 Managed processes/containers are those that are spawned using `cedana run` ([CLI reference](../references/cli/cedana_run.md)). This command creates a managed job, which can be checkpointed and restored using `cedana dump job` and `cedana restore job` subcommands.
 
-<figure><img src="../.gitbook/assets/image.png" alt=""><figcaption></figcaption></figure>
+<figure><picture><source srcset="../.gitbook/assets/daemon-jobs-dark.gif" media="(prefers-color-scheme: dark)"><img src="../.gitbook/assets/daemon-jobs-light.gif" alt="Output of cedana ps: five managed jobs with their type, PID, status, GPU use and log"></picture><figcaption></figcaption></figure>
 
 By default, jobs are stored in a local DB (in `/tmp`). You may set the `db.path` in [configuration](../get-started/configuration.md) to change the path to persist it across restarts. If you're authenticated, you may set the `db.remote` to `true` in [configuration](../get-started/configuration.md) to use a remote DB at your specified Cedana endpoint instead.
 
@@ -135,3 +167,13 @@ Once the daemon has started managing a job, it can be checkpointed and restored 
 ## Checkpoint/restore with GPUs
 
 GPU C/R support is also available for managed jobs. Check out the [checkpoint/restore with GPUs](gpu.md) guide for more information.
+
+## Next steps
+
+{% content-ref url="basics.md" %}
+[basics.md](basics.md)
+{% endcontent-ref %}
+
+{% content-ref url="gpu.md" %}
+[gpu.md](gpu.md)
+{% endcontent-ref %}

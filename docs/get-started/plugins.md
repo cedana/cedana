@@ -1,10 +1,15 @@
+---
+description: Install, list and manage the plugins that extend the daemon.
+icon: puzzle-piece
+---
+
 # Plugins
 
 Plugins extend the support of Cedana's checkpoint/restore to various container runtimes, GPUs, etc. Plugins can either be installed from the online registry or built locally.
 
 ## Online registry
 
-{% hint style="success" %}
+{% hint style="info" icon="key" %}
 To access released plugins, you need to be authenticated. See [authentication](authentication.md).
 {% endhint %}
 
@@ -66,7 +71,7 @@ Notice the `LATEST VERSION` column shows `local` for locally built plugins.
 
 Instead of depending on current directory, you can also specify the paths to search for locally built plugins by setting the `CEDANA_PLUGINS_LOCAL_SEARCH_PATH` (paths are colon-separated just like the `PATH` env var). This is convenient for developers who are working on multiple plugins at once.
 
-{% hint style="info" %}
+{% hint style="info" icon="puzzle-piece" %}
 Check out the guide on [writing plugins](../developer-guides/writing_plugins.md) if you're interested in building your own plugins.
 {% endhint %}
 
@@ -94,7 +99,7 @@ To see which features are supported by the installed plugins, use:
 cedana plugin features
 ```
 
-{% hint style="info" %}
+{% hint style="info" icon="book-open" %}
 See [features](features.md) for more information.
 {% endhint %}
 
@@ -102,6 +107,6 @@ See [features](features.md) for more information.
 
 The full health check command will also check the health of all installed plugins. See [health checks](health.md).
 
-{% hint style="info" %}
+{% hint style="info" icon="terminal" %}
 Check out the [CLI reference](../references/cli/cedana_plugin.md) for all plugin-related subcommands.
 {% endhint %}

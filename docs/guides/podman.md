@@ -1,3 +1,8 @@
+---
+description: Checkpoint and restore podman containers.
+icon: boxes-stacked
+---
+
 # Checkpoint/restore podman
 
 ## Prerequisites
@@ -16,19 +21,25 @@ Only rootful podman is supported.
 
 ## Basic
 
-1. Run a new podman container, for example:
+{% stepper %}
+{% step %}
+Run a new podman container, for example:
 
 ```sh
 sudo podman run -d --name <container> docker.io/library/nginx:latest
 ```
+{% endstep %}
 
-2. Checkpoint:
+{% step %}
+Checkpoint:
 
 ```sh
 cedana dump podman <container> --dir <dump-dir>
 ```
+{% endstep %}
 
-3. Restore, as a new container (use `--id` to name it):
+{% step %}
+Restore, as a new container (use `--id` to name it):
 
 ```sh
 sudo podman rm <container>
@@ -36,48 +47,64 @@ cedana restore podman --path <dump-dir>/<dump> --id <container>
 ```
 
 The restored container is a regular podman container, so `podman ps/logs/exec/stop` etc. work on it as usual.
+{% endstep %}
+{% endstepper %}
 
 ## Managed
 
-1. Run a new managed podman container:
+{% stepper %}
+{% step %}
+Run a new managed podman container:
 
 ```sh
 cedana run podman --attach --jid <job_id> docker.io/library/nginx:latest
 ```
+{% endstep %}
 
-2. Checkpoint:
+{% step %}
+Checkpoint:
 
 ```sh
 cedana dump job <job_id>
 ```
+{% endstep %}
 
-3. Restore:
+{% step %}
+Restore:
 
 ```sh
 cedana restore job --attach <job_id>
 ```
 
 Existing (or upcoming) podman containers can also be managed with `cedana manage podman <container>`, see [managed process/container](managed.md).
+{% endstep %}
+{% endstepper %}
 
 ## GPU support
 
 Just like for processes, as explained in [checkpoint/restore with GPUs](gpu.md), GPU support is also available for podman containers.
 
-1. Run a new managed podman container with GPU support:
+{% stepper %}
+{% step %}
+Run a new managed podman container with GPU support:
 
 ```sh
 cedana run podman --attach --gpu-enabled --gpus <gpus> --jid <job_id> <image> [command] [args...]
 ```
 
 `--gpus` adds the given GPUs to the container (e.g. `--gpus 0,1`), like podman's `--gpus`.
+{% endstep %}
 
-2. Checkpoint:
+{% step %}
+Checkpoint:
 
 ```sh
 cedana dump job <job_id>
 ```
+{% endstep %}
 
-3. Restore:
+{% step %}
+Restore:
 
 ```sh
 cedana restore job --attach <job_id>
@@ -85,15 +112,21 @@ cedana restore job --attach <job_id>
 
 The restored container gets the same GPUs as the job was run with.
 
+{% hint style="warning" %}
 GPU restore requires podman's `overlay` storage driver (the default). CDI injects NVIDIA's driver library symlinks into the container's read/write layer when it's created, and they are only restored with it (see [read/write layer](#readwrite-layer-rootfs)).
+{% endhint %}
 
 For GPU containers run directly with podman, see [Using the Cedana OCI runtime directly](#using-the-cedana-oci-runtime-directly).
+{% endstep %}
+{% endstepper %}
 
 ## Using the Cedana OCI runtime directly
 
 Instead of running containers through Cedana (`cedana run podman`), you can keep using podman as usual and just switch its OCI runtime to the Cedana OCI runtime (`cedana-oci-runtime`, from the **oci-runtime** plugin). Such containers can be checkpointed and restored, including GPU containers, and remain regular podman containers in every other way.
 
+{% hint style="info" icon="microchip" %}
 Containers run with podman's default runtime (`crun`/`runc`) can also be checkpointed as in [basic](#basic), but **only containers run with the Cedana OCI runtime get GPU support**, as GPU interception must be set up when the container is created.
+{% endhint %}
 
 ### Setup
 
@@ -137,19 +170,25 @@ Instead of starting the image's command, the Cedana OCI runtime restores the che
 
 GPU support is enabled automatically for containers with NVIDIA GPUs, i.e. with `NVIDIA_VISIBLE_DEVICES` set, as in CUDA images. For other images, set it with `--env NVIDIA_VISIBLE_DEVICES=all`, or add `--annotation cedana.ai/gpu=true`. See [checkpoint/restore with GPUs](gpu.md) for GPU prerequisites.
 
-1. Run:
+{% stepper %}
+{% step %}
+Run:
 
 ```sh
 sudo podman run -d --runtime cedana --gpus <gpus> --name <container> <cuda-image> [command] [args...]
 ```
+{% endstep %}
 
-2. Checkpoint:
+{% step %}
+Checkpoint:
 
 ```sh
 cedana dump podman <container> --dir <dump-dir>
 ```
+{% endstep %}
 
-3. Restore:
+{% step %}
+Restore:
 
 ```sh
 sudo podman rm <container>
@@ -157,8 +196,10 @@ sudo podman run -d --runtime cedana --gpus <gpus> --annotation cedana.ai/checkpo
 ```
 
 A checkpoint does not record the container's GPUs, so pass `--gpus` again on restore. The checkpointed GPU state is restored onto the given GPUs.
+{% endstep %}
+{% endstepper %}
 
-{% hint style="info" %}
+{% hint style="info" icon="microchip" %}
 Instead of podman's `--gpus` (podman 5.0+), GPUs can also be added with CDI, e.g. `--device nvidia.com/gpu=<N>`, for both run and restore.
 {% endhint %}
 
@@ -196,6 +237,6 @@ The runtime is detected per-container. A checkpoint records the container's runt
 
 Checkpoints automatically include the container's read/write layer (rootfs) in the dump, if podman's storage driver is `overlay` (the default). Any changes made to the container's rootfs before checkpointing will be preserved and restored. For other storage drivers (e.g. `vfs`), the read/write layer is skipped gracefully.
 
-{% hint style="info" %}
+{% hint style="info" icon="terminal" %}
 For all available CLI options, see [CLI reference](../references/cli/cedana.md). Directly interacting with daemon is also possible through gRPC, see [API reference](../references/api.md).
 {% endhint %}
