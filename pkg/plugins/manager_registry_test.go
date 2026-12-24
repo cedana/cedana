@@ -98,18 +98,14 @@ func find(t *testing.T, list []Plugin, name string) Plugin {
 }
 
 func install(m *RegistryManager, names ...string) (installed int, errs []error) {
-	return wait(m.Install(names))
-}
-
-// wait returns how many plugins an install or a removal did, and its errors.
-func wait(i chan int, msgs chan string, e chan error) (done int, errs []error) {
+	i, msgs, e := m.Install(names)
 	for i != nil || msgs != nil || e != nil {
 		select {
 		case _, ok := <-i:
 			if !ok {
 				i = nil
 			} else {
-				done++
+				installed++
 			}
 		case _, ok := <-msgs:
 			if !ok {
@@ -123,7 +119,7 @@ func wait(i chan int, msgs chan string, e chan error) (done int, errs []error) {
 			}
 		}
 	}
-	return done, errs
+	return installed, errs
 }
 
 // A plugin is available only when the registry has every one of its files, and is

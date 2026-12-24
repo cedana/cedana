@@ -202,8 +202,6 @@ func pluginRestoreStorage(next types.Restore) types.Restore {
 			log.Ctx(ctx).Warn().Str("path", dir).Msg(warning)
 		}
 
-		opts.Manifest = m
-
 		images, err := streamer.StreamedImages(ctx, storage, dir, m)
 		if err != nil {
 			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to detect restore filesystem to use: %v", err))

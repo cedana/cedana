@@ -17,7 +17,6 @@ import (
 	"buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
-	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
@@ -39,17 +38,9 @@ func Restore(gpus Manager) types.Adapter[types.Restore] {
 				return next(ctx, opts, resp, req)
 			}
 
-			plugin := opts.Plugins.Get("gpu")
-			if !plugin.IsInstalled() {
+			if !opts.Plugins.IsInstalled("gpu") {
 				return nil, status.Errorf(codes.FailedPrecondition, "Please install the GPU plugin to restore GPU support")
 			}
-
-			build, release, err := buildToRestore(plugin, opts.Manifest, state)
-			if err != nil {
-				return nil, status.Errorf(codes.FailedPrecondition, "cannot restore GPU support: %v", err)
-			}
-			defer release()
-			ctx = context.WithValue(ctx, BUILD_CONTEXT_KEY, build)
 
 			err = gpus.Sync(ctx)
 			if err != nil {
@@ -66,7 +57,7 @@ func Restore(gpus Manager) types.Adapter[types.Restore] {
 			} else {
 				_, end := profiling.StartTimingCategory(ctx, "gpu", gpus.Attach)
 				start := time.Now()
-				id, err = gpus.Attach(ctx, pid, build)
+				id, err = gpus.Attach(ctx, pid)
 				end()
 				profiling.AddStep(ctx, "gpu attach", start, 0, err)
 				if err != nil {
@@ -125,10 +116,17 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 
 		var toClose []*os.File
 		var logDir string
-		isContainer := inContainer(state)
+		var isContainer bool
+		// Anchored, as a process shares the host's mounts, which may include another container's
+		// shm bind mount under its rootfs (e.g. /tmp/rootfs/dev/shm/cedana-gpu.container)
+		shmFileRegex := regexp.MustCompile("^" + CONTROLLER_SHM_FILE_PATTERN)
 
 		mounts := make(map[uint64]any)
 		utils.WalkTree(state, "Mounts", "Children", func(m *daemon.Mount) bool {
+			// If the shm file is mounted at its own path, it means this restore is for a container
+			// (not the controller's directory next to it, which its own tmpfs may have mounted)
+			isContainer = isContainer || (shmFileRegex.MatchString(m.MountPoint) && !strings.HasSuffix(m.MountPoint, ".misc"))
+
 			mounts[m.ID] = nil
 			return true
 		})
@@ -162,25 +160,6 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 			req.Criu.InheritFd = append(req.Criu.InheritFd, &criu.InheritFd{
 				Fd:  proto.Int32(fd),
 				Key: proto.String(key),
-			})
-		}
-
-		// A process from before builds were kept has the library mapped by its installed path, where
-		// another build may be now
-		if !isContainer {
-			build, ok := ctx.Value(BUILD_CONTEXT_KEY).(Build)
-			if !ok {
-				return nil, status.Errorf(codes.Internal, "failed to get GPU plugin build from context")
-			}
-			library, err := os.Open(build.Library())
-			if err != nil {
-				return nil, status.Errorf(codes.Internal, "failed to open GPU library: %v", err)
-			}
-			toClose = append(toClose, library)
-			opts.ExtraFiles = append(opts.ExtraFiles, library)
-			req.Criu.InheritFd = append(req.Criu.InheritFd, &criu.InheritFd{
-				Fd:  proto.Int32(int32(2 + len(opts.ExtraFiles))),
-				Key: proto.String(strings.TrimPrefix(filepath.Join(plugins.LibDir, filepath.Base(library.Name())), "/")),
 			})
 		}
 
@@ -412,6 +391,11 @@ func InterceptionRestore(next types.Restore) types.Restore {
 		id, ok := ctx.Value(ID_CONTEXT_KEY).(string)
 		if !ok {
 			return nil, status.Errorf(codes.Internal, "failed to get GPU ID from context")
+		}
+
+		plugin := opts.Plugins.Get("gpu")
+		if !plugin.IsInstalled() {
+			return nil, status.Errorf(codes.FailedPrecondition, "Please install the GPU plugin for GPU C/R support")
 		}
 
 		logDir, err := EnsureLogDir(id, req.UID, req.GID)

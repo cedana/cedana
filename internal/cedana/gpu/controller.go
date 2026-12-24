@@ -10,9 +10,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -26,7 +26,6 @@ import (
 	"github.com/cedana/cedana/pkg/config"
 	criu_client "github.com/cedana/cedana/pkg/criu"
 	"github.com/cedana/cedana/pkg/logging"
-	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
@@ -267,11 +266,11 @@ func (p *pool) Sync(ctx context.Context) (err error) {
 	return nil
 }
 
-// Books a free GPU controller of the build, and marks it as booked.
-func (p *pool) Book(build Build) *controller {
+// Books a free GPU controller, and marks it as booked.
+func (p *pool) Book() *controller {
 	free, _, _, _ := p.List()
 	for _, c := range free {
-		if c.runs(build) && c.Book() {
+		if c.Book() {
 			log.Debug().Str("ID", c.ID).Msg("booking free GPU controller")
 			return c
 		}
@@ -279,8 +278,8 @@ func (p *pool) Book(build Build) *controller {
 	return nil
 }
 
-// Spawns a GPU controller of the build, and marks it as booked.
-func (p *pool) Spawn(ctx context.Context, build Build, env ...string) (c *controller, err error) {
+// Spawns a GPU controller, and marks it as booked.
+func (p *pool) Spawn(ctx context.Context, binary string, env ...string) (c *controller, err error) {
 	id := uuid.NewString()
 
 	log.Ctx(ctx).Debug().Str("ID", id).Msg("spawning new GPU controller")
@@ -293,19 +292,12 @@ func (p *pool) Spawn(ctx context.Context, build Build, env ...string) (c *contro
 		Terminated: make(chan int, 1),
 	}
 
-	binary := build.Controller()
-	run := []string{binary}
-	if build.ControllerPath != "" && build.ControllerPath != binary {
-		run = runAt(binary, build.ControllerPath)
-		env = append(env, "CEDANA_GPU_SHM_TMPFS=false") // the container wouldn't see it
-	}
-	cmd := exec.Command(run[0], append(run[1:], id, "--sock-dir", config.Global.GPU.SockDir)...)
-
-	// The controller has it for as long as it runs
-	if held := plugins.HoldBuild(filepath.Dir(binary)); held != nil {
-		defer held.Close()
-		cmd.ExtraFiles = []*os.File{held}
-	}
+	cmd := exec.Command(
+		binary,
+		id,
+		"--sock-dir",
+		config.Global.GPU.SockDir,
+	)
 
 	isHealthCheck := utils.Getenv(env, "CEDANA_GPU_HEALTH_CHECK") == "1"
 
@@ -874,13 +866,13 @@ func checkChecksum(ctx context.Context, verify *gpu.VerifySummary) error {
 	return nil
 }
 
-func (p *pool) Check(build Build) types.Check {
+func (p *pool) Check(binary string) types.Check {
 	return func(ctx context.Context) []*daemon.HealthCheckComponent {
 		component := &daemon.HealthCheckComponent{Name: "status"}
 
 		controller, err := p.Spawn(
 			ctx,
-			build,
+			binary,
 			fmt.Sprintf("CEDANA_GPU_SHM_COMMIT=%d", CONTROLLER_CHECK_SHM_COMMIT),
 			fmt.Sprintf("CEDANA_GPU_HEALTH_CHECK=%d", 1),
 		)
@@ -928,31 +920,6 @@ func newBooking(path string) (*flock.Flock, error) {
 /// CONTROLLER ///
 //////////////////
 
-func (c *controller) exe() string { return fmt.Sprintf("/proc/%d/exe", c.PID) }
-
-// runs is whether the controller is of the build, and runs from its ControllerPath if it has one.
-func (c *controller) runs(build Build) bool {
-	path, err := os.Readlink(c.exe())
-	if err != nil || (build.ControllerPath != "" && build.ControllerPath != path) {
-		return false
-	}
-	running, err := os.Stat(c.exe())
-	if err != nil {
-		return false
-	}
-	wanted, err := os.Stat(build.Controller())
-	return err == nil && os.SameFile(running, wanted)
-}
-
-// runAt returns the command that runs the program at binary as if it were at path, where another
-// build is: mounted there, in a mount namespace of its own that still sees the host's mounts.
-func runAt(binary, path string) []string {
-	return []string{
-		"unshare", "--mount", "--propagation", "slave", "sh", "-c",
-		`mount --bind "$0" "$1" && exec "$@"`, binary, path,
-	}
-}
-
 func (c *controller) Book() bool {
 	acquired, _ := c.Booking.TryLock()
 	if !acquired {
@@ -965,12 +932,21 @@ func (c *controller) Book() bool {
 	return true
 }
 
+// replaced is whether another version of the plugin was installed since the controller started. Its workload
+// keeps it, but none gets it anew.
+func (c *controller) replaced() bool {
+	exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", c.PID))
+	return err == nil && strings.HasSuffix(exe, " (deleted)")
+}
+
 func (c *controller) Status() (status controllerStatus, reason string) {
 	if c.syncFails < MAX_SYNC_FAILURES && utils.PidRunning(c.PID) {
 		if c.AttachedPID == 0 {
 			shmSizeMatches := c.ShmSize == uint64(config.Global.GPU.ShmSize)
 			credentialsMatch := c.UID == uint32(os.Getuid()) && c.GID == uint32(os.Getgid())
-			if shmSizeMatches && credentialsMatch {
+			if c.replaced() {
+				reason = "controller of a GPU plugin that is not the installed one anymore"
+			} else if shmSizeMatches && credentialsMatch {
 				return CONTROLLER_FREE, "controller free and compatible"
 			} else if !shmSizeMatches {
 				reason = fmt.Sprintf("controller shm size mismatch (expected %d, got %d)", config.Global.GPU.ShmSize, c.ShmSize)

@@ -57,11 +57,6 @@ func Dump(gpus Manager) types.Adapter[types.Dump] {
 
 			id := gpus.GetID(pid)
 
-			build, err := gpus.Build(id)
-			if err != nil {
-				return nil, status.Errorf(codes.FailedPrecondition, "a checkpoint could not be restored: %v", err)
-			}
-
 			state.GPUID = id
 			state.GPUEnabled = true
 
@@ -88,7 +83,7 @@ func Dump(gpus Manager) types.Adapter[types.Dump] {
 			if parent := hasherOf(ctx).parent; parent != "" {
 				resp.GPUParent = filepath.Base(parent)
 			}
-			opts.Stored.Parts["gpu"] = map[string]string{manifest.FactChecksum: resp.Checksum, manifest.FactParent: resp.GPUParent, manifest.FactBuild: build.Build()}
+			opts.Stored.Parts["gpu"] = map[string]string{manifest.FactChecksum: resp.Checksum, manifest.FactParent: resp.GPUParent}
 
 			return code, nil
 		}

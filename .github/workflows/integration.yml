@@ -1,5 +1,5 @@
 name: Integration
-run-name: integration ${{ inputs.id }} ${{ inputs.rev }} attempt ${{ inputs.attempt }}
+run-name: ${{ inputs.id && format('integration {0} {1} attempt {2}', inputs.id, inputs.rev, inputs.attempt) || format('{0}, by hand', inputs.members) }}
 
 # Dispatched by cedana-marshal to test components together (marshal's pkg/integrations):
 #
@@ -9,6 +9,8 @@ run-name: integration ${{ inputs.id }} ${{ inputs.rev }} attempt ${{ inputs.atte
 #     it has this file, so that branch's test workflows run, else on main.
 #   - A release (marshal's release suite): every component at the tag the release pins, the helm chart
 #     at the release PR head, cedana-slurm's alpha built at the release version. Dispatched on main.
+#
+# Run by hand, leave the id out: marshal cancels a run whose name has the id or rev of no group of its own.
 #
 # The tests run cedana-samples' lite image (its workloads) at a cedana-samples member's head commit,
 # else main's.
@@ -22,12 +24,12 @@ on:
     inputs:
       id:
         type: string
-        description: "Group id (a Linear ticket, e.g. CED-2527, or its first PR) or release id"
-        required: true
+        description: "Group id (a Linear ticket, e.g. CED-2527, or its first PR) or release id; none by hand"
+        required: false
       rev:
         type: string
-        description: "Hash of the members' heads, or the release version"
-        required: true
+        description: "Hash of the members' heads, or the release version; none by hand"
+        required: false
       attempt:
         type: string
         description: "Attempt number, for the run name"
@@ -59,7 +61,7 @@ permissions:
 # A new push to a member is a new rev of the same group: it replaces the running one (a release
 # retries under the same id too).
 concurrency:
-  group: integration-${{ inputs.id }}
+  group: integration-${{ inputs.id || github.run_id }}
   cancel-in-progress: true
 
 jobs:
