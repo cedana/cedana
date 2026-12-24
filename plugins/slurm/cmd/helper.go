@@ -156,6 +156,14 @@ var setupCmd = &cobra.Command{
 	},
 }
 
+// destroyScripts are run in order, stopping at the first failure. Cleanup is the step that
+// may refuse, so it must come before ResetService, which stops and removes the service.
+var destroyScripts = []string{
+	slurmscripts.Cleanup,
+	scripts.ResetService,
+	slurmscripts.Uninstall,
+}
+
 var destroyCmd = &cobra.Command{
 	Use:   "destroy",
 	Short: "Destroy and cleanup cedana on host",
@@ -168,10 +176,10 @@ var destroyCmd = &cobra.Command{
 			wg.Wait()
 		}()
 
-		// Acquire outer transaction lock BEFORE ResetService or uninstall mutations.
+		// Acquire outer transaction lock BEFORE cleanup, ResetService or uninstall mutations.
 		unlock, err := acquireOuterSetupLock()
 		if err != nil {
-			return fmt.Errorf("destroy aborted before service reset: %w", err)
+			return fmt.Errorf("destroy aborted before cleanup: %w", err)
 		}
 		defer unlock()
 
@@ -181,8 +189,7 @@ var destroyCmd = &cobra.Command{
 
 		err = script.Run(
 			log.With().Str("operation", "destroy").Logger().Level(zerolog.DebugLevel).WithContext(ctx),
-			scripts.ResetService,
-			slurmscripts.Uninstall,
+			destroyScripts...,
 		)
 		if err != nil {
 			log.Error().Err(err).Msg("failed to uninstall cedana")

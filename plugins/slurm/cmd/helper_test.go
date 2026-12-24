@@ -1,15 +1,21 @@
 package cmd
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/cedana/cedana/pkg/script"
 	slurmscripts "github.com/cedana/cedana/plugins/slurm/scripts"
+	"github.com/cedana/cedana/scripts"
 	"golang.org/x/sys/unix"
 )
 
@@ -64,31 +70,63 @@ func TestAcquireOuterSetupLockContentionAndReentrancy(t *testing.T) {
 	unlock()
 }
 
-// T8 (uninstall): uninstall.sh propagates cedana-slurm cleanup refusal (non-zero exit)
-// and preserves the /run/cedana/apptainer-setup.lock inode.
-func TestUninstallPropagatesCleanupRefusalAndPreservesLockInode(t *testing.T) {
-	if strings.Contains(slurmscripts.Uninstall, "cleanup || true") {
-		t.Fatal("uninstall.sh must not swallow cedana-slurm cleanup refusal with || true")
+// T8 (uninstall): when cedana-slurm cleanup refuses (non-zero exit), destroy stops before
+// it resets the service or uninstalls anything.
+func TestDestroyStopsBeforeServiceResetOnCleanupRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		exitCode int
+		want     string
+	}{
+		{"refused", 42, "cleanup\n"},
+		{"succeeded", 0, "cleanup\nreset\nuninstall\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binDir := t.TempDir()
+			trace := filepath.Join(t.TempDir(), "trace")
+			stub := fmt.Sprintf("#!/bin/sh\necho \"$1\" >>'%s'\nexit %d\n", trace, tc.exitCode)
+			if err := os.WriteFile(filepath.Join(binDir, "cedana-slurm"), []byte(stub), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CEDANA_PLUGINS_BIN_DIR", binDir)
+
+			// Keep the real order and cleanup script, but never run the scripts that
+			// would modify the host.
+			steps := slices.Clone(destroyScripts)
+			for i, step := range steps {
+				switch step {
+				case slurmscripts.Cleanup:
+				case scripts.ResetService:
+					steps[i] = fmt.Sprintf("echo reset >>'%s'", trace)
+				case slurmscripts.Uninstall:
+					steps[i] = fmt.Sprintf("echo uninstall >>'%s'", trace)
+				default:
+					t.Fatalf("unexpected destroy script %d: %s", i, step)
+				}
+			}
+
+			err := script.Run(context.Background(), steps...)
+			var exitErr *exec.ExitError
+			if tc.exitCode == 0 && err != nil {
+				t.Fatalf("destroy scripts failed: %v", err)
+			}
+			if tc.exitCode != 0 && (!errors.As(err, &exitErr) || exitErr.ExitCode() != tc.exitCode) {
+				t.Fatalf("err=%v, want exit %d propagated from cedana-slurm cleanup", err, tc.exitCode)
+			}
+			got, err := os.ReadFile(trace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tc.want {
+				t.Fatalf("ran %q, want %q", got, tc.want)
+			}
+		})
 	}
+}
+
+// T8 (uninstall): uninstall.sh preserves the /run/cedana/apptainer-setup.lock inode.
+func TestUninstallPreservesLockInode(t *testing.T) {
 	if !strings.Contains(slurmscripts.Uninstall, "apptainer-setup.lock") {
 		t.Fatal("uninstall.sh must preserve /run/cedana/apptainer-setup.lock inode")
-	}
-
-	// Run uninstall.sh with a stub cedana-slurm that refuses cleanup (exit 42):
-	// script must exit 42 immediately before touching anything else.
-	binDir := t.TempDir()
-	stub := filepath.Join(binDir, "cedana-slurm")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\nexit 42\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	scriptPath := filepath.Join(t.TempDir(), "uninstall.sh")
-	if err := os.WriteFile(scriptPath, []byte(slurmscripts.Uninstall), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("bash", scriptPath)
-	cmd.Env = append(os.Environ(), "CEDANA_PLUGINS_BIN_DIR="+binDir)
-	err := cmd.Run()
-	if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 42 {
-		t.Fatalf("uninstall.sh exit=%v, want exit 42 propagated from cedana-slurm cleanup", err)
 	}
 }

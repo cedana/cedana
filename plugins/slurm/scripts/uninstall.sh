@@ -1,11 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Propagate cedana-slurm cleanup refusal (e.g., active SLURM jobs detected) so
-# uninstall never deletes binaries/config out from under a running job.
-if [ -x "${CEDANA_PLUGINS_BIN_DIR}/cedana-slurm" ]; then
-    "${CEDANA_PLUGINS_BIN_DIR}/cedana-slurm" cleanup
-fi
+# NOTE: cleanup.sh must have succeeded before this runs
 
 # Remove config
 rm -rf /etc/cedana
