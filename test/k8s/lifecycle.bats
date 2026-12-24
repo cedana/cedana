@@ -229,14 +229,10 @@ teardown() {
     if [ "$PROVIDER" != "k3s" ]; then
         skip "needs to mount the checkpoint directory on a K3s node"
     fi
-    # XXX: remove once fixed, this test found it
-    if [ "${CEDANA_CHECKPOINT_STREAMS:-0}" -gt 0 ]; then
-        skip "known bug: a streamed dump hangs when the image streamer fails (it exits 0 after a write error, and the dump never completes)"
-    fi
 
-    # Uncompressed, so CRIU writes its images straight into the full directory while the
-    # process is frozen (compressed ones go to a temporary directory first)
-    if [ "$CEDANA_CHECKPOINT_COMPRESSION" != "none" ]; then
+    # Streamed or uncompressed, so that the images go straight into the full directory while the
+    # process is frozen (other compressed ones go to a temporary directory first)
+    if [ "${CEDANA_CHECKPOINT_STREAMS:-0}" -eq 0 ] && [ "$CEDANA_CHECKPOINT_COMPRESSION" != "none" ]; then
         skip "needs an uncompressed dump, and the spoke can't set compression per checkpoint yet (CEDANA_CHECKPOINT_COMPRESSION=$CEDANA_CHECKPOINT_COMPRESSION)"
     fi
 

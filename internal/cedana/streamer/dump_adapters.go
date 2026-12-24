@@ -191,6 +191,13 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 						uploadErr = errors.Join(uploadErr, e)
 					}
 
+					if uploadErr != nil {
+						deleteFailed(ctx, storage, remotePaths)
+						// The dump has returned by now: if its process is gone, the images are all that is left of it
+						if !req.GetCriu().GetLeaveRunning() {
+							return fmt.Errorf("%w (the images are kept in %s)", uploadErr, imagesDirectory)
+						}
+					}
 					os.RemoveAll(imagesDirectory)
 					return uploadErr
 				}
@@ -222,6 +229,9 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 					err = errors.Join(err, waitForIO())
 					end()
 					opts.Stored.Size = streamed.written.Load()
+					if err != nil && storage.IsRemote() { // a local one goes with its directory
+						deleteFailed(ctx, storage, imgPaths(path, images))
+					}
 				}()
 			}
 
@@ -234,5 +244,12 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 
 			return next(ctx, opts, resp, req)
 		}
+	}
+}
+
+// deleteFailed deletes what a dump that failed has stored of its images.
+func deleteFailed(ctx context.Context, storage cedana_io.Storage, paths []string) {
+	for _, path := range paths {
+		cedana_io.DeleteFailed(ctx, storage, path)
 	}
 }
