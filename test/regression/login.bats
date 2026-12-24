@@ -14,6 +14,7 @@ setup() {
     # In no cluster: without the door that the suite opened, and with a config and plugins of its own
     export CEDANA_DOOR="$BATS_TEST_TMPDIR/door.sock" CEDANA_CONFIG_DIR="$BATS_TEST_TMPDIR/config"
     export CEDANA_PLUGINS_BIN_DIR="$BATS_TEST_TMPDIR/bin" CEDANA_PLUGINS_LIB_DIR="$BATS_TEST_TMPDIR/lib"
+    export CEDANA_PLUGINS_BUILDS=alpha CEDANA_PLUGINS_LOCAL_SEARCH_PATH="$BATS_TEST_TMPDIR" # not the builds under test
     mkdir -p "$CEDANA_CONFIG_DIR" "$CEDANA_PLUGINS_BIN_DIR" "$CEDANA_PLUGINS_LIB_DIR"
 }
 
@@ -38,7 +39,7 @@ login_answered() {
 }
 
 @test "login: with a code that someone approves, then plugins, then logout" {
-    run cedana plugin install criu
+    run cedana plugin install criu@criu-dev
     assert_failure
     assert_output --partial "sudo cedana login"
 
@@ -47,7 +48,7 @@ login_answered() {
     assert_output --partial "Logged in to"
     [ "$(stat -c %a "$CEDANA_CONFIG_DIR/config.json")" = 600 ]
 
-    cedana plugin install criu
+    cedana plugin install criu@criu-dev
     [ -x "$CEDANA_PLUGINS_BIN_DIR/criu" ]
 
     run cedana logout

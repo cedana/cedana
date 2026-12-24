@@ -477,15 +477,6 @@ jobs:
           esac
           exit "$status"
 
-      # What an operator would do last, after the suites did all they do to a cluster
-      - name: Uninstall Cedana
-        if: ${{ !cancelled() && env.SLURM_CLUSTER_READY == '1' }}
-        shell: bash
-        run: |
-          source test/helpers/utils.bash
-          source test/helpers/slurm_setup.bash
-          uninstall_cedana_from_slurm
-
       - name: Collect SLURM debug logs
         if: always()
         shell: bash
@@ -575,6 +566,15 @@ jobs:
               docker exec "$c" sh -c "cat '$job_out'" >"$cdir/${out_name}.txt" 2>&1 || true
             done <"$cdir/slurm-output-files.txt"
           done
+
+      # What an operator would do last, after the suites did all they do to a cluster
+      - name: Uninstall Cedana
+        if: ${{ !cancelled() && env.SLURM_CLUSTER_READY == '1' }}
+        shell: bash
+        run: |
+          source test/helpers/utils.bash
+          source test/helpers/slurm_setup.bash
+          uninstall_cedana_from_slurm
 
       - name: Label reports # with the job name, so the summary can link to it
         if: always()
