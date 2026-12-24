@@ -151,10 +151,9 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 
 	switch protocol {
 	case "tcp":
-		if address == "" {
-			address = config.DEFAULT_TCP_ADDR
-		}
-		listener, err = net.Listen("tcp", address)
+		// Every RPC acts as root, and a caller on TCP cannot be identified as one on the unix
+		// socket is, so anyone who could reach the port would be root on this host
+		return nil, fmt.Errorf("the daemon does not serve TCP, where it cannot tell who is calling: use unix (or vsock, for a VM's guest)")
 	case "unix":
 		if address == "" {
 			address = config.DEFAULT_SOCK_ADDR

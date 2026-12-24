@@ -36,7 +36,7 @@ type peerCredentials struct{}
 func (peerCredentials) ServerHandshake(conn net.Conn) (net.Conn, credentials.AuthInfo, error) {
 	unixConn, ok := conn.(*net.UnixConn)
 	if !ok {
-		return conn, nil, nil // TCP and vsock connections have no caller to identify
+		return conn, nil, nil // a vsock connection (from a VM's host) has no caller to identify
 	}
 	raw, err := unixConn.SyscallConn()
 	if err != nil {

@@ -10,7 +10,7 @@ type (
 	Config struct {
 		// Address to use for incoming/outgoing connections
 		Address string `json:"address" key:"address" yaml:"address" mapstructure:"address"`
-		// Protocol to use for incoming/outgoing connections (TCP, UNIX, VSOCK)
+		// Protocol to use for incoming/outgoing connections (UNIX, VSOCK). The daemon does not serve TCP.
 		Protocol string `json:"protocol" key:"protocol" yaml:"protocol" mapstructure:"protocol"`
 		// SocketGroup is a group (name or GID) whose members may use the daemon's unix socket besides
 		// root. A member's processes are run and restored as the member, not as a user of their choosing,
