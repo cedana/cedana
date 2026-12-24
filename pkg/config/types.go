@@ -7,223 +7,241 @@ type (
 	// through an environment variable with the same name, prefixed, and in uppercase. E.g.
 	// `Checkpoint.Dir` can be set with `CEDANA_CHECKPOINT_DIR`. The `env_aliases` tag below specifies
 	// alternative (alias) environment variable names (comma-separated).
+	//
+	// `make docs-gen` makes docs/get-started/configuration.md from the comments here, each of which
+	// begins with its field's name.
 	Config struct {
-		// Address to use for incoming/outgoing connections
+		// Address is where the daemon listens, and commands reach it: a socket's path for `unix`,
+		// `<host>:<port>` for `tcp`, `<cid>:<port>` for `vsock`. Empty is `/run/cedana.sock` for `unix` and
+		// `0.0.0.0:8080` for `tcp`
 		Address string `json:"address" key:"address" yaml:"address" mapstructure:"address"`
-		// Protocol to use for incoming/outgoing connections (TCP, UNIX, VSOCK)
+		// Protocol is `unix`, `tcp` or `vsock`
 		Protocol string `json:"protocol" key:"protocol" yaml:"protocol" mapstructure:"protocol"`
-		// LogLevel is the default log level used by the server
+		// LogLevel is `trace`, `debug`, `info`, `warn` or `error`
 		LogLevel string `json:"log_level" key:"log_level" yaml:"log_level" mapstructure:"log_level"`
-		// LogLevelNoServer is the log level for --no-server run/restore, kept separate so logs don't clutter the process output
+		// LogLevelNoServer is the log level of a run or restore with `--no-server`, whose logs come between
+		// the process's own output
 		LogLevelNoServer string `json:"log_level_no_server" key:"log_level_no_server" yaml:"log_level_no_server" mapstructure:"log_level_no_server"`
-		// Metrics is whether to send the logs and traces of every checkpoint and restore to the spoke, which keeps them in the cluster
+		// Metrics is whether to send the logs and traces of every checkpoint and restore to the spoke, which
+		// keeps them in the cluster
 		Metrics bool `json:"metrics" key:"metrics" yaml:"metrics" mapstructure:"metrics" env_aliases:"CEDANA_METRICS_ENABLED"`
 
-		// Door is the Unix socket where the node's helper serves the cluster's spoke (plugins, Cedana Storage, logs and traces), which only root can open
+		// Door is the Unix socket where the node's helper serves the cluster's spoke (plugins, Cedana Storage,
+		// logs and traces), which only root can open
 		Door string `json:"door" key:"door" yaml:"door" mapstructure:"door"`
 
-		// AccessKey is this machine's login to Cedana, which `cedana login` puts here on a machine that is in no cluster. The file is then root's alone
+		// AccessKey is this machine's login to Cedana, which `cedana login` puts here on a machine that is in
+		// no cluster. The file is then root's alone
 		AccessKey string `json:"access_key" key:"access_key" yaml:"access_key" mapstructure:"access_key"`
 		// CloudURL is where Cedana Cloud is
 		CloudURL string `json:"cloud_url" key:"cloud_url" yaml:"cloud_url" mapstructure:"cloud_url"`
 
-		// Checkpoint and storage settings
+		// Checkpoint is how checkpoints are taken, and where they are kept
 		Checkpoint Checkpoint `json:"checkpoint" key:"checkpoint" yaml:"checkpoint" mapstructure:"checkpoint"`
-		// Database details
+		// DB is the daemon's database of jobs
 		DB DB `json:"db" key:"db" yaml:"db" mapstructure:"db"`
-		// Profiling settings
+		// Profiling is how commands show the time each step took
 		Profiling Profiling `json:"profiling" key:"profiling" yaml:"profiling" mapstructure:"profiling"`
-		// Client settings
+		// Client is how commands reach the daemon
 		Client Client `json:"client" key:"client" yaml:"client" mapstructure:"client"`
-		// CRIU settings and defaults
+		// CRIU is how CRIU checkpoints and restores everything but the GPU's state
 		CRIU CRIU `json:"criu" key:"criu" yaml:"criu" mapstructure:"criu"`
-		// GPU is settings for the GPU plugin
+		// GPU is how the GPU plugin works
 		GPU GPU `json:"gpu" key:"gpu" yaml:"gpu" mapstructure:"gpu"`
-		// Plugin settings
+		// Plugins is where plugins come from, and where they are installed
 		Plugins Plugins `json:"plugins" key:"plugins" yaml:"plugins" mapstructure:"plugins"`
-		// SLURM settings
+		// Slurm is for the nodes of a SLURM cluster, where the installer writes most of it
 		Slurm Slurm `json:"slurm" key:"slurm" yaml:"slurm" mapstructure:"slurm"`
-		// K8s settings
+		// K8s is for the nodes of a Kubernetes cluster, where the Helm chart sets it
 		K8s K8s `json:"k8s" key:"k8s" yaml:"k8s" mapstructure:"k8s"`
 
-		// AWS settings
+		// AWS is the login for S3 storage
 		AWS AWS `json:"aws" key:"aws" yaml:"aws" mapstructure:"aws"`
-		// CSX (Cedana Storage Express) settings
+		// CSX is Cedana Storage Express
 		CSX CSX `json:"csx" key:"csx" yaml:"csx" mapstructure:"csx"`
 	}
 
 	Slurm struct {
-		// Unprivileged runs each job's monitor as the job's user, dumping with CAP_SYS_PTRACE and
-		// CAP_CHECKPOINT_RESTORE (which cedana-slurm-task holds as file-inheritable capabilities).
-		// When false, the monitor stays root and the checkpoint is given to the job's user, so the
-		// storage must let root write and change ownership. cedana-slurm setup writes it on the SPANK
-		// plugin's plugstack.conf line. Can also be set with CEDANA_SLURM_UNPRIVILEGED=1.
+		// Unprivileged runs each job's monitor as the job's user, with only the capabilities `CAP_SYS_PTRACE`
+		// and `CAP_CHECKPOINT_RESTORE`. When `false`, the monitor is root and the checkpoint is given to the
+		// job's user, so the storage must let root write and change ownership. `cedana-slurm setup` writes it
+		// on the SPANK plugin's line in `plugstack.conf`
 		Unprivileged bool `json:"unprivileged" key:"unprivileged" yaml:"unprivileged" mapstructure:"unprivileged"`
-		// Spoke is the gRPC address (host:port) of the cluster's spoke, which runs on one compute node.
-		// The helper connects to it for checkpoint requests
+		// Spoke is the gRPC address (`<host>:<port>`) of the cluster's spoke, which runs on the `slurmctld`
+		// node
 		Spoke string `json:"spoke" key:"spoke" yaml:"spoke" mapstructure:"spoke"`
-		// SpokeCA is the path of the CA certificate that signed the spoke's. The helper fetches it
-		// from the spoke, and trusts it once MUNGE says the spoke's root vouched for it
+		// SpokeCA is the path of the CA certificate that signed the spoke's. The helper fetches it from the
+		// spoke, and trusts it once MUNGE says the spoke's root vouched for it
 		SpokeCA string `json:"spoke_ca" key:"spoke_ca" yaml:"spoke_ca" mapstructure:"spoke_ca"`
-		// SpokeAPIPort is the port of the spoke's API (HTTPS, same host as Spoke), which serves its CA
+		// SpokeAPIPort is the port of the spoke's API (HTTPS, on the same host), which serves its CA
 		SpokeAPIPort string `json:"spoke_api_port" key:"spoke_api_port" yaml:"spoke_api_port" mapstructure:"spoke_api_port"`
-		// SpokeDoorPort is the port the spoke serves the registry, storage, telemetry and declarative
-		// restore on (HTTPS, same host as Spoke)
+		// SpokeDoorPort is the port the spoke serves the registry, storage, telemetry and declarative restore
+		// on (HTTPS, on the same host)
 		SpokeDoorPort string `json:"spoke_door_port" key:"spoke_door_port" yaml:"spoke_door_port" mapstructure:"spoke_door_port"`
 	}
 
 	K8s struct {
-		// FallbackColdStart sets whether cedana-oci-runtime starts the container fresh (cold) when
-		// its restore fails.
+		// FallbackColdStart starts a container fresh when its restore fails, instead of failing the pod
 		FallbackColdStart bool `json:"fallback_cold_start" key:"fallback_cold_start" yaml:"fallback_cold_start" mapstructure:"fallback_cold_start"`
-		// InstallDeps sets whether the helper's setup installs missing host packages. When false, it makes no package
-		// changes and only reports them, with the commands that install them (e.g. to run in the node image).
+		// InstallDeps installs the host packages that are missing when the helper sets a node up. When
+		// `false`, it changes no packages and only logs them, with the commands that install them
 		InstallDeps bool `json:"install_deps" key:"install_deps" yaml:"install_deps" mapstructure:"install_deps"`
-		// Spoke is the gRPC address (host:port) of the cluster's spoke, which the helper connects to for
-		// checkpoint requests
+		// Spoke is the gRPC address (`<host>:<port>`) of the cluster's spoke
 		Spoke string `json:"spoke" key:"spoke" yaml:"spoke" mapstructure:"spoke"`
-		// SpokeCA is the path of the CA certificate that signed the spoke's, which the spoke publishes
-		// in the cluster. The helper connects only to a spoke it can verify with it
+		// SpokeCA is the path of the CA certificate that signed the spoke's, which the spoke publishes in the
+		// cluster. The helper connects only to a spoke it can verify with it
 		SpokeCA string `json:"spoke_ca" key:"spoke_ca" yaml:"spoke_ca" mapstructure:"spoke_ca"`
-		// SpokeDoorPort is the port the spoke serves the registry, storage and telemetry on (HTTPS, same host as Spoke)
+		// SpokeDoorPort is the port the spoke serves the registry, storage and telemetry on (HTTPS, on the
+		// same host)
 		SpokeDoorPort string `json:"spoke_door_port" key:"spoke_door_port" yaml:"spoke_door_port" mapstructure:"spoke_door_port"`
 	}
 
 	Checkpoint struct {
-		// Dir is the default directory to store checkpoints
-		// - "cedana://<path>" for Cedana-managed global storage (recommended)
-		// - "s3://<path>" for your S3 storage
-		// - "<path>" for node-local storage
+		// Dir is where checkpoints go, unless a command names another place:
+		// - `cedana://<path>`: storage Cedana runs
+		// - `s3://<bucket>/<path>`: your own S3 storage
+		// - `csx://`: Cedana Storage Express
+		// - `<path>`: a directory on this machine, or one it shares
 		Dir string `json:"dir" key:"dir" yaml:"dir" mapstructure:"dir"`
-		// Compression is the default compression for checkpoints (none, tar, gzip, lz4, zlib)
+		// Compression is `none`, `tar`, `lz4`, `gzip` or `zlib`
 		Compression string `json:"compression" key:"compression" yaml:"compression" mapstructure:"compression"`
-		// Streams specifies the number of parallel streams to use when checkpointing.
-		// Default is 0 for no streaming, a minimum of 2 is required otherwise.
+		// Streams is how many parallel streams to write and read checkpoints with, at least 2. 0 doesn't
+		// stream
 		Streams int32 `json:"streams" key:"streams" yaml:"streams" mapstructure:"streams"`
-		// StreamMemoryLimit is how much memory (in MB) the streamer may use
+		// StreamMemoryLimit is the most memory streaming may use, in MB
 		StreamMemoryLimit uint64 `json:"stream_memory_limit" key:"stream_memory_limit" yaml:"stream_memory_limit" mapstructure:"stream_memory_limit"`
-		// Async defers checkpoint compression and upload (in case of remote dir) to the background, and causes
-		// checkpoint request to return early, without storage metrics.
+		// Async compresses and uploads after the checkpoint is taken: the command returns sooner, without
+		// saying how long that took. The checkpoint can be restored only once it is done
 		Async bool `json:"async" key:"async" yaml:"async" mapstructure:"async"`
-		// SigningKey is the path to a private key. If set, every checkpoint is signed with it. The
-		// daemon creates it, and its public key at <path>.pub, if there is none.
+		// SigningKey is the path of a private key. If set, every checkpoint is signed with it. The daemon
+		// creates it, and its public key at `<path>.pub`, if there is none
 		SigningKey string `json:"signing_key" key:"signing_key" yaml:"signing_key" mapstructure:"signing_key"`
-		// TrustedKeys is the path to a public key file, or to a directory of them (*.pub), whose
-		// checkpoints may be restored
+		// TrustedKeys is the path of a public key, or of a directory of them (`*.pub`), whose checkpoints may
+		// be restored
 		TrustedKeys string `json:"trusted_keys" key:"trusted_keys" yaml:"trusted_keys" mapstructure:"trusted_keys"`
-		// Signing sets what a restore does with a checkpoint that is not signed by a trusted key, or was
-		// changed since: "off" (default), "warn" logs it, "require" refuses. (GPU state: gpu.verify.)
+		// Signing is what a restore does with a checkpoint that no trusted key signed, or that was changed
+		// since: nothing (empty or `off`), log it (`warn`) or refuse (`require`). For the GPU's state see
+		// `gpu.verify`
 		Signing string `json:"signing" key:"signing" yaml:"signing" mapstructure:"signing"`
 	}
 
 	DB struct {
-		// Path is the local path to the database file. E.g. /tmp/cedana.db
+		// Path is the database's file
 		Path string `json:"path" key:"path" yaml:"path" mapstructure:"path"`
 	}
 
 	Profiling struct {
-		// Enabled sets whether to show profiling information (timings are always recorded, as the operation's spans)
+		// Enabled shows what a checkpoint or restore spent its time on, after the command. It is recorded
+		// either way
 		Enabled bool `json:"enabled" key:"enabled" yaml:"enabled" mapstructure:"enabled"`
-		// Detailed sets whether to show detailed profiling information
+		// Detailed also shows each step, not only the total of each plugin
 		Detailed bool `json:"detailed" key:"detailed" yaml:"detailed" mapstructure:"detailed"`
-		// Precision sets the time precision when printing profiling information (auto, ns, us, ms, s)
+		// Precision is `auto`, `ns`, `us`, `ms` or `s`
 		Precision string `json:"precision" key:"precision" yaml:"precision" mapstructure:"precision"`
-		// Path is a file to also write profiling data to as JSON (whether or not Enabled)
+		// Path is a file to write it to as JSON, whether or not it is shown
 		Path string `json:"path" key:"path" yaml:"path" mapstructure:"path"`
 	}
 
 	Client struct {
-		// Wait for ready ensures client requests block if the daemon is not up yet
+		// WaitForReady has commands wait for a daemon that isn't up yet, instead of failing
 		WaitForReady bool `json:"wait_for_ready" key:"wait_for_ready" yaml:"wait_for_ready" mapstructure:"wait_for_ready"`
 	}
 
 	CRIU struct {
-		// BinaryPath is a custom path to the CRIU binary
+		// BinaryPath is another CRIU to use than the plugin's
 		BinaryPath string `json:"binary_path" key:"binary_path" yaml:"binary_path" mapstructure:"binary_path"`
-		// LeaveRunning sets whether to leave the process running after checkpoint
+		// LeaveRunning leaves a process running after its checkpoint
 		LeaveRunning bool `json:"leave_running" key:"leave_running" yaml:"leave_running" mapstructure:"leave_running"`
-		// ManageCgroups sets the default cgroup C/R mode for CRIU (default, cg_none, props, soft, full, strict, ignore)
+		// ManageCgroups is what CRIU does with cgroups, unless a command says: `default`, `cg_none`, `props`,
+		// `soft`, `full`, `strict` or `ignore`
 		ManageCgroups string `json:"manage_cgroups" key:"manage_cgroups" yaml:"manage_cgroups" mapstructure:"manage_cgroups"`
-		// LogLevel sets the default log level for CRIU (1 - errors, 2 - warnings, 3 - info, 4 - debug)
+		// LogLevel is CRIU's: 1 (errors), 2 (warnings), 3 (info) or 4 (debug)
 		LogLevel int32 `json:"log_level" key:"log_level" yaml:"log_level" mapstructure:"log_level"`
-		// ZeroElide omits all-zero shared memory and ghost file pages from the dump
+		// ZeroElide leaves all-zero shared memory and ghost file pages out of checkpoints. They are zeros
+		// again after a restore
 		ZeroElide bool `json:"zero_elide" key:"zero_elide" yaml:"zero_elide" mapstructure:"zero_elide"`
-		// ShmemDumpThreads sets how many threads scan and write shared memory segments
+		// ShmemDumpThreads is how many threads save shared memory
 		ShmemDumpThreads int32 `json:"shmem_dump_threads" key:"shmem_dump_threads" yaml:"shmem_dump_threads" mapstructure:"shmem_dump_threads"`
 	}
 
 	GPU struct {
-		// PoolSize is the number of warm GPU controllers to keep ready
+		// PoolSize is how many GPU controllers to keep ready. Starts and restores are faster, for some memory
+		// each
 		PoolSize int `json:"pool_size" key:"pool_size" yaml:"pool_size" mapstructure:"pool_size"`
-		// LogDir is the directory for GPU controller and interception logs
+		// LogDir is where GPU controllers and the interception library log
 		LogDir string `json:"log_dir" key:"log_dir" yaml:"log_dir" mapstructure:"log_dir"`
-		// SockDir is the directory for GPU controller sockets
+		// SockDir is where GPU controllers have their sockets
 		SockDir string `json:"sock_dir" key:"sock_dir" yaml:"sock_dir" mapstructure:"sock_dir"`
-		// ShmSize is the maximum size in bytes of each GPU controller's shared memory segment. Pages
-		// beyond ShmCommit only use memory once touched.
+		// ShmSize is the most shared memory a GPU controller may use, in bytes. What is beyond
+		// `gpu.shm_commit` only takes memory once used
 		ShmSize int64 `json:"shm_size" key:"shm_size" yaml:"shm_size" mapstructure:"shm_size"`
-		// ShmCommit is how much of the shared memory segment, in bytes, is backed up front
+		// ShmCommit is how much of it to reserve at the start, in bytes
 		ShmCommit int64 `json:"shm_commit" key:"shm_commit" yaml:"shm_commit" mapstructure:"shm_commit"`
-		// ImageZeroCopy has the GPU worker map file-backed module/library images instead of copying them
+		// ImageZeroCopy has the GPU worker map CUDA modules and libraries from their files, instead of copying
+		// them
 		ImageZeroCopy bool `json:"image_zero_copy" key:"image_zero_copy" yaml:"image_zero_copy" mapstructure:"image_zero_copy"`
-		// ImageForceFallback always copies images out of the app (for testing the fallback path)
+		// ImageForceFallback always copies them, to test that
 		ImageForceFallback bool `json:"image_force_fallback" key:"image_force_fallback" yaml:"image_force_fallback" mapstructure:"image_force_fallback"`
-		// DedupEnabled deduplicates GPU memory in checkpoints to make them smaller
+		// DedupEnabled leaves duplicate GPU memory out of checkpoints
 		DedupEnabled bool `json:"dedup_enabled" key:"dedup_enabled" yaml:"dedup_enabled" mapstructure:"dedup_enabled"`
-		// TemplatesEnabled checkpoints and restores CUDA graphs from templates
+		// TemplatesEnabled saves and restores CUDA graphs from templates
 		TemplatesEnabled bool `json:"templates_enabled" key:"templates_enabled" yaml:"templates_enabled" mapstructure:"templates_enabled"`
-		// DirectIO sets whether to read and write GPU checkpoints with O_DIRECT (on supported filesystems)
+		// DirectIO reads and writes GPU checkpoints with `O_DIRECT`, past the page cache, where the filesystem
+		// can
 		DirectIO bool `json:"direct_io" key:"direct_io" yaml:"direct_io" mapstructure:"direct_io"`
-		// DirectIOBtrfsNocow sets whether GPU checkpoint files on btrfs are marked NOCOW so O_DIRECT works there (turns off their data checksums)
+		// DirectIOBtrfsNocow marks GPU checkpoint files on btrfs NOCOW so that `O_DIRECT` works there, which
+		// turns off btrfs's checksums of them
 		DirectIOBtrfsNocow bool `json:"direct_io_btrfs_nocow" key:"direct_io_btrfs_nocow" yaml:"direct_io_btrfs_nocow" mapstructure:"direct_io_btrfs_nocow"`
-		// MemRingBufSize is the number of staging buffers used to restore GPU memory with O_DIRECT
+		// MemRingBufSize is how many buffers GPU memory is restored through with `O_DIRECT`
 		MemRingBufSize int `json:"mem_ring_buf_size" key:"mem_ring_buf_size" yaml:"mem_ring_buf_size" mapstructure:"mem_ring_buf_size"`
-		// Debug stops the daemon from managing the GPU controller pool, so controllers can be started by hand
+		// Debug leaves the GPU controllers to be started by hand
 		Debug bool `json:"debug" key:"debug" yaml:"debug" mapstructure:"debug"`
-		// RestoreNic is how a restored process's UCX contexts pick their RDMA NIC on this node (auto: the
-		// rail closest to the GPU it now runs on; mapping: VLLM_GPU_NIC_PCIE_MAPPING's NIC; off: as
-		// checkpointed). A workload's own CEDANA_GPU_RESTORE_NIC takes precedence.
+		// RestoreNic is which RDMA card a restored process's UCX contexts use: `auto` (the closest to the GPU
+		// it now runs on), `mapping` (the one `VLLM_GPU_NIC_PCIE_MAPPING` names) or `off` (as checkpointed). A
+		// workload's own `CEDANA_GPU_RESTORE_NIC` comes first
 		RestoreNic string `json:"restore_nic" key:"restore_nic" yaml:"restore_nic" mapstructure:"restore_nic"`
-		// DeltaEnabled sets whether GPU checkpoints only save memory changed since the previous checkpoint
+		// DeltaEnabled saves only the GPU memory changed since the previous checkpoint
 		DeltaEnabled bool `json:"delta_enabled" key:"delta_enabled" yaml:"delta_enabled" mapstructure:"delta_enabled"`
-		// Verify sets whether restored GPU state is checked against the checkpoint (off; warn: log
-		// mismatches; strict: fail the restore)
+		// Verify compares the restored GPU state with the checkpoint: `off`, `warn` (log a difference) or
+		// `strict` (fail the restore)
 		Verify string `json:"verify" key:"verify" yaml:"verify" mapstructure:"verify"`
-		// ProfilingEnabled has the GPU controller and the app write per-CUDA-call timings to LogDir on exit
+		// ProfilingEnabled writes how long each CUDA call took to `gpu.log_dir`, when a GPU controller or its
+		// application ends
 		ProfilingEnabled bool `json:"profiling_enabled" key:"profiling_enabled" yaml:"profiling_enabled" mapstructure:"profiling_enabled"`
-		// ComputeSanitizer runs restored GPU workers under compute-sanitizer
+		// ComputeSanitizer runs restored GPU workers under `compute-sanitizer`, to debug them
 		ComputeSanitizer bool `json:"compute_sanitizer" key:"compute_sanitizer" yaml:"compute_sanitizer" mapstructure:"compute_sanitizer"`
-		// ShmTmpfs has each GPU controller mount a huge-page-capable tmpfs on its shm directory, which
-		// lets applications that set CEDANA_GPU_HOSTREG_THP restore their registered host memory on
-		// huge pages
+		// ShmTmpfs has each GPU controller mount a tmpfs that can use huge pages on its shared memory's
+		// directory. Applications that set `CEDANA_GPU_HOSTREG_THP` then get their registered host memory back
+		// on huge pages
 		ShmTmpfs bool `json:"shm_tmpfs" key:"shm_tmpfs" yaml:"shm_tmpfs" mapstructure:"shm_tmpfs"`
-		// KeepWarm has the daemon keep one process holding the CUDA driver initialized, which takes
-		// the driver's first-use cost (seconds on a multi-GPU node) off every restore. The driver's
-		// kernel modules cannot be unloaded while the daemon runs with this on.
+		// KeepWarm keeps one process holding the CUDA driver initialized, which takes the driver's first-use
+		// cost (seconds on a node with several GPUs) off every restore. The driver's kernel modules can't be
+		// unloaded while the daemon runs with this on
 		KeepWarm bool `json:"keep_warm" key:"keep_warm" yaml:"keep_warm" mapstructure:"keep_warm"`
 	}
 
 	Plugins struct {
-		// BinDir is the directory where plugin binaries are stored
+		// BinDir is where the plugins' binaries are
 		BinDir string `json:"bin_dir" key:"bin_dir" yaml:"bin_dir" mapstructure:"bin_dir"`
-		// LibDir is the directory where plugin libraries are stored
+		// LibDir is where the plugins' libraries are
 		LibDir string `json:"lib_dir" key:"lib_dir" yaml:"lib_dir" mapstructure:"lib_dir"`
-		// Builds is the build versions to list/download for plugins (release, alpha)
+		// Builds is which builds to list and install: `release`, or `alpha` for those of branches
 		Builds string `json:"builds" key:"builds" yaml:"builds" mapstructure:"builds"`
-		// LocalSearchPath is a colon-separated list of local directories to search for locally built plugins
+		// LocalSearchPath is where to look for plugins built locally: directories, separated by colons
 		LocalSearchPath string `json:"local_search_path" key:"local_search_path" yaml:"local_search_path" mapstructure:"local_search_path"`
 	}
 
 	AWS struct {
-		// CredentialsMode selects the AWS credential provider (static, eksPodIdentity, or ambient)
+		// CredentialsMode is `static` (the keys below), `eksPodIdentity` or `ambient` (whatever the AWS
+		// default chain finds, such as the machine's role)
 		CredentialsMode string `json:"credentials_mode" key:"credentials_mode" yaml:"credentials_mode" mapstructure:"credentials_mode" env_aliases:"AWS_CREDENTIALS_MODE"`
-		// AccessKeyID is the AWS access key ID
+		// AccessKeyID is the access key's id
 		AccessKeyID string `json:"access_key_id" key:"access_key_id" yaml:"access_key_id" mapstructure:"access_key_id" env_aliases:"AWS_ACCESS_KEY_ID"`
-		// SecretAccessKey is the AWS secret access key
+		// SecretAccessKey is the access key's secret
 		SecretAccessKey string `json:"secret_access_key" key:"secret_access_key" yaml:"secret_access_key" mapstructure:"secret_access_key" env_aliases:"AWS_SECRET_ACCESS_KEY"`
-		// Region is the AWS region to use (uses default region if not set)
+		// Region is the bucket's. Empty is the default region
 		Region string `json:"region" key:"region" yaml:"region" mapstructure:"region" env_aliases:"AWS_REGION"`
-		// Endpoint is a custom AWS endpoint to use (e.g. for S3-compatible storage)
+		// Endpoint is the address of other S3-compatible storage. Empty is AWS's
 		Endpoint string `json:"endpoint" key:"endpoint" yaml:"endpoint" mapstructure:"endpoint" env_aliases:"AWS_ENDPOINT"`
 	}
 

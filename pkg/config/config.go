@@ -98,9 +98,11 @@ const (
 	DEFAULT_CSX_SOCK_ADDR = "/run/csx.sock"
 )
 
-// The default global config. This will get overwritten
-// by the config file or env vars during startup, if they exist.
-var Global Config = Config{
+// The config in use: the defaults, which the config file and env vars overwrite during startup, if
+// they exist.
+var Global = Defaults
+
+var Defaults = Config{
 	// NOTE: Don't specify default address here as it depends on default protocol.
 	// Use above constants for default address for each protocol.
 	Protocol:         DEFAULT_PROTOCOL,
@@ -467,15 +469,19 @@ func bindEnvVars() {
 	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	for _, field := range utils.ListLeaves(Config{}) {
 		tag := utils.GetTag(Config{}, field, FILE_TYPE)
-		envVar := ENV_PREFIX + "_" + strings.ToUpper(strings.ReplaceAll(tag, ".", "_"))
 
 		// get env aliases from struct tag
 		aliasesStr := utils.GetTag(Config{}, field, "env_aliases")
-		aliases := []string{tag, envVar}
+		aliases := []string{tag, EnvVar(tag)}
 		aliases = append(aliases, strings.Split(aliasesStr, ",")...)
 
 		viper.MustBindEnv(aliases...)
 	}
 
 	viper.AutomaticEnv()
+}
+
+// EnvVar is the environment variable of a setting, e.g. CEDANA_CHECKPOINT_DIR of checkpoint.dir.
+func EnvVar(setting string) string {
+	return ENV_PREFIX + "_" + strings.ToUpper(strings.ReplaceAll(setting, ".", "_"))
 }
