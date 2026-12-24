@@ -105,6 +105,13 @@ fetch_cloud() {
     download "cat /etc/cedana/enrollment-token" \
         "${CEDANA_CLOUD_URL}/v1/registry/binaries/$1/file?version=$2&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" "$3"
 }
+# What an upgrade means to the checkpoints that are here, which the spoke before keeps count of: said now
+# and at the end
+checkpoints_note=""
+if [[ -n "${CEDANA_CHECKPOINT_FORMATS:-}" && -s /var/lib/cedana-spoke/checkpoints.json ]]; then
+    checkpoints_note=$(timeout 20 /usr/local/sbin/cedana-spoke checkpoints --release="$VERSION" --formats="$CEDANA_CHECKPOINT_FORMATS" || true)
+    [[ -z "$checkpoints_note" ]] || printf '%s\n\n' "$checkpoints_note"
+fi
 mkdir -p /usr/local/sbin
 fetch_cloud cedana-spoke "$CEDANA_PROPAGATOR_VERSION" /usr/local/sbin/cedana-spoke.tmp
 chmod 0755 /usr/local/sbin/cedana-spoke.tmp
@@ -223,4 +230,5 @@ $APP_PATH machine setup
 # It says hello again, now with the daemon's components.
 systemctl restart cedana-machine-helper.service
 echo "This machine is a Cedana cluster of one node. Its UI: ssh -L 3000:localhost:3000 <this machine>, then http://localhost:3000; sign in with the token of: cedana machine session"
+[[ -z "$checkpoints_note" ]] || printf '\n%s\n' "$checkpoints_note"
 }
