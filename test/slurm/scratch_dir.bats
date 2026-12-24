@@ -24,13 +24,12 @@ SCRATCH_ARGS="scratch_dir=${SCRATCH}/slurm-%j"
 SCRATCH_FD=3
 
 # Set the scratch arguments on spank_cedana.so's line in plugstack.conf, in place of any argument
-# other than unprivileged= (misspelled ones too), on the controller (copied to the compute nodes by
-# _apply_plugstack) and the host sbatch runs on: a site has the same line on every node
+# other than unprivileged= (misspelled ones too), on every node, as a site has it
 _set_scratch_args() {
     local c
-    for c in $(printf '%s\n' "$SLURM_CONTROLLER_CONTAINER" "$(slurm_submission_container)" | sort -u); do
-        docker exec -i "$c" sh -s -- "$1" <<'SH' || {
-f=/etc/slurm/plugstack.conf
+    for c in "$SLURM_CONTROLLER_CONTAINER" $(_slurm_compute_containers) $(_slurm_login_containers); do
+        docker exec -i "$c" sh -s -- "$1" "$(slurm_plugstack_file "$c")" <<'SH' || {
+f=$2
 awk -v args="$1" '
     /^[[:space:]]*required[[:space:]].*spank_cedana\.so/ {
         line = ""
@@ -46,9 +45,9 @@ SH
     done
 }
 
-# Copy the controller's plugstack.conf to the compute nodes and restart SLURM, which reads it
+# Restart SLURM, which reads plugstack.conf
 _apply_plugstack() {
-    _slurm_cancel_all_jobs && _sync_slurm_conf && _restart_slurm_daemons && wait_for_slurm_ready 180
+    _slurm_cancel_all_jobs && _restart_slurm_daemons && wait_for_slurm_ready 180
 }
 
 # Run cedana-slurm setup on the controller, which rewrites the plugin's line in plugstack.conf
@@ -115,8 +114,8 @@ EOF
     done
 
     local line
-    for c in $(_slurm_compute_containers); do
-        line="$(docker exec "$c" grep -E '^[[:space:]]*required[[:space:]].*spank_cedana\.so' /etc/slurm/plugstack.conf)"
+    for c in "$SLURM_CONTROLLER_CONTAINER" $(_slurm_compute_containers); do
+        line="$(docker exec "$c" grep -E '^[[:space:]]*required[[:space:]].*spank_cedana\.so' "$(slurm_plugstack_file "$c")")"
         if [[ "$line" != *"$SCRATCH_ARGS"* ]]; then
             error_log "plugstack.conf on $c has no scratch_dir= arguments: $line"
             return 1

@@ -53,6 +53,7 @@ setup_suite() {
     _find_slurm_samples
     install_cedana_in_slurm
     setup_slurm_samples || return 1
+    [ -z "${SLURM_SUBMIT_USER:-}" ] || setup_slurm_unprivileged_user || return 1
 
     debug_log "SLURM test suite setup complete"
 }
@@ -61,6 +62,7 @@ teardown_suite() {
     # Only tear down a cluster this suite created; one set up earlier may still be needed by a
     # later test run in the same job.
     if [ "${SLURM_CLUSTER_READY:-0}" != "1" ]; then
+        uninstall_cedana_from_slurm || true # it says what it left; the cluster goes either way
         teardown_slurm_cluster
     fi
 }

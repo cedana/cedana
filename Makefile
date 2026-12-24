@@ -154,9 +154,9 @@ BATS_CMD=BATS_NO_FAIL_FOCUS_RUN=1 BATS_RETRIES=$(RETRIES) bats \
 
 test: test-unit test-scripts test-regression test-k8s test-slurm ## Run all tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1])
 
-test-unit: ## Run unit tests (with benchmarks)
+test-unit: ## Run unit tests (with benchmarks), looking for data races
 	@echo "Running unit tests..."
-	$(GOCMD) test -v $(GOMODULE)/... -bench=. -benchmem
+	$(GOCMD) test -race -v $(GOMODULE)/... -bench=. -benchmem
 
 test-scripts: ## Run the tests of the install scripts
 	if [ -f /.dockerenv ]; then \
@@ -325,7 +325,7 @@ test-k8s: ## Run kubernetes e2e tests (PARALLELISM=<n>, GPU=[0|1], K3S_CONTAINER
 		fi ;\
 	fi
 
-test-slurm: ## Run slurm e2e tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1])
+test-slurm: ## Run slurm e2e tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1], SLURM_INSTALL=[builds|node-by-node|all-nodes|configless|none])
 	if [ -f /.dockerenv ]; then \
 		echo "Running slurm e2e tests..." ;\
 		echo "Retries: $(RETRIES)" ;\
@@ -448,16 +448,22 @@ DOCKER_TEST_CREATE_NO_PLUGINS_CUDA=docker create --gpus=all --ipc=host $(DOCKER_
 
 CEDANA_SLURM_DIR?=$(shell if [ -d ../cedana-slurm ]; then cd ../cedana-slurm && pwd; fi)
 SLURM_ARTIFACTS_DIR?=$(shell if [ -d ../artifacts ]; then cd ../artifacts && pwd; fi)
-DOCKER_TEST_CREATE_SLURM_OPTS=$(if $(CEDANA_SLURM_DIR),-v $(CEDANA_SLURM_DIR):/cedana-slurm,) $(if $(SLURM_ARTIFACTS_DIR),-v $(SLURM_ARTIFACTS_DIR):/artifacts:ro,)
+DOCKER_TEST_CREATE_SLURM_OPTS=$(if $(CEDANA_SLURM_DIR),-v $(CEDANA_SLURM_DIR):/cedana-slurm,) $(if $(SLURM_ARTIFACTS_DIR),-v $(SLURM_ARTIFACTS_DIR):/artifacts:ro,) \
+				$(foreach v,$(SLURM_TEST_ENV),$(if $($(v)),-e $(v)='$($(v))'))
+# What the SLURM tests take from the environment: how Cedana gets on the cluster, on which SLURM, and from where
+# (test/helpers/slurm_setup.bash)
+SLURM_INSTALL?=builds
+SLURM_TEST_ENV=SLURM_INSTALL SLURM_INSTALL_VERSIONS SLURM_VERSION SLURM_BASE_IMAGE SLURM_SUBMIT_USER COMPUTE_NODES LOGIN_NODES PREEMPT \
+	NFS_ROOT_SQUASH CEDANA_SLURM_UNPRIVILEGED CEDANA_SPOKE_IMAGE CEDANA_UI_IMAGE CEDANA_CLOUD_ENROLLMENT_TOKEN
 
 SLURM_ARTIFACTS_INSTALL=docker exec $(DOCKER_TEST_CONTAINER_NAME) bash -c '\
 	if [ -d /artifacts ]; then \
 		cp -f /artifacts/cedana/cedana /usr/local/bin/ 2>/dev/null; \
 		cp -f /artifacts/criu/criu /usr/local/bin/ 2>/dev/null; \
-		cp -f /artifacts/slurm/build/cedana-slurm /usr/local/bin/ 2>/dev/null; \
+		cp -f /artifacts/slurm/build/cedana-slurm /artifacts/slurm/build/cedana-slurm-task /usr/local/bin/ 2>/dev/null; \
 		cp -f /artifacts/plugin-slurm/libcedana-slurm.so /usr/local/lib/ 2>/dev/null; \
 		cp -f /artifacts/slurm/build/*.so /usr/local/lib/ 2>/dev/null; \
-		chmod +x /usr/local/bin/cedana /usr/local/bin/criu /usr/local/bin/cedana-slurm 2>/dev/null; \
+		chmod 0755 /usr/local/bin/cedana /usr/local/bin/criu /usr/local/bin/cedana-slurm* 2>/dev/null; \
 	fi'
 
 DOCKER_TEST_CREATE_SLURM=docker create $(DOCKER_TEST_CREATE_OPTS) $(DOCKER_TEST_CREATE_SLURM_OPTS) $(DOCKER_TEST_IMAGE) -f /dev/null >/dev/null && \

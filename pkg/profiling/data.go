@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/cedana/cedana/pkg/config"
@@ -32,10 +34,43 @@ type Data struct {
 	Exported bool      `json:"exported,omitempty"` // The steps went to the operation's trace and log already
 }
 
-// Flatten flattens the profiling data into a single list of components.
+// tree guards every Data: the goroutines of a request, such as one for each stream of a checkpoint, add to
+// and count in the same tree, and an upload that outlives its request does so while it is sent.
+var tree sync.Mutex
+
+func (data *Data) add(component *Data) *Data {
+	tree.Lock()
+	defer tree.Unlock()
+	data.Components = append(data.Components, component)
+	return component
+}
+
+// addToCategory adds the component to that of the category's name, which it makes if there is none.
+func (data *Data) addToCategory(name string, component *Data) (category, added *Data) {
+	tree.Lock()
+	defer tree.Unlock()
+	i := slices.IndexFunc(data.Components, func(c *Data) bool { return c.Name == name })
+	if i < 0 {
+		i = len(data.Components)
+		data.Components = append(data.Components, &Data{Name: name})
+	}
+	category = data.Components[i]
+	category.Components = append(category.Components, component)
+	return category, component
+}
+
+// Finish turns the tree into the list that is sent and shown.
+func Finish(data *Data) {
+	tree.Lock()
+	defer tree.Unlock()
+	clean(data)
+	flatten(data)
+}
+
+// flatten flattens the profiling data into a single list of components.
 // This is such that the duration of each component is purely the time spent in that component
 // excluding the time spent in its children.
-func Flatten(data *Data) {
+func flatten(data *Data) {
 	components := data.Components
 	data.Components = make([]*Data, 0, len(components))
 
@@ -45,7 +80,7 @@ func Flatten(data *Data) {
 			data.Duration -= component.Duration
 		}
 
-		Flatten(component)
+		flatten(component)
 
 		data.Components = append(data.Components, component)
 		data.Components = append(data.Components, component.Components...)
@@ -62,9 +97,9 @@ func Flatten(data *Data) {
 	}
 }
 
-// Clean collapses any empty wrappers in the profiling data.
+// clean collapses any empty wrappers in the profiling data.
 // Empty wrappers are those that have no duration, no IO, no name, and only components.
-func Clean(data *Data) {
+func clean(data *Data) {
 	length := len(data.Components)
 	if length == 0 {
 		return
@@ -75,7 +110,7 @@ func Clean(data *Data) {
 	for i := range length {
 		component := data.Components[i]
 
-		Clean(component)
+		clean(component)
 
 		if component.Duration == 0 && component.IO == 0 && component.Name == "" {
 			newComponents = append(newComponents, component.Components...)

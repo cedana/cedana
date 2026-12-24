@@ -43,16 +43,16 @@ func AttachTrailer(ctx context.Context) error {
 		return nil
 	}
 
-	Clean(data)
-	Flatten(data)
-
 	var md metadata.MD
 	md, ok = metadata.FromOutgoingContext(ctx)
 	if !ok {
 		md = make(metadata.MD)
 	}
 
+	Finish(data)
+	tree.Lock()
 	encoded, err := json.Marshal(data)
+	tree.Unlock()
 	if err != nil {
 		return err
 	}

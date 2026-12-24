@@ -50,8 +50,7 @@ func New(ctx context.Context, description ...any) (*Cedana, error) {
 	profile := sync.OnceValue(func() *profiling.Data {
 		end()
 		data, _ := ctx.Value(keys.PROFILING_CONTEXT_KEY).(*profiling.Data)
-		profiling.Clean(data)
-		profiling.Flatten(data)
+		profiling.Finish(data)
 		return data
 	})
 
