@@ -43,7 +43,7 @@ You log in once. See [authentication](authentication.md#cedana-by-itself), also 
 
 ## A single machine as a cluster
 
-A single machine can be a Cedana cluster of one node, with the same API and UI as a Kubernetes or SLURM cluster. Get a token for it in the Cedana UI ("Add a cluster or machine"), then:
+A single machine can be a Cedana cluster of one node, with the same API and UI as a Kubernetes or SLURM cluster. Get a token for it in the Cedana UI ("Add a cluster"), then:
 
 ```sh
 curl -fsSL https://cloud.cedana.ai/install/machine | sudo CEDANA_ENROLLMENT_TOKEN=<token> bash
