@@ -277,11 +277,12 @@ func addManifest(byID map[string]*apiv1.Checkpoint, node string, m *daemon.Manif
 		}
 	}
 	// Likewise deleted, and its data takes no room any more.
+	size := m.GetSize()
 	if m.GetDeletedAt() != 0 {
 		c.SetState(apiv1.CheckpointState_CHECKPOINT_STATE_DELETED)
-	} else {
-		c.SetSizeBytes(c.GetSizeBytes() + m.GetSize())
+		size = 0
 	}
+	c.SetSizeBytes(c.GetSizeBytes() + size)
 	on := labels[manifest.LabelNode]
 	if on == "" {
 		on = node
@@ -289,7 +290,7 @@ func addManifest(byID map[string]*apiv1.Checkpoint, node string, m *daemon.Manif
 	c.SetTasks(append(c.GetTasks(), apiv1.TaskCheckpoint_builder{
 		TaskId: labels[manifest.LabelTask], TaskName: labels[manifest.LabelTaskName], Node: on,
 		Path: m.GetPath(), StorageState: stored(tierOf(m.GetStorageTier())), StorageTier: tierOf(m.GetStorageTier()),
-		Checksum: manifest.Checksum(m), SizeBytes: m.GetSize(), Gpu: m.GetParts()["gpu"] != nil,
+		Checksum: manifest.Checksum(m), SizeBytes: size, Gpu: m.GetParts()["gpu"] != nil,
 	}.Build()))
 	return c
 }
