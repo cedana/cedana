@@ -50,7 +50,8 @@ Property of Cedana, Corp.
 * [cedana jobs](cedana_jobs.md)	 - List all managed processes/containers (jobs) (alias of `job list`)
 * [cedana k8s](cedana_k8s.md)	 - Helper for setting up and running in Kubernetes
 * [cedana kill](cedana_kill.md)	 - Kill a managed process/container (job) (alias of `job kill <JID>...`)
-* [cedana login](cedana_login.md)	 - Log this machine in to Cedana, to install plugins (reads the token from stdin if not given)
+* [cedana login](cedana_login.md)	 - Log this machine in to Cedana, to install plugins and use Cedana Storage
+* [cedana logout](cedana_logout.md)	 - Log this machine out of Cedana, and remove its access key
 * [cedana machine](cedana_machine.md)	 - Use this machine as a cluster of one node, with its own spoke
 * [cedana manage](cedana_manage.md)	 - Manage an existing/upcoming process/container (create a job)
 * [cedana plugin](cedana_plugin.md)	 - Manage plugins

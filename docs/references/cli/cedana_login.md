@@ -1,19 +1,29 @@
 ## cedana login
 
-Log this machine in to Cedana, to install plugins (reads the token from stdin if not given)
+Log this machine in to Cedana, to install plugins and use Cedana Storage
 
 ### Synopsis
 
-Log this machine in to Cedana with a token from the Cedana UI ("Add a cluster or machine"). It may then install the plugins your organization's agreement includes. Once is enough: the login is kept in the config. The nodes of a cluster need none.
+Log this machine in to Cedana, to install the plugins that your organization's agreement includes and to use Cedana Storage (cedana://). It shows a page of your organization's Cedana UI, where someone approves the login. The machine then has an access key of its own, kept as access_key in the config, until it is logged out or the key is removed in the UI.
+
+Where nobody can approve it, create an access key for a machine in the UI and pass it with --with-key, or set CEDANA_ACCESS_KEY, which needs no login. The nodes of a cluster need neither.
 
 ```
-cedana login [token] [flags]
+cedana login [address of the Cedana UI] [flags]
+```
+
+### Examples
+
+```
+  sudo cedana login acme.cedana.ai
+  sudo cedana login --with-key < key.txt
 ```
 
 ### Options
 
 ```
-  -h, --help   help for login
+  -h, --help       help for login
+      --with-key   read an access key from standard input, instead of asking someone to approve the login
 ```
 
 ### Options inherited from parent commands

@@ -18,7 +18,7 @@ Every setting has an environment variable, listed with it below: `CEDANA_`, then
 | `log_level_no_server`<br>`CEDANA_LOG_LEVEL_NO_SERVER` | `warn` | The log level of a run or restore with `--no-server`, whose logs come between the process's own output |
 | `metrics`<br>`CEDANA_METRICS`<br>`CEDANA_METRICS_ENABLED` | `false` | Whether to send the logs and traces of every checkpoint and restore to the spoke, which keeps them in the cluster |
 | `door`<br>`CEDANA_DOOR` | `/run/cedana/door.sock` | The Unix socket where the node's helper serves the cluster's spoke (plugins, Cedana Storage, logs and traces), which only root can open |
-| `token`<br>`CEDANA_TOKEN` |  | This machine's login to Cedana, which `cedana login` puts here on a machine that is in no cluster. The file is then root's alone. |
+| `access_key`<br>`CEDANA_ACCESS_KEY` |  | This machine's login to Cedana, which `cedana login` puts here on a machine that is in no cluster. The file is then root's alone. |
 | `cloud_url`<br>`CEDANA_CLOUD_URL` | `https://cloud.cedana.ai` | Where Cedana Cloud is |
 
 ## checkpoint
