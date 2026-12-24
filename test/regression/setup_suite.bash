@@ -35,7 +35,20 @@ teardown_suite() {
 
     cloud_deregister "$REGRESSION_CLUSTER"
 
-    check_gpu_shm_leaks
+    local status=0
+    check_daemon_crashes || status=1
+    check_gpu_shm_leaks || status=1
+    return "$status"
+}
+
+# A daemon that crashed fails the suite, also when the test that saw it passed as it was tried again
+check_daemon_crashes() {
+    local log crashed=0
+    for log in $(grep -lE '^(panic: |fatal error: )' /tmp/cedana-daemon-*.log 2>/dev/null); do
+        report_warning "A daemon crashed ($log)" "$(show_daemon_crash "$log" | head -n 40)"
+        crashed=1
+    done
+    return "$crashed"
 }
 
 # GPU controllers' shared memory (/dev/shm/cedana-gpu.*), sized in GiBs. Each must be gone
