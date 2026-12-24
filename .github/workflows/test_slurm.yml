@@ -134,7 +134,7 @@ jobs:
                 | {compute: "CPU", slurm: .value, unprivileged: (if .key % 2 == 0 then "1" else "0" end), nfs: "no_root_squash",
                    install: (if $published then $installs[.key % 3] else "builds" end)}
                 | . + {suite: $suites[]}]
-              + [$swept + {install: "builds", suite: "ansible"}]
+              + [$swept + {nfs: "root_squash", install: "builds", suite: "ansible"}]
               + (if $published then [$swept + {install: "none", suite: "installer"}] else [] end)' \
             <<<"$SLURM_VERSIONS")
           echo "legs=$legs" >> "$GITHUB_OUTPUT"

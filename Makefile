@@ -439,7 +439,7 @@ DOCKER_TEST_CREATE_SLURM_OPTS=$(if $(CEDANA_SLURM_DIR),-v $(CEDANA_SLURM_DIR):/c
 # What the SLURM tests take from the environment: how Cedana gets on the cluster, on which SLURM, and from where
 # (test/helpers/slurm_setup.bash)
 SLURM_INSTALL?=builds
-SLURM_TEST_ENV=SLURM_INSTALL SLURM_INSTALL_VERSIONS SLURM_VERSION SLURM_BASE_IMAGE SLURM_SUBMIT_USER COMPUTE_NODES LOGIN_NODES PREEMPT \
+SLURM_TEST_ENV=SLURM_INSTALL SLURM_INSTALL_VERSIONS SLURM_INSTALL_STORAGE SLURM_VERSION SLURM_BASE_IMAGE SLURM_SUBMIT_USER COMPUTE_NODES LOGIN_NODES PREEMPT \
 	NFS_ROOT_SQUASH CEDANA_SLURM_UNPRIVILEGED CEDANA_SPOKE_IMAGE CEDANA_UI_IMAGE CEDANA_CLOUD_ENROLLMENT_TOKEN
 
 SLURM_ARTIFACTS_INSTALL=docker exec $(DOCKER_TEST_CONTAINER_NAME) bash -c '\
@@ -447,7 +447,7 @@ SLURM_ARTIFACTS_INSTALL=docker exec $(DOCKER_TEST_CONTAINER_NAME) bash -c '\
 		cp -f /artifacts/cedana/cedana /usr/local/bin/ 2>/dev/null; \
 		cp -f /artifacts/criu/criu /usr/local/bin/ 2>/dev/null; \
 		cp -f /artifacts/slurm/build/cedana-slurm /artifacts/slurm/build/cedana-slurm-task /usr/local/bin/ 2>/dev/null; \
-		cp -f /artifacts/plugin-slurm/libcedana-slurm.so /usr/local/lib/ 2>/dev/null; \
+		cp -f /artifacts/plugin-*/libcedana-*.so /usr/local/lib/ 2>/dev/null; \
 		cp -f /artifacts/slurm/build/*.so /usr/local/lib/ 2>/dev/null; \
 		chmod 0755 /usr/local/bin/cedana /usr/local/bin/criu /usr/local/bin/cedana-slurm* 2>/dev/null; \
 	fi'
