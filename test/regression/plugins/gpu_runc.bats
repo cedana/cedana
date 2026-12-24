@@ -295,7 +295,7 @@ teardown_file() {
 # the container runs, and other tests run with the installed one
 # bats test_tags=dump,restore,serverless
 @test "[$GPU_INFO] restore GPU container started before another build of the plugin was installed" {
-    local id dir log bundle value
+    local id dir log bundle value pid
     id=$(unix_nano)
     dir=$(mktemp -d)
     log="$dir/log"
@@ -325,10 +325,18 @@ teardown_file() {
     run cat "$log"
     refute_output --partial "MISMATCH"
     assert [ "$(grep -c OK "$log")" -gt "$value" ]
-    # Both builds, and the container on the one it started with
-    assert_equal "$(ls "$dir/lib/cedana/gpu" | wc -l)" 2
+    # On the build that's installed, and not the one it started with
     pid=$(runc state "$id" | jq .pid)
-    cmp "/proc/$pid/root/usr/local/lib/libcuda.so.1" "$dir/old/libcedana-gpu.so"
+    cmp "/proc/$pid/root/usr/local/lib/libcuda.so.1" "$dir/new/libcedana-gpu.so"
+
+    # Again, now that it runs on the build that's installed
+    cedana dump runc "$id" --no-server --dir "$dir" --name dump2 --compression none
+    runc delete --force "$id"
+    value=$(grep -c OK "$log")
+    cedana restore runc --no-server --detach --path "$dir/dump2" --id "$id" --bundle "$bundle" > >(cat >>"$log" 3>&-) 2>&1 </dev/null
+    sleep 5
+    refute grep MISMATCH "$log"
+    assert [ "$(grep -c OK "$log")" -gt "$value" ]
 
     runc delete --force "$id"
     rm -rf "$dir"

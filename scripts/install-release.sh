@@ -175,9 +175,8 @@ fi
 mv -f "$APP_PATH.tmp" "$APP_PATH"
 chmod +x "$APP_PATH"
 
-# Delete any existing Cedana plugin libs to avoid incompatibilities with the new version. Not the GPU
-# plugin's, which running workloads use, and cedana doesn't load.
-find "${CEDANA_PLUGINS_LIB_DIR}" -maxdepth 1 -name 'libcedana-*.so' ! -name 'libcedana-gpu*' -delete
+# Delete any existing Cedana plugin libs to avoid incompatibilities with the new version
+rm -rf "${CEDANA_PLUGINS_LIB_DIR}"/libcedana-*.so
 
 # Update /etc/profile.d/cedana.sh with the new environment variables for plugins
 PROFILE_D_FILE="/etc/profile.d/cedana.sh"

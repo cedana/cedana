@@ -10,12 +10,8 @@ import (
 type Manager interface {
 	// Attach attaches a GPU controller to a process with the given PID.
 	// Takes in a channel for the PID, allowing this to be called before the process is started,
-	// so that the PID can be passed in later. Returns a unique ID for the GPU controller, which is of
-	// the given build. Without a ControllerPath, it runs from wherever it does (see Build).
-	Attach(ctx context.Context, pid <-chan uint32, build Build) (string, error)
-
-	// Build returns the build of the GPU plugin that a GPU controller runs, by the controller's ID.
-	Build(id string) (Build, error)
+	// so that the PID can be passed in later. Returns a unique ID for the GPU controller.
+	Attach(ctx context.Context, pid <-chan uint32) (string, error)
 
 	// IsAttached returns true if GPU is attached to a process with the given PID.
 	IsAttached(pid uint32) bool

@@ -68,12 +68,11 @@ func TestCheck(t *testing.T) {
 	machine := map[string]*daemon.Part{
 		PartCedana: part(6, "v1.0.0", map[string]*daemon.Fact{FactArch: fact("amd64"), FactKernel: fact("6.8.0-1018-aws"), FactPlugins: fact("containerd", "runc")}),
 		PartCRIU:   part(6, "v4.1.2", nil),
-		"gpu":      part(6, "v0.6.1", map[string]*daemon.Fact{"driver": fact("570.86.15"), "runtime": fact("13.0"), FactBuild: fact("new", "old")}),
+		"gpu":      part(6, "v0.6.1", map[string]*daemon.Fact{"driver": fact("570.86.15"), "runtime": fact("13.0")}),
 		"streamer": part(0, "v0.1.0", nil), // does not say its format
 	}
 	plugin := []Rule{
 		{Part: "gpu", Fact: "driver", Holds: SameMajor},
-		{Part: "gpu", Fact: FactBuild, Holds: Has},
 		{Part: "gpu", Fact: "runtime", Holds: NotNewer},
 	}
 	dump := func(name string, format uint32, release string, facts map[string]*daemon.Fact) map[string]*daemon.Part {
@@ -94,9 +93,6 @@ func TestCheck(t *testing.T) {
 		{"a newer release in this machine's format only warns", dump("gpu", 6, "v0.7.0", nil), 0, 1},
 		{"a dump's part without a format is not compared", dump("gpu", 0, "v0.6.1", nil), 0, 0},
 		{"a machine's component without a format is not compared", dump("streamer", 9, "v0.1.0", nil), 0, 0},
-		// It is restored with that build, not with the one installed.
-		{"a part of a build this machine has, whatever its release", dump("gpu", 7, "v0.7.0", map[string]*daemon.Fact{FactBuild: fact("old")}), 0, 0},
-		{"a part of a build this machine lacks", dump("gpu", 1, "v0.7.0", map[string]*daemon.Fact{FactBuild: fact("other")}), 0, 1},
 		{"a part whose component is not installed", dump("elsewhere", 1, "v1.0.0", nil), 1, 0},
 		{"plugins the machine has", dump(PartCedana, 6, "v1.0.0", map[string]*daemon.Fact{FactPlugins: fact("runc")}), 0, 0},
 		{"plugins the machine lacks, each named", dump(PartCedana, 6, "v1.0.0", map[string]*daemon.Fact{FactPlugins: fact("podman", "storage/s3")}), 2, 0},

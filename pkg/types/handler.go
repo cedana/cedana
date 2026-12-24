@@ -28,7 +28,6 @@ type (
 		Storage      cedana_io.Storage // Direct R/W access to underlying storage of the dump (use DumpFs instead)
 		DumpFs       afero.Fs          // Full filesystem to use for any dump/restore operations
 		Stored       *Stored           // What the dump stored, for the manifest
-		Manifest     *daemon.Manifest  // Of the dump being restored
 		Hasher       signing.Hasher    // Hashes the files of a signed checkpoint that a plugin writes; nil if none does
 		FdStore      *sync.Map
 		Serverless   bool // Whether the operation is being performed in serverless mode

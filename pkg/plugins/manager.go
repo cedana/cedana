@@ -12,7 +12,7 @@ type Manager interface {
 	// Remove a list of plugins
 	Remove(names []string) (removed chan int, msgs chan string, errs chan error)
 
-	// Get a plugin by name, with the paths a workload is to be given (see builds.go)
+	// Get a plugin by name
 	Get(name string) *Plugin
 
 	//  Get by formatted name

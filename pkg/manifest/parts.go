@@ -32,7 +32,6 @@ const (
 	FactNotEntitled = "plugins.not-entitled" // cedana, of a machine: those its install left out, as its organization is not entitled to them
 	FactChecksum    = "checksum"             // of the state a plugin dumped, checked after a restore
 	FactParent      = "parent"               // of a plugin's part: the dump it was made on top of
-	FactBuild       = "build"                // of a plugin whose files workloads hold: the build the dumped one runs with, or those the machine has
 )
 
 // Format is what cedana's own part of a dump looks like: the dump's layout, what cedana's own
@@ -65,9 +64,6 @@ func Machine(installed []plugins.Plugin) map[string]*daemon.Part {
 			own = append(own, p.Name)
 		default:
 			parts[p.Name] = part(p.Name, p.Version, p.Format, p.Facts)
-			if p.Held {
-				setBuilds(parts[p.Name], p.Builds())
-			}
 		}
 	}
 	slices.Sort(own)
@@ -102,10 +98,6 @@ func written(req *daemon.DumpReq, path string, by map[string]map[string]string, 
 	}
 	for name, facts := range by {
 		if p := machine[name]; p != nil {
-			if build := plugins.Kept(name, facts[FactBuild]); build != nil { // not always the installed one
-				p.Version, p.Format = build.Version, build.Format
-			}
-			delete(p.Facts, FactBuild)
 			addFacts(p, facts)
 			parts[name] = p
 		}
@@ -124,13 +116,6 @@ func addFacts(p *daemon.Part, facts map[string]string) {
 		}
 		p.Facts[fact] = &daemon.Fact{Values: []string{value}}
 	}
-}
-
-func setBuilds(p *daemon.Part, builds []string) {
-	if p.Facts == nil {
-		p.Facts = map[string]*daemon.Fact{}
-	}
-	p.Facts[FactBuild] = &daemon.Fact{Values: builds}
 }
 
 func setPlugins(cedana *daemon.Part, names []string) {
@@ -186,18 +171,15 @@ func Check(m *daemon.Manifest, machine map[string]*daemon.Part, plugin []Rule) (
 			blocks = append(blocks, fmt.Sprintf("%s: the dump has a part written by it, and it is not installed on this machine", name))
 			continue
 		}
-		// A part that names its plugin's build is restored with that build, whichever is installed
-		if dump.GetFacts()[FactBuild] == nil {
-			switch {
-			case dump.GetFormat() == 0 || here.GetFormat() == 0: // one side does not say
-			case dump.GetFormat() > here.GetFormat():
-				blocks = append(blocks, fmt.Sprintf("%s: the dump's part is in format %d, newer than this machine's %d", name, dump.GetFormat(), here.GetFormat()))
-			case dump.GetFormat()+Behind < here.GetFormat():
-				blocks = append(blocks, fmt.Sprintf("%s: the dump's part is in format %d, more than %d behind this machine's %d", name, dump.GetFormat(), Behind, here.GetFormat()))
-			}
-			if older(here.GetVersion(), dump.GetVersion()) {
-				warnings = append(warnings, fmt.Sprintf("%s: the dump was written by a newer release (%s) than is installed here (%s)", name, dump.GetVersion(), here.GetVersion()))
-			}
+		switch {
+		case dump.GetFormat() == 0 || here.GetFormat() == 0: // one side does not say
+		case dump.GetFormat() > here.GetFormat():
+			blocks = append(blocks, fmt.Sprintf("%s: the dump's part is in format %d, newer than this machine's %d", name, dump.GetFormat(), here.GetFormat()))
+		case dump.GetFormat()+Behind < here.GetFormat():
+			blocks = append(blocks, fmt.Sprintf("%s: the dump's part is in format %d, more than %d behind this machine's %d", name, dump.GetFormat(), Behind, here.GetFormat()))
+		}
+		if older(here.GetVersion(), dump.GetVersion()) {
+			warnings = append(warnings, fmt.Sprintf("%s: the dump was written by a newer release (%s) than is installed here (%s)", name, dump.GetVersion(), here.GetVersion()))
 		}
 		for _, r := range slices.Concat(rules, plugin) {
 			if r.Part != name {
@@ -227,9 +209,6 @@ func same(dump, machine []string) bool { return slices.Equal(dump, machine) }
 
 // NotNewer holds unless the dump's version is known to be after the machine's.
 func NotNewer(dump, machine []string) bool { return !older(machine[0], dump[0]) }
-
-// Has holds if the dump's value is one of the machine's.
-func Has(dump, machine []string) bool { return slices.Contains(machine, dump[0]) }
 
 // SameMajor holds unless the two versions are known to differ in their first number.
 func SameMajor(dump, machine []string) bool {

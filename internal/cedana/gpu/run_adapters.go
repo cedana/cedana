@@ -32,8 +32,7 @@ func Attach(gpus Manager) types.Adapter[types.Run] {
 				return next(ctx, opts, resp, req)
 			}
 
-			plugin := opts.Plugins.Get("gpu")
-			if !plugin.IsInstalled() {
+			if !opts.Plugins.IsInstalled("gpu") {
 				return nil, status.Errorf(codes.FailedPrecondition, "Please install the GPU plugin to enable GPU support")
 			}
 
@@ -54,19 +53,13 @@ func Attach(gpus Manager) types.Adapter[types.Run] {
 				id = req.GPUID
 			} else {
 				_, end := profiling.StartTimingCategory(ctx, "gpu", gpus.Attach)
-				id, err = gpus.Attach(ctx, pid, Build{Plugin: plugin})
+				id, err = gpus.Attach(ctx, pid)
 				end()
 				if err != nil {
 					return nil, status.Errorf(codes.Internal, "failed to attach GPU: %v", err)
 				}
 
 			}
-			build, err := gpus.Build(id)
-			if err != nil {
-				return nil, status.Errorf(codes.Internal, "failed to find the GPU controller's build: %v", err)
-			}
-			ctx = context.WithValue(ctx, BUILD_CONTEXT_KEY, build)
-
 			// Before the job starts (or CRIU restores it) and opens them
 			if err = ShareWithJob(id, req.GetType(), req.UID, req.GID); err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to give the GPU controller's shared memory to the job: %v", err)
@@ -104,6 +97,11 @@ func Interception(next types.Run) types.Run {
 			}
 		}
 		ctx = context.WithValue(ctx, ID_CONTEXT_KEY, id)
+
+		plugin := opts.Plugins.Get("gpu")
+		if !plugin.IsInstalled() {
+			return nil, status.Errorf(codes.FailedPrecondition, "Please install the GPU plugin for GPU C/R support")
+		}
 
 		logDir, err := EnsureLogDir(id, req.UID, req.GID)
 		if err != nil {
@@ -198,13 +196,13 @@ func ProcessInterception(next types.Run) types.Run {
 			return nil, status.Errorf(codes.Internal, "failed to get GPU log dir from context")
 		}
 
-		build, ok := ctx.Value(BUILD_CONTEXT_KEY).(Build)
-		if !ok {
-			return nil, status.Errorf(codes.Internal, "failed to get GPU plugin build from context")
+		plugin := opts.Plugins.Get("gpu")
+		if !plugin.IsInstalled() {
+			return nil, status.Errorf(codes.FailedPrecondition, "Please install the GPU plugin for GPU C/R support")
 		}
 
 		libSymlink := filepath.Join(logDir, "libcuda.so.1")
-		err = os.Symlink(build.Library(), libSymlink)
+		err = os.Symlink(plugin.LibraryPaths()[0], libSymlink)
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to create symlink for GPU library: %s", err)
 		}
