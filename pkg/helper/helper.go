@@ -28,6 +28,7 @@ import (
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/restorereport"
 	"github.com/cedana/cedana/pkg/version"
+	"github.com/jedib0t/go-pretty/v6/text"
 	"github.com/rs/zerolog/log"
 	"go.opentelemetry.io/otel/attribute"
 	"google.golang.org/grpc"
@@ -331,7 +332,8 @@ func (h *Helper) health(ctx context.Context) *apiv1.NodeHealth {
 	health := apiv1.NodeHealth_builder{CheckedAt: timestamppb.Now()}.Build()
 	resp, err := h.Daemon.HealthCheck(ctx, &daemon.HealthCheckReq{Full: true}, grpc.WaitForReady(true))
 	if err != nil {
-		health.SetChecks([]*apiv1.HealthCheck{apiv1.HealthCheck_builder{Part: DAEMON_CHECK, Name: "answer", Errors: []string{err.Error()}}.Build()})
+		// The client colors its errors, for a terminal
+		health.SetChecks([]*apiv1.HealthCheck{apiv1.HealthCheck_builder{Part: DAEMON_CHECK, Name: "answer", Errors: []string{text.StripEscape(err.Error())}}.Build()})
 	}
 	for _, result := range resp.GetResults() {
 		for _, c := range result.GetComponents() {
@@ -544,7 +546,7 @@ func (h *Helper) finish(ctx context.Context, op *apiv1.Operation, work *apiv1.Ch
 		if f := (*failure)(nil); errors.As(err, &f) {
 			report.SetFailureReason(f.reason)
 		}
-		report.SetMessage(err.Error())
+		report.SetMessage(text.StripEscape(err.Error()))
 		log.Error().Err(err).Msg("checkpoint failed")
 	}
 	if c := h.written(ctx, op, work, dumps, err != nil); c != nil {

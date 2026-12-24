@@ -14,6 +14,7 @@ import (
 	"github.com/cedana/cedana/pkg/config"
 	cedana_io "github.com/cedana/cedana/pkg/io"
 	"github.com/cedana/cedana/pkg/manifest"
+	"github.com/jedib0t/go-pretty/v6/text"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -70,7 +71,7 @@ func (h *Helper) storage(ctx context.Context, work *apiv1.StorageWork, send func
 		}
 	}
 	if err != nil {
-		result.SetError(err.Error())
+		result.SetError(text.StripEscape(err.Error()))
 		log.Error().Err(err).Str("work_id", work.GetId()).Msg("storage work failed")
 	}
 	if ctx.Err() == nil {
@@ -99,7 +100,7 @@ func (h *Helper) scan(ctx context.Context, result *apiv1.StorageResult, answer f
 		// Still an error too, for a spoke that does not know unlisted: an empty scan would
 		// read as every checkpoint there gone.
 		result.SetUnlisted(true)
-		result.SetError(err.Error())
+		result.SetError(text.StripEscape(err.Error()))
 		return nil
 	}
 	if err != nil {
