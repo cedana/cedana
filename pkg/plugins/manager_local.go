@@ -193,9 +193,14 @@ func (m *LocalManager) Install(names []string) (chan int, chan string, chan erro
 					dir = file.InstallDir
 					os.MkdirAll(dir, os.ModePerm)
 				}
+				// Whole, or not at all: what runs from the file that was there goes on with it
 				dest := filepath.Join(dir, file.Name)
-				os.Remove(dest)
-				if e := utils.CopyFile(src, dest); e != nil {
+				e := utils.CopyFile(src, dest+".new")
+				if e == nil {
+					e = os.Rename(dest+".new", dest)
+				}
+				if e != nil {
+					os.Remove(dest + ".new")
 					err = fmt.Errorf("failed to install %s: %w", name, e)
 				}
 			}
@@ -248,6 +253,7 @@ func (m *LocalManager) Remove(names []string) (chan int, chan string, chan error
 			if name == "" {
 				continue
 			}
+			var err error
 			var plugin *Plugin
 			var ok bool
 			if plugin, ok = availableSet[name]; !ok {

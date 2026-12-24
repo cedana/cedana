@@ -25,9 +25,8 @@ import (
 )
 
 const (
-	BINARY_PERMS       = 0o755
-	LIBRARY_PERMS      = 0o644
-	DOWNLOAD_DIR_PERMS = 0o755
+	BINARY_PERMS  = 0o755
+	LIBRARY_PERMS = 0o644
 )
 
 type RegistryManager struct {
@@ -37,13 +36,13 @@ type RegistryManager struct {
 
 	client *http.Client
 
-	release     string // this cedana version: the registry lists what works with it
-	builds      string // builds to look for (release, alpha)
-	arch        string // architecture to look for (amd64, arm64)
-	downloadDir string
+	release     string                    // this cedana version: the registry lists what works with it
+	builds      string                    // builds to look for (release, alpha)
+	arch        string                    // architecture to look for (amd64, arm64)
+	downloadDir string                    // of the install that is running
 	files       map[string]registryBinary // as last listed by the registry, by file name
 	listed      map[string]bool           // plugins the registry has every file of, as of that list
-	refused     map[string]bool           // plugins the organization is not entitled to, as of that list
+	refused     map[string]bool           // plugins the organization is not entitled to, as of that list; nil when the registry did not say
 	*LocalManager
 }
 
@@ -57,11 +56,6 @@ type registryBinary struct {
 }
 
 func NewRegistryManager(release string) *RegistryManager {
-	downloadDir := filepath.Join(os.TempDir(), "cedana", "downloads")
-
-	os.RemoveAll(downloadDir) // cleanup existing downloads
-	os.MkdirAll(downloadDir, DOWNLOAD_DIR_PERMS)
-
 	localManager := NewLocalManager()
 	builds := config.Global.Plugins.Builds
 
@@ -70,7 +64,6 @@ func NewRegistryManager(release string) *RegistryManager {
 		release:      release,
 		builds:       builds,
 		arch:         runtime.GOARCH,
-		downloadDir:  downloadDir,
 		LocalManager: localManager,
 	}
 }
@@ -170,6 +163,9 @@ func (m *RegistryManager) List(latest bool, filter ...string) ([]Plugin, error) 
 		resp.Body.Close()
 	}
 	if err != nil {
+		if len(m.refused) == 0 {
+			m.refused = nil
+		}
 		fmt.Println(style.WarningColors.Sprintf("Using local list: %v", reason(err)))
 		return list, nil
 	}
@@ -258,7 +254,9 @@ func (m *RegistryManager) Install(names []string) (chan int, chan string, chan e
 		name, _, _ = strings.Cut(name, "@")
 		asked = append(asked, name)
 	}
-	noteNotEntitled(asked, m.refused)
+	if m.refused != nil {
+		noteNotEntitled(asked, m.refused)
+	}
 
 	wg := sync.WaitGroup{}
 	var failures sync.Map // the plugins an exact install could not download
@@ -267,6 +265,15 @@ func (m *RegistryManager) Install(names []string) (chan int, chan string, chan e
 		defer close(installed)
 		defer close(msgs)
 		defer close(errs)
+
+		// SECURITY: this install's own, which only its user can open: what is in it is installed
+		dir, err := os.MkdirTemp("", "cedana-downloads-")
+		if err != nil {
+			errs <- fmt.Errorf("failed to make a directory to download to: %w", err)
+			return
+		}
+		defer os.RemoveAll(dir)
+		m.downloadDir = dir
 
 		for _, name := range asked {
 			if m.refused[name] {
@@ -336,8 +343,9 @@ func (m *RegistryManager) Install(names []string) (chan int, chan string, chan e
 
 		// Now call the local manager to install the plugins. Update its search path
 		// so it can find the downloaded plugins.
-		m.LocalManager.searchPath = fmt.Sprintf("%s:%s", m.LocalManager.searchPath, m.downloadDir)
-		i, a, e := m.LocalManager.Install(installList)
+		local := *m.LocalManager
+		local.searchPath += ":" + dir
+		i, a, e := local.Install(installList)
 		for {
 			select {
 			case val, ok := <-i:

@@ -81,9 +81,8 @@ func testRegistry(t *testing.T, files, listed map[string]string, names *[]string
 	t.Cleanup(func() { LibDir, BinDir = libDir, binDir })
 	LibDir, BinDir = t.TempDir(), t.TempDir()
 
-	m := NewRegistryManager("v0.9.0")
-	m.downloadDir = t.TempDir()
-	return m
+	t.Setenv("TMPDIR", t.TempDir()) // of its downloads
+	return NewRegistryManager("v0.9.0")
 }
 
 func find(t *testing.T, list []Plugin, name string) Plugin {
@@ -172,6 +171,12 @@ func TestRegistryManagerInstall(t *testing.T) {
 	if content, _ := os.ReadFile(filepath.Join(BinDir, "cedana-gpu-controller")); string(content) != "gpu controller" {
 		t.Errorf("installed controller is %q", content)
 	}
+	for _, dir := range []string{os.TempDir(), BinDir, LibDir} {
+		left, _ := os.ReadDir(dir)
+		if len(left) != map[string]int{BinDir: 1, LibDir: 1}[dir] {
+			t.Errorf("left in %s: %v", dir, left)
+		}
+	}
 }
 
 // A file that isn't the one the registry listed is not installed
@@ -210,6 +215,13 @@ func TestRegistryManagerNotEntitled(t *testing.T) {
 	if got := NotEntitled(); !slices.Equal(got, []string{"gpu"}) {
 		t.Errorf("noted as left out: %v", got)
 	}
+	client := m.client
+	m.client = &http.Client{Transport: unreachable{}}
+	install(m, "gpu@v1.0.0")
+	if got := NotEntitled(); !slices.Equal(got, []string{"gpu"}) {
+		t.Errorf("noted as left out once the registry was not reached: %v", got)
+	}
+	m.client = client
 	if list, err := m.List(true); err != nil || find(t, list, "criu").AvailableVersion == "" || find(t, list, "gpu").AvailableVersion != "" {
 		t.Errorf("a list of everything lacks what the registry offers, or has what it refuses: %v %v", list, err)
 	}
