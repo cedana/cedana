@@ -41,6 +41,26 @@ func (s *Server) DeletePath(ctx context.Context, req *daemon.DeletePathReq) (*da
 		return nil, status.Error(codes.Unavailable, err.Error())
 	}
 
+	if req.GetKeepManifest() {
+		// Marked first: a mark with data left behind is only disk, data under an unmarked
+		// manifest would be restored from.
+		if err := manifest.MarkDeleted(ctx, storage, checkpointPath); err != nil {
+			file, openErr := storage.Open(ctx, manifest.Path(checkpointPath))
+			if openErr != nil {
+				return nil, status.Errorf(codes.NotFound, "no manifest for %s", checkpointPath)
+			}
+			file.Close()
+			return nil, status.Errorf(codes.Internal, "mark %s deleted: %v", checkpointPath, err)
+		}
+		if err := storage.Delete(ctx, checkpointPath); err != nil {
+			if file, openErr := storage.Open(ctx, checkpointPath); openErr == nil {
+				file.Close()
+				return nil, status.Error(codes.Internal, err.Error())
+			}
+		}
+		return &daemon.DeletePathResp{}, nil
+	}
+
 	// The manifest goes first: without it what is left is known to be incomplete.
 	manifestPath := manifest.Path(checkpointPath)
 	if err := storage.Delete(ctx, manifestPath); err != nil {

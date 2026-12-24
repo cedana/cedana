@@ -112,6 +112,21 @@ func Deprecate(ctx context.Context, storage cedana_io.Storage, dump, by string) 
 	return Write(ctx, storage, m)
 }
 
+// MarkDeleted marks the dump at the given path as deleted, in its manifest, which stays as the
+// dump's record once its data is gone. One already marked keeps its mark.
+func MarkDeleted(ctx context.Context, storage cedana_io.Storage, dump string) error {
+	m, err := Read(ctx, storage, dump)
+	if err != nil {
+		return err
+	}
+	if m.GetDeletedAt() != 0 {
+		return nil
+	}
+	m.DeletedAt = time.Now().Unix()
+	m.Path = dump
+	return Write(ctx, storage, m)
+}
+
 func kernel() string {
 	var uts unix.Utsname
 	if err := unix.Uname(&uts); err != nil {

@@ -437,3 +437,14 @@ func TestCheckpointLabelsInManifest(t *testing.T) {
 		t.Errorf("labels %v", l)
 	}
 }
+
+// A dump deleted with its manifest kept is a deleted checkpoint, which takes no room.
+func TestDeletedManifest(t *testing.T) {
+	op, task := apiv1.Operation_builder{Id: "op1"}.Build(), apiv1.Task_builder{Id: "t1"}.Build()
+	labels := Labels(op, apiv1.CheckpointWork_builder{CheckpointId: "c1", CheckpointName: "sim"}.Build(), task, "n")
+	m := daemon.Manifest_builder{Name: "sim", Path: "/dir/c1", Size: 100, Labels: labels, DeletedAt: 1}.Build()
+	cs := checkpointsOf("n", []*daemon.Manifest{m})
+	if len(cs) != 1 || cs[0].GetState() != apiv1.CheckpointState_CHECKPOINT_STATE_DELETED || cs[0].GetSizeBytes() != 0 {
+		t.Fatalf("checkpoints %v", cs)
+	}
+}

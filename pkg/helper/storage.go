@@ -52,6 +52,12 @@ func (h *Helper) storage(ctx context.Context, work *apiv1.StorageWork, send func
 				err = errors.Join(err, e)
 			}
 		}
+	case work.HasPrune():
+		for _, path := range work.GetPrune().GetPaths() {
+			if _, e := h.Daemon.DeletePath(ctx, &daemon.DeletePathReq{Path: path, KeepManifest: true}); e != nil && status.Code(e) != codes.NotFound {
+				err = errors.Join(err, e)
+			}
+		}
 	case work.HasCheck():
 		// Every task's dump has to restore here.
 		for _, path := range work.GetCheck().GetPaths() {
@@ -266,9 +272,16 @@ func addManifest(byID map[string]*apiv1.Checkpoint, node string, m *daemon.Manif
 	// One deprecated dump is a deprecated checkpoint: it is all of them or none.
 	if d := m.GetDeprecated(); d != nil && c.GetDeprecation() == nil {
 		c.SetDeprecation(apiv1.Deprecation_builder{At: timestamppb.New(time.Unix(d.GetAt(), 0)), By: d.GetBy()}.Build())
-		c.SetState(apiv1.CheckpointState_CHECKPOINT_STATE_DEPRECATED)
+		if c.GetState() != apiv1.CheckpointState_CHECKPOINT_STATE_DELETED {
+			c.SetState(apiv1.CheckpointState_CHECKPOINT_STATE_DEPRECATED)
+		}
 	}
-	c.SetSizeBytes(c.GetSizeBytes() + m.GetSize())
+	// Likewise deleted, and its data takes no room any more.
+	if m.GetDeletedAt() != 0 {
+		c.SetState(apiv1.CheckpointState_CHECKPOINT_STATE_DELETED)
+	} else {
+		c.SetSizeBytes(c.GetSizeBytes() + m.GetSize())
+	}
 	on := labels[manifest.LabelNode]
 	if on == "" {
 		on = node
