@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/cedana/cedana/pkg/door/doortest"
@@ -43,9 +45,9 @@ func TestStorage(t *testing.T) {
 	})
 	mux.HandleFunc("GET /v1/storage/files", func(w http.ResponseWriter, r *http.Request) {
 		names := []string{}
-		if r.URL.Query().Get("path") == "dir" {
-			for name := range files {
-				names = append(names, name[len("dir/"):])
+		for file := range files {
+			if name, under := strings.CutPrefix(file, r.URL.Query().Get("path")+"/"); under {
+				names = append(names, name)
 			}
 		}
 		json.NewEncoder(w).Encode(map[string][]string{"names": names})
@@ -94,6 +96,10 @@ func TestStorage(t *testing.T) {
 	}
 	if dir, _ := s.IsDir(ctx, "cedana://dir"); dir {
 		t.Error("the file is still listed after Delete")
+	}
+	files["streamed/img-0"], files["streamed/img-1"], files["streamed-2/img-0"] = nil, nil, nil
+	if err := s.Delete(ctx, "cedana://streamed"); err != nil || len(files) != 1 {
+		t.Errorf("left after deleting a streamed checkpoint: %v, %v", slices.Collect(maps.Keys(files)), err)
 	}
 
 	refuse = true
