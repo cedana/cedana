@@ -44,6 +44,8 @@ CONTAINERD_ENV=""
 if [ -n "${CONTAINERD_ADDRESS:-}" ]; then
     CONTAINERD_ENV="Environment=\"CONTAINERD_ADDRESS=${CONTAINERD_ADDRESS}\""
 fi
+# It is started again when it crashed, and when it could not be started: on a /usr/local shared over NFS, a
+# node may find the file that an upgrade replaced gone for a moment.
 cat <<EOF | tee "$SERVICE_FILE" >/dev/null
 [Unit]
 Description=Cedana Daemon
@@ -51,7 +53,8 @@ Description=Cedana Daemon
 ExecStart=$APP_PATH daemon start
 User=root
 Group=root
-Restart=no
+Restart=on-failure
+RestartSec=5
 $POD_IDENTITY_ENV
 $CONTAINERD_ENV
 
