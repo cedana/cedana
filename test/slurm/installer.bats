@@ -2,13 +2,11 @@
 
 # bats file_tags=slurm,installer
 
-# cedana-slurm's scripts/install-release.sh as an operator runs it, on a cluster without Cedana: from
-# Cedana Cloud, on the login node, which then runs the spoke, then on another node, then on the login node
-# for every node at once. Then what they would do next: run a job, checkpoint and restore it, upgrade, and
-# uninstall. The other suites set Cedana up from the run's artifacts instead.
+# What only cedana-slurm's installer does: what it refuses, each step of an install, an upgrade while a job
+# runs, and an uninstall. That what it installs works is tested by every suite, on clusters it set up
+# (SLURM_INSTALL, see helpers/slurm_setup.bash).
 #
-# SLURM_INSTALL_VERSIONS names what is installed, as the script's own environment does (e.g.
-# "VERSION=main CEDANA_VERSION=main ..."). The tests go in order, each on what the one before left.
+# This one starts from SLURM_INSTALL=none. The tests go in order, each on what the one before left.
 
 load ../helpers/utils
 load ../helpers/slurm
@@ -19,26 +17,16 @@ load_lib assert
 
 SAMPLE=cpu/counting.sbatch
 
-# The installer runs the spoke on the node it is run on first
-slurm_spoke_container() { _slurm_login_containers | awk '{ print $1 }'; }
-
 # SLURM's nodes: the controller runs slurmd too
 nodes() {
     echo "$SLURM_CONTROLLER_CONTAINER"
     _slurm_compute_containers
 }
 
-# Runs the installer on a node, as piped from Cedana Cloud, with more settings in ENVS
-#   installer <container> [argument...]
-installer() {
-    local c="$1" env=()
-    shift
-    read -r -a env <<<"$SLURM_INSTALL_VERSIONS ${ENVS:-}"
-    docker exec -i "$c" env "${env[@]}" bash -s -- "$@" <"$BATS_FILE_TMPDIR/install.sh"
-}
+installer() { slurm_installer "$1" "${ENVS:-}" "${@:2}"; }
 
 setup_file() {
-    [ -n "${SLURM_INSTALL_VERSIONS:-}" ] || return 0
+    [ "$SLURM_INSTALL" = none ] || return 0
     export SLURM_INSTALL_NAME SLURM_INSTALL_STORAGE
     SLURM_INSTALL_NAME="test-slurm-$(unix_nano)"
     SLURM_INSTALL_STORAGE="${SLURM_INSTALL_STORAGE:-cedana://ci/$SLURM_INSTALL_NAME}"
@@ -46,20 +34,17 @@ setup_file() {
         CEDANA_CLOUD_ENROLLMENT_TOKEN="$(cloud_enrollment_token)"
         export CEDANA_CLOUD_ENROLLMENT_TOKEN
     fi
-    local version
-    version="$(tr ' ' '\n' <<<"$SLURM_INSTALL_VERSIONS" | sed -n 's/^VERSION=//p')"
-    curl -fsSL --retry 5 --retry-all-errors "$CEDANA_CLOUD_URL/install/slurm?version=$version&build=alpha" -o "$BATS_FILE_TMPDIR/install.sh"
 }
 
 teardown_file() {
-    [ -n "${SLURM_INSTALL_VERSIONS:-}" ] || return 0
+    [ "$SLURM_INSTALL" = none ] || return 0
     # Gone already if the uninstall worked
     local id
     id="$(docker exec "$(slurm_spoke_container)" cat /var/lib/cedana-spoke/cluster-id 2>/dev/null)" && cloud_deregister "$id" || true
 }
 
 setup() {
-    [ -n "${SLURM_INSTALL_VERSIONS:-}" ] || skip "needs the versions to install (SLURM_INSTALL_VERSIONS)"
+    [ "$SLURM_INSTALL" = none ] || skip "needs a cluster without Cedana (SLURM_INSTALL=none)"
 }
 
 teardown() {
@@ -112,11 +97,6 @@ teardown() {
     done
 }
 
-# bats test_tags=dump,restore
-@test "installer: a job is checkpointed and restored" {
-    test_slurm_job SUBMIT_DUMP_RESTORE "$SLURM_SAMPLES_DIR/$SAMPLE" 15
-}
-
 # bats test_tags=dump
 @test "installer: run again, it upgrades without a token, and a running job goes on and can be checkpointed" {
     job=$(slurm_submit_job "$SLURM_SAMPLES_DIR/$SAMPLE")
@@ -160,8 +140,7 @@ teardown() {
     run installer "$(slurm_spoke_container)" --uninstall --all-nodes
     assert_success
     for c in $(nodes) $(_slurm_login_containers); do
-        run docker exec "$c" bash -c 'ls -d /etc/cedana /usr/local/bin/*cedana* /usr/local/bin/criu /usr/local/lib/*cedana* /usr/local/sbin/cedana-spoke /usr/libexec/cedana \
-            /etc/systemd/system/cedana* 2>/dev/null; grep -s cedana /etc/slurm/plugstack.conf; pgrep -ax "cedana|cedana-slurm|cedana-spoke"'
+        run slurm_cedana_left "$c"
         assert_output ""
     done
 

@@ -6,6 +6,7 @@
 ##############################
 
 source "$(dirname "${BASH_SOURCE[0]}")/slurm_spoke.bash"
+source "$(dirname "${BASH_SOURCE[0]}")/cloud.bash"
 
 CEDANA_SLURM_DIR="${CEDANA_SLURM_DIR:-}"
 
@@ -15,6 +16,22 @@ CEDANA_INSTALL_STAGE="${CEDANA_INSTALL_STAGE:-/tmp/cedana-slurm-install}"
 # Must match docker-deploy.sh COMPUTE_NODES / LOGIN_NODES
 COMPUTE_NODES="${COMPUTE_NODES:-1}"
 LOGIN_NODES="${LOGIN_NODES:-1}"
+
+# How Cedana gets on the cluster. The suites run the same on each, so an install is tested by all of them:
+#   builds        this run's builds, copied into the /usr/local that the nodes share, and set up by hand
+#   node-by-node  cedana-slurm's installer, on one node after another, each with a /usr/local of its own
+#   all-nodes     the installer once, on the login node, for all of SLURM's nodes, which share /usr/local
+#   configless    as all-nodes, where the nodes have a /usr/local of their own and SLURM's configuration
+#                 comes from slurmctld
+#   none          not at all: the installer's own tests start from there
+# The installer takes published builds from Cedana Cloud, the ones that SLURM_INSTALL_VERSIONS names in its
+# environment's terms (e.g. "VERSION=main CEDANA_VERSION=main").
+export SLURM_INSTALL="${SLURM_INSTALL:-builds}"
+case "$SLURM_INSTALL" in
+builds | all-nodes) SLURM_SHARED_INSTALL="${SLURM_SHARED_INSTALL:-true}" ;;
+node-by-node | configless | none) SLURM_SHARED_INSTALL="${SLURM_SHARED_INSTALL:-false}" ;;
+*) error_log "SLURM_INSTALL is builds, node-by-node, all-nodes, configless or none, not $SLURM_INSTALL" && exit 1 ;;
+esac
 
 ##############################
 # Internal Helpers
@@ -178,7 +195,7 @@ _svc_restart() {
 # out. Login nodes only get slurm.conf and the overlay it includes (the SPANK
 # plugin reaches them through setup). Any extra file names given are pushed to
 # compute nodes, and must exist on the controller. Fails if any copy fails, since a node left
-# on the old config would still come up ready.
+# on the old config would still come up ready. On a configless cluster slurmctld hands the .conf files out itself.
 _sync_slurm_conf() {
     local compute_containers=() login_containers=()
     # shellcheck disable=SC2207
@@ -194,6 +211,7 @@ _sync_slurm_conf() {
     debug_log "Syncing controller's /etc/slurm/*.conf to compute nodes (slurm.conf only to login)..."
     local conf c targets
     for conf in slurm.conf cgroup.conf plugstack.conf "$overlay_name" "$@"; do
+        [[ "$SLURM_INSTALL" != configless || "$conf" != *.conf ]] || continue
         if ! docker exec "$SLURM_CONTROLLER_CONTAINER" test -f "/etc/slurm/${conf}" 2>/dev/null; then
             case " $* " in
             *" $conf "*)
@@ -288,7 +306,7 @@ setup_slurm_cluster() {
     cat >"$vars_file" <<EOF
 slurm_cluster_name: cedana_test_cluster
 slurm_accounting_enabled: false
-nfs_shared_install: ${SLURM_SHARED_INSTALL:-true}
+nfs_shared_install: $SLURM_SHARED_INSTALL
 cedana_install: false # install_cedana_in_slurm and the installer's tests do it
 EOF
 
@@ -325,7 +343,29 @@ EOF
         return 1
     fi
 
+    [ "$SLURM_INSTALL" != configless ] || _make_slurm_configless || return 1
     info_log "SLURM cluster is ready"
+}
+
+# Takes SLURM's configuration from every node but the controller, whose slurmctld hands it out: slurmd
+# asks for it, and on a login node sackd does.
+_make_slurm_configless() {
+    local c server
+    info_log "Making the SLURM cluster configless..."
+    server="$(docker exec "$SLURM_CONTROLLER_CONTAINER" hostname -s)"
+    _slurm_conf_set "$SLURM_CONTROLLER_CONTAINER" SlurmctldParameters enable_configless
+    _svc_restart "$SLURM_CONTROLLER_CONTAINER" slurmctld /usr/sbin/slurmctld || return 1
+    for c in $(_slurm_compute_containers); do
+        docker exec "$c" bash -c 'rm -rf /etc/slurm/*.conf && echo "SLURMD_OPTIONS=--conf-server=$1" >>/etc/default/slurmd' _ "$server" &&
+            _svc_restart "$c" slurmd /usr/sbin/slurmd "--conf-server=$server" || return 1
+    done
+    for c in $(_slurm_login_containers); do
+        docker exec "$c" bash -c 'rm -rf /etc/slurm/*.conf && echo "SACKD_OPTIONS=--conf-server=$1" >>/etc/default/sackd && systemctl start sackd &&
+            for _ in $(seq 30); do sinfo >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1' _ "$server" || {
+            error_log "$c got no configuration from slurmctld"
+            return 1
+        }
+    done
 }
 
 teardown_slurm_cluster() {
@@ -623,8 +663,9 @@ _slurm_conf_include_overlay() {
     docker exec "$SLURM_CONTROLLER_CONTAINER" bash -c "
         set -euo pipefail
         touch '$SLURM_CONF_OVERLAY' '$SLURM_CONF_OVERLAY_FILES'
-        sed -i '\|^Include $SLURM_CONF_OVERLAY\$|d' /etc/slurm/slurm.conf
-        echo 'Include $SLURM_CONF_OVERLAY' >> /etc/slurm/slurm.conf
+        # By its name alone: slurmctld sends a configless node the files that are beside slurm.conf
+        sed -i '\|^Include $(basename "$SLURM_CONF_OVERLAY")\$|d' /etc/slurm/slurm.conf
+        echo 'Include $(basename "$SLURM_CONF_OVERLAY")' >> /etc/slurm/slurm.conf
     " || {
         error_log "Failed to include $SLURM_CONF_OVERLAY in slurm.conf"
         return 1
@@ -740,7 +781,7 @@ slurm_conf_overlay_reset() {
         done
     fi
     docker exec "$SLURM_CONTROLLER_CONTAINER" \
-        sh -c ': > "$1" && : > "$2"' _ "$SLURM_CONF_OVERLAY" "$SLURM_CONF_OVERLAY_FILES" || {
+        sh -c 'echo "# none" > "$1" && : > "$2"' _ "$SLURM_CONF_OVERLAY" "$SLURM_CONF_OVERLAY_FILES" || {
         error_log "Failed to clear $SLURM_CONF_OVERLAY"
         return 1
     }
@@ -888,9 +929,115 @@ _configure_slurm_preemption() {
     }
 }
 
+# Installs Cedana as SLURM_INSTALL says, on a cluster configured for the tests.
 install_cedana_in_slurm() {
-    info_log "Installing Cedana into SLURM cluster containers..."
+    _configure_slurm || return 1
+    info_log "Installing Cedana into the SLURM cluster ($SLURM_INSTALL)..."
+    case "$SLURM_INSTALL" in
+    none) return 0 ;;
+    builds) _install_cedana_builds ;;
+    *)
+        CEDANA_CLOUD_ENROLLMENT_TOKEN="${CEDANA_CLOUD_ENROLLMENT_TOKEN:-$(cloud_enrollment_token)}"
+        run_slurm_installer "CEDANA_ENROLLMENT_TOKEN=$CEDANA_CLOUD_ENROLLMENT_TOKEN CEDANA_CLUSTER_NAME=test-slurm-$(unix_nano) CEDANA_CHECKPOINT_DIR=$SLURM_SPOKE_STORAGE"
+        ;;
+    esac || return 1
+    _verify_cedana_in_slurm || return 1
+    wait_for_slurm_helpers 120 || return 1
+    info_log "Cedana installed and SLURM cluster is ready"
+}
 
+# What the tests need of SLURM itself, before Cedana is there.
+_configure_slurm() {
+    _configure_slurm_gres || return 1
+    _configure_slurm_preemption || return 1
+    _slurm_conf_set "$SLURM_CONTROLLER_CONTAINER" DebugFlags NO_CONF_HASH
+
+    debug_log "Adding empty SLURM config overlay (see slurm_conf_overlay_apply)..."
+    docker exec "$SLURM_CONTROLLER_CONTAINER" \
+        sh -c 'echo "# none" > "$1" && : > "$2"' _ "$SLURM_CONF_OVERLAY" "$SLURM_CONF_OVERLAY_FILES" || {
+        error_log "Failed to create $SLURM_CONF_OVERLAY"
+        return 1
+    }
+    _slurm_conf_include_overlay || return 1
+    _sync_slurm_conf || return 1
+    _restart_slurm_daemons || return 1
+    wait_for_slurm_ready 180
+}
+
+# Runs cedana-slurm's installer on one node, as an operator pipes it from Cedana Cloud.
+#   slurm_installer <container> <settings, as "NAME=value ..."> [argument...]
+slurm_installer() {
+    local c="$1" script=/tmp/cedana-slurm-installer.sh env=() version
+    read -r -a env <<<"$SLURM_INSTALL_VERSIONS CEDANA_PLUGINS_BUILDS=alpha $2"
+    shift 2
+    if [ ! -s "$script" ]; then
+        version="$(tr ' ' '\n' <<<"$SLURM_INSTALL_VERSIONS" | sed -n 's/^VERSION=//p')"
+        curl -fsSL --retry 5 --retry-all-errors "$CEDANA_CLOUD_URL/install/slurm?version=$version&build=alpha" -o "$script" || return 1
+    fi
+    docker exec -i "$c" env "${env[@]}" bash -s -- "$@" <"$script"
+}
+
+# Installs Cedana on every node, or upgrades it, in the way of SLURM_INSTALL.
+#   run_slurm_installer <settings, as "NAME=value ...">
+run_slurm_installer() {
+    local spoke c settings others=()
+    spoke="$(slurm_spoke_container)"
+    settings="CEDANA_LOG_LEVEL=${CEDANA_LOG_LEVEL:-debug} CEDANA_CHECKPOINT_COMPRESSION=${CEDANA_CHECKPOINT_COMPRESSION:-none}"
+    settings+=" CEDANA_GPU_DEDUP_ENABLED=${CEDANA_GPU_DEDUP_ENABLED:-false} CEDANA_SLURM_UNPRIVILEGED=${CEDANA_SLURM_UNPRIVILEGED:-0} $1"
+    _make_slurm_storage || return 1
+    case "$SLURM_INSTALL" in
+    node-by-node)
+        slurm_installer "$spoke" "$settings" || return 1
+        others=("$SLURM_CONTROLLER_CONTAINER" $(_slurm_compute_containers))
+        ;;
+    configless)
+        # The one step on the slurmctld node, which the installer asks for
+        docker exec "$SLURM_CONTROLLER_CONTAINER" bash -c 'line="include /etc/cedana/plugstack*.conf"
+            grep -qsxF "$line" /etc/slurm/plugstack.conf || { echo "$line" >>/etc/slurm/plugstack.conf && scontrol reconfigure && sleep 3; }' || return 1
+        slurm_installer "$spoke" "$settings" --all-nodes || return 1
+        ;;
+    *) slurm_installer "$spoke" "$settings" --all-nodes || return 1 ;;
+    esac
+    for c in "${others[@]}" $(_slurm_login_containers); do
+        [ "$c" = "$spoke" ] || slurm_installer "$c" "$settings" --spoke "$spoke" || return 1
+    done
+} >&"${OUTPUT_FD}" 2>&1
+
+# Makes the directory the nodes keep checkpoints in, where a job's user writes when unprivileged.
+_make_slurm_storage() {
+    local c
+    [[ "$SLURM_SPOKE_STORAGE" == /* ]] || return 0
+    for c in "$SLURM_CONTROLLER_CONTAINER" $(_slurm_compute_containers); do
+        docker exec "$c" install -d -m 1777 "$SLURM_SPOKE_STORAGE" || return 1
+    done
+}
+
+# Takes an installed Cedana off the cluster again, whatever jobs a test left.
+uninstall_cedana_from_slurm() {
+    local c spoke
+    case "$SLURM_INSTALL" in builds | none) return 0 ;; esac
+    spoke="$(slurm_spoke_container)"
+    for c in $(_slurm_login_containers); do
+        [ "$c" = "$spoke" ] || slurm_installer "$c" "" --uninstall --force || return 1
+    done
+    slurm_installer "$spoke" "" --uninstall --all-nodes --force || return 1
+    for c in "$SLURM_CONTROLLER_CONTAINER" $(_slurm_compute_containers) $(_slurm_login_containers); do
+        slurm_cedana_left "$c" && {
+            error_log "$c still has something of Cedana's"
+            return 1
+        }
+    done
+    return 0
+}
+
+# Prints what of Cedana's a node has, and fails if that is nothing.
+slurm_cedana_left() {
+    docker exec "$1" bash -c '{ ls -d /etc/cedana /usr/local/bin/*cedana* /usr/local/bin/criu /usr/local/lib/*cedana* /usr/local/sbin/cedana-spoke \
+        /usr/libexec/cedana /etc/systemd/system/cedana*; grep -Hs "spank_cedana" /etc/slurm/plugstack.conf; pgrep -ax "cedana|cedana-slurm|cedana-spoke"; } 2>/dev/null | grep .'
+}
+
+# Copies this run's builds into the shared /usr/local, starts the spoke and sets every node up.
+_install_cedana_builds() {
     local all_containers=("$SLURM_CONTROLLER_CONTAINER")
     local compute_containers=()
     # shellcheck disable=SC2207
@@ -1026,54 +1173,6 @@ install_cedana_in_slurm() {
         debug_log "  $c: NFS-mounted /usr/local visible (${waited}s)"
     done
 
-    debug_log "Installing cedana-slurm into /usr/{bin,sbin} and configuring slurmd env..."
-    for c in "${all_containers[@]}"; do
-        docker exec "$c" bash -c '
-            set -euo pipefail
-            install -m 0755 /usr/local/bin/cedana-slurm /usr/bin/cedana-slurm
-            install -m 0755 /usr/local/bin/cedana-slurm /usr/sbin/cedana-slurm
-        ' ||
-            {
-                error_log "Failed to install cedana-slurm into /usr/{bin,sbin} on $c"
-                return 1
-            }
-
-        docker exec "$c" bash -c 'test -x /usr/local/bin/cedana-slurm && test -x /usr/bin/cedana-slurm && /usr/local/bin/cedana-slurm --help >/dev/null' ||
-            {
-                error_log "cedana-slurm binary verification failed in $c"
-                return 1
-            }
-
-        docker exec "$c" bash -c '
-            grep -q "^PATH=" /etc/default/slurmd 2>/dev/null &&
-                sed -i "s|^PATH=.*|PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin|" /etc/default/slurmd ||
-                echo "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" >> /etc/default/slurmd
-            grep -q "^CEDANA_SLURM_BIN=" /etc/default/slurmd 2>/dev/null &&
-                sed -i "s|^CEDANA_SLURM_BIN=.*|CEDANA_SLURM_BIN=/usr/bin/cedana-slurm|" /etc/default/slurmd ||
-                echo "CEDANA_SLURM_BIN=/usr/bin/cedana-slurm" >> /etc/default/slurmd
-            printf "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n" > /etc/profile.d/cedana-slurm-path.sh
-            chmod 644 /etc/profile.d/cedana-slurm-path.sh
-            mkdir -p /etc/systemd/system/slurmd.service.d /etc/systemd/system/slurmctld.service.d
-            cat >/etc/systemd/system/slurmd.service.d/cedana-path.conf <<"EOF"
-[Service]
-Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-Environment=CEDANA_SLURM_BIN=/usr/bin/cedana-slurm
-EOF
-            cat >/etc/systemd/system/slurmctld.service.d/cedana-path.conf <<"EOF"
-[Service]
-Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-Environment=CEDANA_SLURM_BIN=/usr/bin/cedana-slurm
-EOF
-
-            if command -v systemctl >/dev/null 2>&1; then
-                systemctl daemon-reload >/dev/null 2>&1 || true
-            fi
-        ' || {
-            error_log "Failed to enforce PATH for slurmd in $c"
-            return 1
-        }
-    done
-
     local runtime_plugins="runc"
     local expected_runtime_paths=(
         "/usr/local/bin/criu"
@@ -1101,6 +1200,7 @@ EOF
     # As install-release.sh does: config slurm.spoke, then the helper, then setup. The controller runs
     # slurmd too, so it is a worker like the others.
     debug_log "Setting up Cedana on every node (spoke $(slurm_spoke_address))..."
+    _make_slurm_storage || return 1
     _setup_cedana_on_node "$SLURM_CONTROLLER_CONTAINER" worker || return 1
     for c in "${compute_containers[@]}"; do
         _setup_cedana_on_node "$c" worker || return 1
@@ -1138,36 +1238,21 @@ EOF
             return 1
         fi
     done
+}
 
-    _configure_slurm_gres || return 1
+# Prints the file that has the Cedana plugin's line on a node: SLURM's own plugstack.conf, or the one of
+# Cedana's that it includes.
+slurm_plugstack_file() {
+    docker exec "$1" sh -c 'grep -lsE "^[[:space:]]*required[[:space:]].*spank_cedana\.so" /etc/slurm/plugstack.conf /etc/cedana/plugstack*.conf | head -1' | grep .
+}
 
-    _configure_slurm_preemption || return 1
-
-    debug_log "Configuring SLURM (controller)..."
-    # spank_cedana.so and its plugstack.conf line come from setup.sh (cedana slurm setup) above.
-    docker exec -i "$SLURM_CONTROLLER_CONTAINER" bash <<'SETUP_EOF' >&"${OUTPUT_FD}" 2>&1 ||
-set -euo pipefail
-SLURM_CONF="${SLURM_CONF:-/etc/slurm/slurm.conf}"
-grep -q 'NO_CONF_HASH' "$SLURM_CONF" || \
-    echo 'DebugFlags=NO_CONF_HASH' >> "$SLURM_CONF"
-SETUP_EOF
-        {
-            error_log "SLURM plugin setup failed on controller"
-            return 1
-        }
-
-    debug_log "Adding empty SLURM config overlay (see slurm_conf_overlay_apply)..."
-    docker exec "$SLURM_CONTROLLER_CONTAINER" \
-        sh -c ': > "$1" && : > "$2"' _ "$SLURM_CONF_OVERLAY" "$SLURM_CONF_OVERLAY_FILES" || {
-        error_log "Failed to create $SLURM_CONF_OVERLAY"
-        return 1
-    }
-    _slurm_conf_include_overlay || return 1
-
-    _sync_slurm_conf || return 1
-
-    # _sync_slurm_conf copied the controller's plugstack.conf over each compute node's own: the
-    # same line, since the plugin has the same path everywhere.
+# Checks the plugin on every node, and where jobs are submitted.
+_verify_cedana_in_slurm() {
+    local c compute_containers=() login_containers=()
+    # shellcheck disable=SC2207
+    compute_containers=($(_slurm_compute_containers))
+    # shellcheck disable=SC2207
+    [ "$LOGIN_NODES" -lt 1 ] || login_containers=($(_slurm_login_containers))
     # The engine's config takes 0/1 for slurm.unprivileged; setup writes true/false on the line.
     local want_arg="unprivileged=false"
     case "${CEDANA_SLURM_UNPRIVILEGED:-0}" in 1 | true) want_arg="unprivileged=true" ;; esac
@@ -1176,8 +1261,8 @@ SETUP_EOF
         docker exec -e WANT_ARG="$want_arg" "$c" bash -c '
             set -euo pipefail
             test -f /usr/libexec/cedana/spank_cedana.so || { echo "missing /usr/libexec/cedana/spank_cedana.so"; exit 1; }
-            grep -qE "^[[:space:]]*required[[:space:]]+[^[:space:]]*/spank_cedana\.so[[:space:]]+${WANT_ARG}([[:space:]]|$)" /etc/slurm/plugstack.conf ||
-                { echo "no spank_cedana.so line with ${WANT_ARG} in /etc/slurm/plugstack.conf"; exit 1; }
+            grep -qsE "^[[:space:]]*required[[:space:]]+[^[:space:]]*/spank_cedana\.so[[:space:]]+${WANT_ARG}([[:space:]]|$)" /etc/slurm/plugstack.conf /etc/cedana/plugstack*.conf ||
+                { echo "no spank_cedana.so line with ${WANT_ARG} in plugstack.conf"; exit 1; }
             caps=$(getcap /usr/libexec/cedana/cedana-slurm-task 2>/dev/null || true)
             [[ "$caps" == *cap_sys_ptrace* && "$caps" == *cap_checkpoint_restore* ]] ||
                 { echo "/usr/libexec/cedana/cedana-slurm-task lacks its capabilities (getcap: $caps)"; exit 1; }
@@ -1197,8 +1282,8 @@ SETUP_EOF
     for c in "${login_containers[@]}" "$(slurm_submission_container)"; do
         docker exec -e WANT_ARG="$want_arg" "$c" bash -c '
             set -euo pipefail
-            grep -qE "^[[:space:]]*required[[:space:]]+[^[:space:]]*/spank_cedana\.so[[:space:]]+${WANT_ARG}([[:space:]]|$)" /etc/slurm/plugstack.conf ||
-                { echo "no spank_cedana.so line with ${WANT_ARG} in /etc/slurm/plugstack.conf"; exit 1; }
+            grep -qsE "^[[:space:]]*required[[:space:]]+[^[:space:]]*/spank_cedana\.so[[:space:]]+${WANT_ARG}([[:space:]]|$)" /etc/slurm/plugstack.conf /etc/cedana/plugstack*.conf ||
+                { echo "no spank_cedana.so line with ${WANT_ARG} in plugstack.conf"; exit 1; }
             help=$(sbatch --help 2>&1 || true)
             [[ "$help" == *--cedana-restore-job* ]] || { echo "sbatch --help lists no --cedana options"; exit 1; }
         ' >&"${OUTPUT_FD}" 2>&1 ||
@@ -1207,13 +1292,6 @@ SETUP_EOF
                 return 1
             }
     done
-
-    debug_log "Restarting SLURM services to load the Cedana plugin..."
-    _restart_slurm_daemons || return 1
-
-    wait_for_slurm_ready 180 || return 1
-    wait_for_slurm_helpers 120 || return 1
-    info_log "Cedana installed and SLURM cluster is ready"
 }
 
 # Sets Cedana up on one node as install-release.sh does, from the binaries and plugins already in
@@ -1237,11 +1315,6 @@ _setup_cedana_on_node() {
             error_log "cedana --merge-config failed on $c"
             return 1
         }
-
-    if [ "$role" = worker ]; then
-        # Where the spoke has this node keep checkpoints; a job's user writes there when unprivileged
-        docker exec "$c" install -d -m 1777 "$SLURM_SPOKE_STORAGE"
-    fi
 
     docker exec "$c" bash -c '
         set -euo pipefail

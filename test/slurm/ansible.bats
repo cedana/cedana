@@ -211,9 +211,9 @@ LOGIN_01="slurm-login-01"
     done
 }
 
-@test "Ansible: cedana-slurm installed in /usr/bin on controller and compute" {
+@test "Ansible: cedana-slurm binary present on controller and compute" {
     for c in "$CONTROLLER" "$COMPUTE_01"; do
-        run docker exec "$c" test -x /usr/bin/cedana-slurm
+        run docker exec "$c" test -x /usr/local/bin/cedana-slurm
         [ "$status" -eq 0 ]
     done
 }
@@ -230,11 +230,6 @@ LOGIN_01="slurm-login-01"
         run docker exec "$c" cedana --version
         [ "$status" -eq 0 ]
     done
-}
-
-@test "Ansible: login has no cedana-slurm in /usr/bin" {
-    run docker exec "$LOGIN_01" test -x /usr/bin/cedana-slurm
-    [ "$status" -ne 0 ]
 }
 
 ##############################

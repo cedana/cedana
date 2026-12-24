@@ -67,7 +67,7 @@ on:
         default: ""
       installer_versions:
         type: string
-        description: "What cedana-slurm's install-release.sh installs from the registry's alpha channel, as its environment (e.g. 'VERSION=main CEDANA_VERSION=main'). Empty skips its test"
+        description: "What cedana-slurm's installer installs from the registry's alpha channel, as its environment (e.g. 'VERSION=main CEDANA_VERSION=main'). Empty if the builds under test are not published: no cluster is then set up by it"
         required: false
         default: ""
 
@@ -103,6 +103,11 @@ jobs:
   # Each leg is also split by suite: the SLURM tests (with the unprivileged ones), the
   # preemption tests and the namespace tests each run in a job of their own, on a cluster
   # of their own set up the same way, rather than one after another on one cluster.
+  #
+  # The swept version runs this run's builds. Where they are published, the installer sets the other
+  # versions up instead, each in another way (SLURM_INSTALL in test/helpers/slurm_setup.bash), so that
+  # every suite tests an install too. What only the installer does, and what the ansible roles make of
+  # the nodes, are two suites more, on the swept version.
   versions:
     name: Slurm Matrix
     runs-on: ubuntu-24.04
@@ -114,410 +119,34 @@ jobs:
         id: compat
         env:
           SLURM_VERSIONS: ${{ inputs.slurm_versions }}
+          PUBLISHED: ${{ inputs.installer_versions != '' }}
         run: |
           set -euo pipefail
           suites='["samples","preemption","namespace"]'
           echo "suites=$suites" >> "$GITHUB_OUTPUT"
 
-          # Everything after the first entry, which the matrix below sweeps in full.
-          # Each mode on more than one version: the first of these runs "1", the next "0", and so on.
-          legs=$(jq -c --argjson suites "$suites" '.[1:] | to_entries
-            | map({compute: "CPU", slurm: .value, unprivileged: (if .key % 2 == 0 then "1" else "0" end), nfs: "no_root_squash"})
-            | [.[] as $leg | $suites[] | $leg + {suite: .}]' \
+          # Everything after the first entry, which the matrix below sweeps in full. Each mode on more than
+          # one version: the first of these runs "1", the next "0", and so on.
+          legs=$(jq -c --argjson suites "$suites" --argjson published "$PUBLISHED" '
+            ["node-by-node", "all-nodes", "configless"] as $installs
+            | {compute: "CPU", slurm: .[0], unprivileged: "0", nfs: "no_root_squash"} as $swept
+            | [.[1:] | to_entries[]
+                | {compute: "CPU", slurm: .value, unprivileged: (if .key % 2 == 0 then "1" else "0" end), nfs: "no_root_squash",
+                   install: (if $published then $installs[.key % 3] else "builds" end)}
+                | . + {suite: $suites[]}]
+              + [$swept + {install: "builds", suite: "ansible"}]
+              + (if $published then [$swept + {install: "none", suite: "installer"}] else [] end)' \
             <<<"$SLURM_VERSIONS")
           echo "legs=$legs" >> "$GITHUB_OUTPUT"
 
           # What the matrix below will run, so it is visible without reading job names.
           echo "Swept in full (every compute/unprivileged/NFS combination):"
           jq -r '.[0] | "  \(.)"' <<<"$SLURM_VERSIONS"
-          echo "Smoke-tested (one CPU leg each):"
-          jq -r '[.[] | "  \(.slurm) (unprivileged=\(.unprivileged))"] | unique | .[]' <<<"$legs"
-          echo "Each leg split into a job per suite:"
-          jq -r '.[] | "  \(.)"' <<<"$suites"
-
-  slurm-ansible:
-    name: Slurm (Ansible)
-    runs-on: ${{ format('runs-on={0}/pool={1}-amd64/tag=slurm-ansible', github.run_id, inputs.runner) }}
-    timeout-minutes: 60
-    container:
-      image: ${{ inputs.test_image }}
-      credentials:
-        username: ${{ vars.DOCKER_USERNAME }}
-        password: ${{ secrets.DOCKER_TOKEN }}
-      options: --privileged --init --cgroupns=host -v /var/run/docker.sock:/var/run/docker.sock
-    steps:
-      - uses: runs-on/action@v2
-
-      - uses: actions/checkout@v5
-        with:
-          repository: cedana/cedana
-          ref: ${{ inputs.ref }}
-
-      - name: Download samples
-        id: samples
-        continue-on-error: true # without download.yml's samples (a caller that doesn't ask for them), the image's own
-        uses: actions/download-artifact@v7
-        with:
-          name: samples-amd64
-          path: /tmp/samples
-
-      - name: Install samples
-        if: steps.samples.outcome == 'success'
-        run: rm -rf /cedana-samples && tar -xzf /tmp/samples/samples-*.tar.gz -C /
-
-      - name: Download binary
-        uses: actions/download-artifact@v7
-        with:
-          name: cedana-amd64
-
-      - name: Download plugins
-        uses: actions/download-artifact@v7
-        with:
-          path: .
-          pattern: plugin-amd64*
-          merge-multiple: true
-
-      - name: Download CRIU
-        uses: actions/download-artifact@v7
-        with:
-          name: criu-amd64
-
-      - name: Download slurm binaries
-        uses: actions/download-artifact@v7
-        with:
-          name: ${{ fromJSON(inputs.slurm_versions)[0] }}-amd64
-          path: slurm-bin
-
-      # The spoke is the cedana-propagator image (download.yml's propagator_version)
-      - name: Download spoke digest
-        id: spoke
-        continue-on-error: true # without download.yml's propagator image, the latest one of main
-        uses: actions/download-artifact@v7
-        with:
-          name: propagator-digests-amd64
-          path: /tmp/propagator-digests
-
-      - name: Download spoke image name
-        if: steps.spoke.outcome == 'success'
-        uses: actions/download-artifact@v7
-        with:
-          name: propagator-image-name
-          path: /tmp/propagator-image-name
-
-      # The UI the spoke serves (download.yml's ui_version)
-      - name: Download UI digest
-        id: ui
-        continue-on-error: true # without download.yml's UI image, the latest one of main
-        uses: actions/download-artifact@v7
-        with:
-          name: ui-digests-amd64
-          path: /tmp/ui-digests
-
-      - name: Download UI image name
-        if: steps.ui.outcome == 'success'
-        uses: actions/download-artifact@v7
-        with:
-          name: ui-image-name
-          path: /tmp/ui-image-name
-
-      - name: Extract cedana-slurm
-        run: mv slurm-bin/cedana-slurm cedana-slurm
-
-      - name: Mark git dir as safe
-        run: git config --global --add safe.directory "$(pwd)"
-
-      - name: Pre-install plugins
-        run: |
-          chmod +x ./cedana*
-          chmod +x ./criu
-          echo "$PWD" >> $GITHUB_PATH
-          mkdir -p /tmp/cedana-preflight-bin
-          cp ./cedana /tmp/cedana-preflight-bin/cedana
-          cp ./criu /tmp/cedana-preflight-bin/criu
-          sudo cp ./cedana /usr/local/bin/cedana
-          sudo -E cedana plugin install criu
-          sudo -E cedana plugin install runc
-
-      - name: Install slurm binaries
-        run: |
-          test -f ./libcedana-slurm.so
-          sudo -E cedana plugin install slurm
-          cd slurm-bin/build
-          # Exact modes: setup.sh refuses a cedana-slurm-task that group or others can write
-          chmod 0755 ./cedana-slurm ./cedana-slurm-task
-          chmod 0644 ./spank_cedana.so
-          sudo -E cedana plugin install slurm/wlm
-
-      - name: Install ansible and Docker CLI
-        run: |
-          # The test images (test/Dockerfile, test/cuda.Dockerfile) have both; install only if one is missing.
-          if command -v docker >/dev/null && command -v ansible-playbook >/dev/null && python3 -c 'import docker' 2>/dev/null; then
-            docker --version && ansible-playbook --version | head -1
-            exit 0
-          fi
-          apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            docker.io ansible python3-docker
-          ansible-galaxy collection install community.docker 2>/dev/null || true
-
-      - name: Setup debugging session
-        uses: mxschmitt/action-tmate@v3
-        if: inputs.debug
-        with:
-          limit-access-to-actor: true
-
-      - name: Setup SLURM cluster
-        shell: bash
-        env:
-          CEDANA_BIN: /tmp/cedana-preflight-bin/cedana
-          CRIU_BIN: /tmp/cedana-preflight-bin/criu
-          CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
-          CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
-          GPU: "0"
-          LOGIN_NODES: "1"
-        run: |
-          source test/helpers/utils.bash
-          source test/helpers/slurm_setup.bash
-
-          SLURM_TAG="${{ fromJSON(inputs.slurm_versions)[0] }}"
-          SLURM_VERSION="$(echo "$SLURM_TAG" | sed 's/^slurm-//; s/-[0-9]*$//; s/-/./g')"
-          export SLURM_VERSION
-          NODE_IMAGE="cedana/cedana-slurm-node:${SLURM_TAG}${{ inputs.slurm_node_suffix }}"
-          if docker pull -q "$NODE_IMAGE"; then
-            export SLURM_BASE_IMAGE="$NODE_IMAGE"
-            echo "Using prebaked node image $NODE_IMAGE"
-          else
-            echo "Prebaked node image $NODE_IMAGE unavailable; building SLURM from source"
-          fi
-
-          if [ -f /tmp/propagator-image-name/name.txt ]; then
-            CEDANA_SPOKE_IMAGE="$(head -n 1 /tmp/propagator-image-name/name.txt)@sha256:$(ls /tmp/propagator-digests | head -n 1)"
-            export CEDANA_SPOKE_IMAGE
-          else
-            export CEDANA_SPOKE_IMAGE=cedana/cedana-propagator-test:main
-          fi
-          docker pull -q "$CEDANA_SPOKE_IMAGE"
-          if [ -f /tmp/ui-image-name/name.txt ]; then
-            CEDANA_UI_IMAGE="$(head -n 1 /tmp/ui-image-name/name.txt)@sha256:$(ls /tmp/ui-digests | head -n 1)"
-            export CEDANA_UI_IMAGE
-          else
-            export CEDANA_UI_IMAGE=cedana/cedana-ui-test:main
-          fi
-          docker pull -q "$CEDANA_UI_IMAGE"
-
-          setup_slurm_cluster
-          install_cedana_in_slurm
-
-      - name: Run ANSIBLE tests
-        env:
-          CEDANA_BIN: /usr/local/bin/cedana
-          CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
-          CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
-          GPU: "0"
-          # Set so setup_suite skips its own cluster setup
-          SLURM_CLUSTER_READY: "1"
-        run: |
-          set +e
-          make test-slurm \
-            TAGS=slurm,ansible \
-            GPU=0 \
-            FORMATTER=$FORMATTER \
-            DEBUG=$DEBUG \
-            PARALLELISM=1 \
-            RETRIES=$RETRIES
-          test_exit_code=$?
-          set -e
-
-          if [ -f /tmp/report.xml ]; then
-            tests=$(grep -o '<testcase[ >]' /tmp/report.xml | wc -l | tr -d ' ')
-            failures=$(grep -o '<failure[ >]' /tmp/report.xml | wc -l | tr -d ' ')
-            errors=$(grep -o '<error[ >]' /tmp/report.xml | wc -l | tr -d ' ')
-            skipped=$(grep -o '<skipped[ >]' /tmp/report.xml | wc -l | tr -d ' ')
-            passed=$((tests - failures - errors - skipped))
-            [ "$passed" -lt 0 ] && passed=0
-            summary="Ansible tests: ${passed}/${tests} passed, ${failures} failed, ${errors} errored, ${skipped} skipped"
-            echo "$summary"
-            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-              echo "$summary" >> "$GITHUB_STEP_SUMMARY"
-            fi
-          else
-            echo "Ansible tests: report.xml not found"
-          fi
-
-          exit "$test_exit_code"
-
-      - name: Collect SLURM debug logs
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          ARTIFACT_DIR="/tmp/slurm-debug"
-          mkdir -p "$ARTIFACT_DIR"
-
-          docker ps -a >"$ARTIFACT_DIR/docker-ps-a.txt" 2>&1 || true
-          docker network ls >"$ARTIFACT_DIR/docker-network-ls.txt" 2>&1 || true
-
-          mapfile -t SLURM_CONTAINERS < <(docker ps -a --format '{{.Names}}' | grep -E '^slurm-(controller|compute-[0-9]+|login-[0-9]+)$' || true)
-
-          for c in "${SLURM_CONTAINERS[@]}"; do
-            cdir="$ARTIFACT_DIR/$c"
-            mkdir -p "$cdir"
-            docker inspect "$c" >"$cdir/inspect.json" 2>&1 || true
-            docker logs "$c" >"$cdir/docker-logs.txt" 2>&1 || true
-            docker exec "$c" sh -c 'ps auxww' >"$cdir/processes.txt" 2>&1 || true
-            docker exec "$c" findmnt -t nfs4 --noheadings >"$cdir/nfs-mounts.txt" 2>&1 || true
-            for f in /etc/slurm/slurm.conf /etc/slurm/cgroup.conf /etc/slurm/plugstack.conf \
-                     /var/log/slurm/slurmctld.log /var/log/slurm/slurmd.log /var/log/munge/munged.log; do
-              if docker exec "$c" test -f "$f" 2>/dev/null; then
-                docker cp "$c:$f" "$cdir/$(basename "$f")" 2>/dev/null || true
-              fi
-            done
-          done
-
-      - name: Label report # with the job name, so the summary can link to it
-        if: always()
-        run: find /tmp -maxdepth 1 -name 'report*.xml' -exec sed -i 's|<testsuites |<testsuites name="Slurm (Ansible)" |' {} +
-
-      - name: Upload report
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: test-report-amd64-slurm-ansible
-          path: | # with the suite's warnings (see report_warning), shown in the summary
-            /tmp/report*.xml
-            /tmp/warnings.jsonl
-
-      - name: Upload SLURM debug logs
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: slurm-debug-logs-amd64-ansible
-          path: |
-            /tmp/slurm-debug/**
-          if-no-files-found: warn
-
-  # cedana-slurm's install-release.sh against Cedana Cloud, on a cluster without Cedana. Everything it
-  # installs is published already, so only the cluster's own files come from the run.
-  slurm-installer:
-    name: Slurm (Installer)
-    if: inputs.installer_versions != ''
-    runs-on: ${{ format('runs-on={0}/pool={1}-amd64/tag=slurm-installer', github.run_id, inputs.runner) }}
-    timeout-minutes: 45
-    container:
-      image: ${{ inputs.test_image }}
-      credentials:
-        username: ${{ vars.DOCKER_USERNAME }}
-        password: ${{ secrets.DOCKER_TOKEN }}
-      options: --privileged --init --cgroupns=host -v /var/run/docker.sock:/var/run/docker.sock
-    env:
-      CEDANA_SLURM_DIR: ${{ github.workspace }}/slurm-bin/cedana-slurm
-      SLURM_SAMPLES_DIR: /cedana-samples/slurm
-      SLURM_SUBMIT_USER: cedana
-      COMPUTE_NODES: "2"
-      LOGIN_NODES: "1"
-      SLURM_SHARED_INSTALL: "false" # each node installs its own, as the script does
-      GPU: "0"
-    steps:
-      - uses: runs-on/action@v2
-
-      - uses: actions/checkout@v5
-        with:
-          repository: cedana/cedana
-          ref: ${{ inputs.ref }}
-
-      - name: Download samples
-        id: samples
-        continue-on-error: true # without download.yml's samples (a caller that doesn't ask for them), the image's own
-        uses: actions/download-artifact@v7
-        with:
-          name: samples-amd64
-          path: /tmp/samples
-
-      - name: Install samples
-        if: steps.samples.outcome == 'success'
-        run: rm -rf /cedana-samples && tar -xzf /tmp/samples/samples-*.tar.gz -C /
-
-      - name: Download cedana-slurm # for the ansible roles that set the cluster up
-        uses: actions/download-artifact@v7
-        with:
-          name: ${{ fromJSON(inputs.slurm_versions)[0] }}-amd64
-          path: slurm-bin
-
-      - name: Setup debugging session
-        uses: mxschmitt/action-tmate@v3
-        if: inputs.debug
-        with:
-          limit-access-to-actor: true
-
-      - name: Setup SLURM cluster
-        shell: bash
-        env:
-          SLURM_TAG: ${{ fromJSON(inputs.slurm_versions)[0] }}
-          SLURM_NODE_SUFFIX: ${{ inputs.slurm_node_suffix }}
-        run: |
-          source test/helpers/utils.bash
-          source test/helpers/slurm_setup.bash
-
-          SLURM_VERSION="$(sed 's/^slurm-//; s/-[0-9]*$//; s/-/./g' <<<"$SLURM_TAG")"
-          SLURM_BASE_IMAGE="cedana/cedana-slurm-node:${SLURM_TAG}${SLURM_NODE_SUFFIX}"
-          export SLURM_VERSION SLURM_BASE_IMAGE
-          docker pull -q "$SLURM_BASE_IMAGE"
-
-          setup_slurm_cluster
-          setup_slurm_accounting
-          setup_slurm_samples
-          setup_slurm_unprivileged_user
-
-      - name: Run installer tests
-        env:
-          SLURM_CLUSTER_READY: "1"
-          SLURM_INSTALL_VERSIONS: ${{ inputs.installer_versions }} CEDANA_PLUGINS_BUILDS=alpha
-        run: |
-          make test-slurm \
-            TAGS=slurm,installer \
-            GPU=0 \
-            FORMATTER=$FORMATTER \
-            DEBUG=$DEBUG \
-            PARALLELISM=1 \
-            RETRIES=0 # each test goes on from what the one before left
-
-      - name: Collect SLURM debug logs
-        if: failure()
-        shell: bash
-        run: |
-          mapfile -t containers < <(docker ps -a --format '{{.Names}}' | grep -E '^slurm-(controller|compute-[0-9]+|login-[0-9]+)$')
-          for c in "${containers[@]}"; do
-            mkdir -p "/tmp/slurm-debug/$c"
-            docker exec "$c" journalctl --no-pager -o short-precise >"/tmp/slurm-debug/$c/journal.txt" 2>&1 || true
-            for f in /etc/slurm/slurm.conf /etc/slurm/plugstack.conf /var/log/slurm /var/log/cedana-daemon.log /var/log/cedana-slurm.log /var/log/cedana-spoke.log; do
-              docker cp -q "$c:$f" "/tmp/slurm-debug/$c/" 2>/dev/null || true
-            done
-          done
-
-      - name: Label report # with the job name, so the summary can link to it
-        if: always()
-        run: find /tmp -maxdepth 1 -name 'report*.xml' -exec sed -i 's|<testsuites |<testsuites name="Slurm (Installer)" |' {} +
-
-      - name: Upload report
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: test-report-amd64-slurm-installer
-          path: | # with the suite's warnings (see report_warning), shown in the summary
-            /tmp/report*.xml
-            /tmp/warnings.jsonl
-
-      - name: Upload SLURM debug logs
-        if: failure()
-        uses: actions/upload-artifact@v6
-        with:
-          name: slurm-debug-logs-amd64-installer
-          path: |
-            /tmp/slurm-debug/**
-          if-no-files-found: warn
+          echo "One CPU job each:"
+          jq -r '.[] | "  \(.slurm) (\(.install), unprivileged=\(.unprivileged)): \(.suite)"' <<<"$legs"
 
   slurm:
-    name: Slurm (${{ matrix.compute }}, ${{ matrix.slurm }}, unpriv=${{ matrix.unprivileged }}, ${{ matrix.nfs }}, ${{ matrix.suite }})
+    name: Slurm (${{ matrix.compute }}, ${{ matrix.slurm }}, unpriv=${{ matrix.unprivileged }}, ${{ matrix.nfs }}, ${{ matrix.install }}, ${{ matrix.suite }})
     needs: versions
     runs-on: ${{ format(
       'runs-on={0}/{4}={1}-amd64{2}/tag=slurm-{3}',
@@ -545,12 +174,15 @@ jobs:
         nfs:
           - root_squash
           - no_root_squash
+        # How Cedana gets on the cluster (SLURM_INSTALL in test/helpers/slurm_setup.bash)
+        install:
+          - builds
         # Which tests the job runs (see the `versions` job).
         suite: ${{ fromJSON(needs.versions.outputs.suites) }}
         exclude:
           - compute: CUDA
             nfs: root_squash
-        # One CPU leg for each remaining version, from the `versions` job.
+        # One CPU leg for each remaining version, and the suites of one leg only, from the `versions` job.
         include: ${{ fromJSON(needs.versions.outputs.compat) }}
     container:
       image: ${{ matrix.compute == 'CUDA' && inputs.test_image_cuda || inputs.test_image }}
@@ -558,6 +190,18 @@ jobs:
         username: ${{ vars.DOCKER_USERNAME }}
         password: ${{ secrets.DOCKER_TOKEN }}
       options: --privileged --init ${{ matrix.compute == 'CUDA' && '--ipc=host --gpus all' || '' }} --cgroupns=host -v /var/run/docker.sock:/var/run/docker.sock
+    env:
+      CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
+      GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
+      LARGE: ${{ inputs.large && '1' || '0' }}
+      NFS_ROOT_SQUASH: ${{ matrix.nfs == 'root_squash' && '1' || '0' }}
+      PREEMPT: "1"
+      CEDANA_SLURM_UNPRIVILEGED: ${{ matrix.unprivileged }}
+      SLURM_INSTALL: ${{ matrix.install }}
+      SLURM_INSTALL_VERSIONS: ${{ inputs.installer_versions }}
+      SLURM_SUBMIT_USER: cedana
+      COMPUTE_NODES: ${{ matrix.suite == 'installer' && '2' || '1' }}
+      SUITE: ${{ matrix.suite }}
     steps:
       - uses: runs-on/action@v2
 
@@ -761,13 +405,6 @@ jobs:
         env:
           CEDANA_BIN: /tmp/cedana-preflight-bin/cedana
           CRIU_BIN: /tmp/cedana-preflight-bin/criu
-          CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
-          CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
-          GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
-          LOGIN_NODES: "1"
-          NFS_ROOT_SQUASH: ${{ matrix.nfs == 'root_squash' && '1' || '0' }}
-          PREEMPT: "1"
-          CEDANA_SLURM_UNPRIVILEGED: ${{ matrix.unprivileged }}
         run: |
           source test/helpers/utils.bash
           source test/helpers/slurm_setup.bash
@@ -803,237 +440,51 @@ jobs:
           setup_slurm_accounting
           install_cedana_in_slurm
 
-      - name: Setup SLURM samples
+      - name: Prepare SLURM tests
         shell: bash
-        env:
-          CEDANA_BIN: /usr/local/bin/cedana
-          CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
-          CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
-          GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
         run: |
           source test/helpers/utils.bash
           source test/helpers/slurm_setup.bash
           setup_slurm_samples
-
-      - name: Prepare SLURM tests
-        id: prepare
-        shell: bash
-        env:
-          CEDANA_BIN: /usr/local/bin/cedana
-          CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
-          CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
-          GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
-        run: |
-          source test/helpers/utils.bash
-          source test/helpers/slurm_setup.bash
-
           setup_slurm_unprivileged_user
           # The test steps use this cluster rather than set up their own
           echo "SLURM_CLUSTER_READY=1" >> "$GITHUB_ENV"
 
       - name: Run SLURM tests
-        if: matrix.suite == 'samples'
         env:
-          CEDANA_BIN: /usr/local/bin/cedana
-          CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
-          SLURM_SAMPLES_DIR: ${{ github.workspace }}/cedana-samples/slurm
-          CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
-          GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
-          LARGE: ${{ inputs.large && '1' || '0' }}
-          PARALLELISM: ${{ matrix.compute == 'CUDA' && 1 || inputs.parallelism }}
-          SLURM_SUBMIT_USER: cedana
+          PARALLELISM: ${{ matrix.suite == 'samples' && matrix.compute == 'CPU' && inputs.parallelism || 1 }}
         run: |
-          TAGS="slurm,!ansible,!installer,!preemption,!unprivileged,!namespace"
-          if [ "$GPU" = "1" ]; then
-            TAGS="${TAGS},gpu"
-          else
-            TAGS="${TAGS},!gpu"
-          fi
-          if [ "$LARGE" = "0" ]; then
-            TAGS="${TAGS},!large"
-          fi
+          status=0
+          run() { # <report> <tags> [parallelism]
+            make test-slurm TAGS="slurm,$2" GPU="$GPU" REPORT="report-$1" FORMATTER="$FORMATTER" DEBUG="$DEBUG" \
+              PARALLELISM="${3:-1}" RETRIES="$RETRIES" || status=$?
+            [ -f "/tmp/report-$1.xml" ] || { echo "$1: no report"; return; }
+            count() { grep -o "<$1[ >]" "$2" | wc -l; }
+            f=$(count failure "/tmp/report-$1.xml") e=$(count error "/tmp/report-$1.xml") s=$(count skipped "/tmp/report-$1.xml") t=$(count testcase "/tmp/report-$1.xml")
+            echo "SLURM $1 tests: $((t - f - e - s))/$t passed, $f failed, $e errored, $s skipped" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          gpu='!gpu'; [ "$GPU" = 0 ] || gpu=gpu
+          case "$SUITE" in
+          samples)
+            large=',!large'; [ "$LARGE" = 0 ] || large=''
+            run samples "!ansible,!installer,!preemption,!unprivileged,!namespace,$gpu$large" "$PARALLELISM"
+            # The tag marks tests that need an ordinary user (two users on one node), not the mode: they
+            # run on both legs
+            run unprivileged "unprivileged,$gpu"
+            ;;
+          installer) RETRIES=0 run installer installer ;; # each test goes on from what the one before left
+          *) run "$SUITE" "$SUITE,$gpu" ;;
+          esac
+          exit "$status"
 
-          set +e
-          make test-slurm \
-            TAGS=$TAGS \
-            GPU=$GPU \
-            REPORT=report-samples \
-            FORMATTER=$FORMATTER \
-            DEBUG=$DEBUG \
-            PARALLELISM=$PARALLELISM
-          test_exit_code=$?
-          set -e
-
-          if [ -f /tmp/report-samples.xml ]; then
-            tests=$(grep -o '<testcase[ >]' /tmp/report-samples.xml | wc -l | tr -d ' ')
-            failures=$(grep -o '<failure[ >]' /tmp/report-samples.xml | wc -l | tr -d ' ')
-            errors=$(grep -o '<error[ >]' /tmp/report-samples.xml | wc -l | tr -d ' ')
-            skipped=$(grep -o '<skipped[ >]' /tmp/report-samples.xml | wc -l | tr -d ' ')
-            passed=$((tests - failures - errors - skipped))
-            if [ "$passed" -lt 0 ]; then
-              passed=0
-            fi
-            summary="SLURM tests: ${passed}/${tests} passed, ${failures} failed, ${errors} errored, ${skipped} skipped"
-            echo "$summary"
-            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-              echo "$summary" >> "$GITHUB_STEP_SUMMARY"
-            fi
-          else
-            echo "SLURM tests: report-samples.xml not found"
-          fi
-
-          exit "$test_exit_code"
-
-      - name: Run SLURM preemption tests
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && matrix.suite == 'preemption' }}
-        env:
-          CEDANA_BIN: /usr/local/bin/cedana
-          CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
-          SLURM_SAMPLES_DIR: ${{ github.workspace }}/cedana-samples/slurm
-          CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
-          GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
-          PARALLELISM: 1
-          SLURM_SUBMIT_USER: cedana
-          PREEMPT: "1"
+      # What an operator would do last, after the suites did all they do to a cluster
+      - name: Uninstall Cedana
+        if: ${{ !cancelled() && env.SLURM_CLUSTER_READY == '1' }}
+        shell: bash
         run: |
-          TAGS="slurm,preemption"
-          if [ "$GPU" = "1" ]; then
-            TAGS="${TAGS},gpu"
-          else
-            TAGS="${TAGS},!gpu"
-          fi
-
-          set +e
-          make test-slurm \
-            TAGS=$TAGS \
-            GPU=$GPU \
-            REPORT=report-preemption \
-            FORMATTER=$FORMATTER \
-            DEBUG=$DEBUG \
-            PARALLELISM=$PARALLELISM
-          test_exit_code=$?
-          set -e
-
-          if [ -f /tmp/report-preemption.xml ]; then
-            tests=$(grep -o '<testcase[ >]' /tmp/report-preemption.xml | wc -l | tr -d ' ')
-            failures=$(grep -o '<failure[ >]' /tmp/report-preemption.xml | wc -l | tr -d ' ')
-            errors=$(grep -o '<error[ >]' /tmp/report-preemption.xml | wc -l | tr -d ' ')
-            skipped=$(grep -o '<skipped[ >]' /tmp/report-preemption.xml | wc -l | tr -d ' ')
-            passed=$((tests - failures - errors - skipped))
-            if [ "$passed" -lt 0 ]; then
-              passed=0
-            fi
-            summary="SLURM preemption tests: ${passed}/${tests} passed, ${failures} failed, ${errors} errored, ${skipped} skipped"
-            echo "$summary"
-            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-              echo "$summary" >> "$GITHUB_STEP_SUMMARY"
-            fi
-          else
-            echo "SLURM preemption tests: report-preemption.xml not found"
-          fi
-
-          exit "$test_exit_code"
-
-      # The unprivileged tag marks tests that need an ordinary user (two users on one node), not
-      # the mode: they run on both legs.
-      - name: Run SLURM unprivileged tests
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && matrix.suite == 'samples' }}
-        env:
-          CEDANA_BIN: /usr/local/bin/cedana
-          CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
-          SLURM_SAMPLES_DIR: ${{ github.workspace }}/cedana-samples/slurm
-          CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
-          GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
-          PARALLELISM: 1
-          SLURM_SUBMIT_USER: cedana
-        run: |
-          TAGS="slurm,unprivileged"
-          if [ "$GPU" = "1" ]; then
-            TAGS="${TAGS},gpu"
-          else
-            TAGS="${TAGS},!gpu"
-          fi
-
-          set +e
-          make test-slurm \
-            TAGS=$TAGS \
-            GPU=$GPU \
-            REPORT=report-unprivileged \
-            FORMATTER=$FORMATTER \
-            DEBUG=$DEBUG \
-            PARALLELISM=$PARALLELISM
-          test_exit_code=$?
-          set -e
-
-          if [ -f /tmp/report-unprivileged.xml ]; then
-            tests=$(grep -o '<testcase[ >]' /tmp/report-unprivileged.xml | wc -l | tr -d ' ')
-            failures=$(grep -o '<failure[ >]' /tmp/report-unprivileged.xml | wc -l | tr -d ' ')
-            errors=$(grep -o '<error[ >]' /tmp/report-unprivileged.xml | wc -l | tr -d ' ')
-            skipped=$(grep -o '<skipped[ >]' /tmp/report-unprivileged.xml | wc -l | tr -d ' ')
-            passed=$((tests - failures - errors - skipped))
-            if [ "$passed" -lt 0 ]; then
-              passed=0
-            fi
-            summary="SLURM unprivileged tests: ${passed}/${tests} passed, ${failures} failed, ${errors} errored, ${skipped} skipped"
-            echo "$summary"
-            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-              echo "$summary" >> "$GITHUB_STEP_SUMMARY"
-            fi
-          else
-            echo "SLURM unprivileged tests: report-unprivileged.xml not found"
-          fi
-
-          exit "$test_exit_code"
-
-      # Restarts SLURM with a different config, so it runs on a cluster of its own.
-      - name: Run SLURM namespace tests
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && matrix.suite == 'namespace' }}
-        env:
-          CEDANA_BIN: /usr/local/bin/cedana
-          CEDANA_SLURM_DIR: ${{ github.workspace }}/cedana-slurm
-          SLURM_SAMPLES_DIR: ${{ github.workspace }}/cedana-samples/slurm
-          CEDANA_SLURM_BIN: /usr/local/bin/cedana-slurm
-          GPU: ${{ matrix.compute == 'CUDA' && '1' || '0' }}
-          PARALLELISM: 1
-          SLURM_SUBMIT_USER: cedana
-        run: |
-          TAGS="slurm,namespace"
-          if [ "$GPU" = "1" ]; then
-            TAGS="${TAGS},gpu"
-          else
-            TAGS="${TAGS},!gpu"
-          fi
-
-          set +e
-          make test-slurm \
-            TAGS=$TAGS \
-            GPU=$GPU \
-            REPORT=report-namespace \
-            FORMATTER=$FORMATTER \
-            DEBUG=$DEBUG \
-            PARALLELISM=$PARALLELISM
-          test_exit_code=$?
-          set -e
-
-          if [ -f /tmp/report-namespace.xml ]; then
-            tests=$(grep -o '<testcase[ >]' /tmp/report-namespace.xml | wc -l | tr -d ' ')
-            failures=$(grep -o '<failure[ >]' /tmp/report-namespace.xml | wc -l | tr -d ' ')
-            errors=$(grep -o '<error[ >]' /tmp/report-namespace.xml | wc -l | tr -d ' ')
-            skipped=$(grep -o '<skipped[ >]' /tmp/report-namespace.xml | wc -l | tr -d ' ')
-            passed=$((tests - failures - errors - skipped))
-            if [ "$passed" -lt 0 ]; then
-              passed=0
-            fi
-            summary="SLURM namespace tests: ${passed}/${tests} passed, ${failures} failed, ${errors} errored, ${skipped} skipped"
-            echo "$summary"
-            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-              echo "$summary" >> "$GITHUB_STEP_SUMMARY"
-            fi
-          else
-            echo "SLURM namespace tests: report-namespace.xml not found"
-          fi
-
-          exit "$test_exit_code"
+          source test/helpers/utils.bash
+          source test/helpers/slurm_setup.bash
+          uninstall_cedana_from_slurm
 
       - name: Collect SLURM debug logs
         if: always()
@@ -1053,6 +504,7 @@ jobs:
             echo "matrix_arch=amd64"
             echo "matrix_compute=${{ matrix.compute }}"
             echo "matrix_slurm=${{ matrix.slurm }}"
+            echo "matrix_install=${{ matrix.install }}"
             echo "matrix_suite=${{ matrix.suite }}"
             echo "sample_root=$SAMPLE_ROOT"
           } >"$ARTIFACT_DIR/context.txt"
@@ -1126,13 +578,13 @@ jobs:
 
       - name: Label reports # with the job name, so the summary can link to it
         if: always()
-        run: find /tmp -maxdepth 1 -name 'report*.xml' -exec sed -i 's|<testsuites |<testsuites name="Slurm (${{ matrix.compute }}, ${{ matrix.slurm }}, unpriv=${{ matrix.unprivileged }}, ${{ matrix.nfs }}, ${{ matrix.suite }})" |' {} +
+        run: find /tmp -maxdepth 1 -name 'report*.xml' -exec sed -i 's|<testsuites |<testsuites name="Slurm (${{ matrix.compute }}, ${{ matrix.slurm }}, unpriv=${{ matrix.unprivileged }}, ${{ matrix.nfs }}, ${{ matrix.install }}, ${{ matrix.suite }})" |' {} +
 
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: test-report-amd64-slurm-${{ matrix.compute }}-${{ matrix.slurm }}-unpriv${{ matrix.unprivileged }}-${{ matrix.nfs }}-${{ matrix.suite }}
+          name: test-report-amd64-slurm-${{ matrix.compute }}-${{ matrix.slurm }}-unpriv${{ matrix.unprivileged }}-${{ matrix.nfs }}-${{ matrix.install }}-${{ matrix.suite }}
           path: | # with the suite's warnings (see report_warning), shown in the summary
             /tmp/report*.xml
             /tmp/warnings.jsonl
@@ -1141,7 +593,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: slurm-debug-logs-amd64-${{ matrix.compute }}-${{ matrix.slurm }}-unpriv${{ matrix.unprivileged }}-${{ matrix.nfs }}-${{ matrix.suite }}
+          name: slurm-debug-logs-amd64-${{ matrix.compute }}-${{ matrix.slurm }}-unpriv${{ matrix.unprivileged }}-${{ matrix.nfs }}-${{ matrix.install }}-${{ matrix.suite }}
           path: |
             /tmp/slurm-debug/**
           if-no-files-found: warn
@@ -1149,7 +601,7 @@ jobs:
   post-summary:
     name: Post Summary
     if: inputs.post_summary && always()
-    needs: [slurm-ansible, slurm-installer, slurm]
+    needs: [slurm]
     runs-on: ubuntu-24.04
     steps:
       - name: Download reports
@@ -1158,7 +610,7 @@ jobs:
           pattern: test-report-*-slurm-*
           path: report
 
-      - name: Matrix rows # one per SLURM version, the swept version first, then the Ansible and installer suites
+      - name: Matrix rows # one per SLURM version, the swept version first
         id: rows
         env:
           SLURM_VERSIONS: ${{ inputs.slurm_versions }}
@@ -1166,8 +618,6 @@ jobs:
           {
             echo 'split<<EOF'
             jq -r '.[] | "\(. | sub("^slurm-"; "") | sub("-[0-9]+$"; "") | gsub("-"; "."))=, \(.),"' <<<"$SLURM_VERSIONS"
-            echo 'Ansible'
-            echo 'Installer'
             echo 'EOF'
           } >> "$GITHUB_OUTPUT"
 

@@ -36,10 +36,10 @@ Running `make help` you'll see the following test commands:
 ```sh
 Testing
   test                      Run all tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1])
-  test-unit                 Run unit tests (with benchmarks)
+  test-unit                 Run unit tests (with benchmarks), looking for data races
   test-regression           Run regression tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1], REPORT=<name>, DAEMON_MODE=[both|isolated|persistent])
   test-k8s                  Run kubernetes e2e tests (PARALLELISM=<n>, GPU=[0|1], K3S_CONTAINERD=[external|embedded], K3S_VERSION=<v1.x.y+k3sN>, CONTAINERD_VERSION=<x.y.z>, TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1])
-  test-slurm                Run slurm e2e tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1])
+  test-slurm                Run slurm e2e tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1], SLURM_INSTALL=[builds|node-by-node|all-nodes|configless|none])
   test-enter                Enter the test environment
   test-enter-cuda           Enter the test environment (CUDA)
   test-k9s                  Enter k9s in the test environment
@@ -54,6 +54,28 @@ Use `GPU=1` to include all GPU tests. If `GPU=0`, any tests that require GPU-sup
 ### Running specific tests
 
 Use `TAGS` to filter tests by tags. For example, `make test-regression TAGS=runc` will run all tests tagged with `runc`. `make test-regression TAGS=runc,gpu` will run all tests tagged with `runc` and `gpu`. If `gpu` tag is included, you must set `GPU=1` to run the tests, otherwise they will be skipped.
+
+### SLURM clusters
+
+`make test-slurm` makes a SLURM cluster in Docker, puts Cedana on it and runs the same suites on it, whatever the cluster is like. An install is tested that way, by everything that follows it, and not by tests of its own. `SLURM_INSTALL` says how Cedana gets there:
+
+| `SLURM_INSTALL` | The cluster |
+| --- | --- |
+| `builds` (default) | Your local builds, copied into the `/usr/local` that the nodes share |
+| `node-by-node` | cedana-slurm's installer, on one node after another, each with a `/usr/local` of its own |
+| `all-nodes` | The installer once, on the login node, for all nodes, which share `/usr/local` |
+| `configless` | As `all-nodes`, on nodes that get SLURM's configuration from `slurmctld` |
+| `none` | No Cedana: for the installer's own tests, `TAGS=slurm,installer` |
+
+The installer takes published builds from Cedana Cloud. `SLURM_INSTALL_VERSIONS` names them, and `CEDANA_CLOUD_ENROLLMENT_TOKEN` is a token from the UI:
+
+```sh
+make test-slurm TAGS=slurm,preemption PREEMPT=1 SLURM_INSTALL=configless \
+  SLURM_VERSION=25.05.9 SLURM_BASE_IMAGE=cedana/cedana-slurm-node:slurm-25-05-9-1 \
+  SLURM_INSTALL_VERSIONS="VERSION=main CEDANA_VERSION=main" CEDANA_CLOUD_URL=https://cloud.cedana.ai
+```
+
+In CI, a SLURM version other than the newest is set up by the installer, each in another way, whenever the builds under test are published.
 
 ### Test modes
 

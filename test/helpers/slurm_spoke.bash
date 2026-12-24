@@ -4,7 +4,7 @@
 ### Cedana Spoke Helpers for SLURM ###
 ######################################
 #
-# A SLURM cluster's Cedana API is its spoke, which runs on one compute node (SLURM_SPOKE_CONTAINER).
+# A SLURM cluster's Cedana API is its spoke, which runs on the first login node, as an install's does.
 # Every node's helper (cedana-slurm helper) connects to it, and callers prove who they are with
 # MUNGE: a fresh `munge -s cedana-spoke` credential per request, as the bearer token. Calls here are
 # made from inside the spoke's node, as root, who administers the cluster.
@@ -19,9 +19,9 @@ SLURM_SPOKE_UI_DIR=/usr/local/share/cedana-ui
 # restores on the node that took it; the tests run one compute node.
 SLURM_SPOKE_STORAGE="${SLURM_SPOKE_STORAGE:-/var/lib/cedana/checkpoints}"
 
-# The compute node the spoke runs on: the first one.
+# The node the spoke runs on: the first login node, or compute node on a cluster without one.
 slurm_spoke_container() {
-    _slurm_compute_containers | awk '{print $1}'
+    { [ "$LOGIN_NODES" -ge 1 ] && _slurm_login_containers || _slurm_compute_containers; } | awk '{print $1}'
 }
 
 # config slurm.spoke of every node: the spoke's node, by its hostname, and its gRPC port.
@@ -156,6 +156,22 @@ wait_for_slurm_helpers() {
     return 1
 }
 
+# Has the cluster keep its checkpoints in another place: Cedana Cloud's storage, or SLURM_SPOKE_STORAGE as
+# it was. An installed cluster is told by the installer, which its own operator would run again.
+#   move_slurm_storage <directory or cedana:// path>
+move_slurm_storage() {
+    export SLURM_SPOKE_STORAGE="$1"
+    if [ "$SLURM_INSTALL" != builds ]; then
+        run_slurm_installer "CEDANA_CHECKPOINT_DIR=$1" || return 1
+    elif [[ "$1" == cedana://* ]]; then
+        run_slurm_spoke "$CEDANA_CLOUD_ENROLLMENT_TOKEN" "test-slurm-$(unix_nano)" || return 1
+    else
+        cloud_deregister "$(docker exec "$(slurm_spoke_container)" cat /var/lib/cedana-spoke/cluster-id)"
+        run_slurm_spoke || return 1
+    fi
+    wait_for_slurm_helpers
+}
+
 # Calls the spoke's API of this cluster as root, and prints the answer. Fails, printing the answer
 # to stderr, unless the spoke answered 2xx.
 #   slurm_spoke_api <method> <path under /v1/clusters/local> [json body]
@@ -277,7 +293,7 @@ break_slurm_checkpoint() {
             for m in "$STORAGE"/*"$ID"*.manifest.json; do
                 [ -e "$m" ] || continue
                 d="${m%.manifest.json}"
-                if [ -d "$d" ]; then rm -f "$d"/inventory.img; else echo broken >"$d"; fi
+                if [ -d "$d" ]; then rm -f "$d"/inventory.img; else rm -f "$d" && echo broken >"$d"; fi # not over it: the kernel may refuse that in a sticky directory
                 n=$((n + 1))
             done
             [ "$n" -gt 0 ]' && broken=1
