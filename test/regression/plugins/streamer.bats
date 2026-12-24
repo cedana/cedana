@@ -411,3 +411,27 @@ teardown_file() {
 
     run kill $pid
 }
+
+# bats test_tags=restore
+@test "stream restore process (memory is of the moment of the dump)" {
+    for leave_running in "" --leave-running; do
+        log=$(mktemp)
+        "$WORKLOADS"/memory-passes.py "$log" &
+        pid=$!
+        sleep 1
+        name=$(unix_nano)
+
+        # shellcheck disable=SC2086
+        cedana dump process $pid --name "$name" --dir /tmp --streams 2 --compression lz4 $leave_running
+        kill -9 $pid || true
+        wait $pid || true
+        : >"$log"
+
+        cedana restore process --path "/tmp/$name"
+        sleep 1
+        run cat "$log"
+        kill -9 $pid || true
+        assert_output --partial "pass"
+        refute_output --partial "bad"
+    done
+}
