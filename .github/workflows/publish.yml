@@ -148,7 +148,7 @@ jobs:
           ARCH="${{ matrix.arch }}"
           REPOSITORY=cedana
           publish() { # FILE: to Cedana Cloud's registry, under its version and as the latest of its build
-            local file="$1" token checksum response url attempt
+            local file="$1" token checksum response urls url attempt
             local -a headers
             token=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=cedana-cloud" | jq -er .value)
             checksum=$(python3 -c 'import sys, zlib, base64, struct; print(base64.b64encode(struct.pack(">I", zlib.crc32(open(sys.argv[1], "rb").read()) & 0xffffffff)).decode())' "$file")
@@ -157,7 +157,8 @@ jobs:
               -d "$(jq -nc --arg r "$REPOSITORY" --arg n "$(basename "$file")" --arg v "$REF" --arg a "$ARCH" --arg b "$BUILD" --arg c "$checksum" \
                 '{repository: $r, name: $n, version: $v, arch: $a, build: $b, checksum: $c}')")
             mapfile -t headers < <(jq -r '.headers | to_entries[] | "-H", "\(.key): \(.value)"' <<<"$response")
-            for url in $(jq -r '.urls[]' <<<"$response"); do
+            urls=$(jq -er '.urls[]' <<<"$response") # fails on no URLs, which a for list would not
+            for url in $urls; do
               for attempt in 1 2 3 4 5; do
                 curl -sS --fail -X PUT "$url" "${headers[@]}" --upload-file "$file" && break
                 [ "$attempt" = 5 ] && { echo "Error: failed to upload $file"; return 1; }
@@ -199,7 +200,7 @@ jobs:
           ARCH="${{ matrix.arch }}"
           REPOSITORY=cedana
           publish() { # FILE: to Cedana Cloud's registry, under its version and as the latest of its build
-            local file="$1" token checksum response url attempt
+            local file="$1" token checksum response urls url attempt
             local -a headers
             token=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=cedana-cloud" | jq -er .value)
             checksum=$(python3 -c 'import sys, zlib, base64, struct; print(base64.b64encode(struct.pack(">I", zlib.crc32(open(sys.argv[1], "rb").read()) & 0xffffffff)).decode())' "$file")
@@ -208,7 +209,8 @@ jobs:
               -d "$(jq -nc --arg r "$REPOSITORY" --arg n "$(basename "$file")" --arg v "$REF" --arg a "$ARCH" --arg b "$BUILD" --arg c "$checksum" \
                 '{repository: $r, name: $n, version: $v, arch: $a, build: $b, checksum: $c}')")
             mapfile -t headers < <(jq -r '.headers | to_entries[] | "-H", "\(.key): \(.value)"' <<<"$response")
-            for url in $(jq -r '.urls[]' <<<"$response"); do
+            urls=$(jq -er '.urls[]' <<<"$response") # fails on no URLs, which a for list would not
+            for url in $urls; do
               for attempt in 1 2 3 4 5; do
                 curl -sS --fail -X PUT "$url" "${headers[@]}" --upload-file "$file" && break
                 [ "$attempt" = 5 ] && { echo "Error: failed to upload $file"; return 1; }

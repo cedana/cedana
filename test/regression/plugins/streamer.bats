@@ -191,6 +191,24 @@ teardown_file() {
 }
 
 # bats test_tags=dump
+@test "stream dump process (storage is full, so it fails and the process goes on)" {
+    "$WORKLOADS"/date-loop.sh &
+    pid=$!
+    full=$(mktemp -d)
+    mount -t tmpfs -o size=16k tmpfs "$full"
+
+    run timeout 30 cedana dump process $pid --dir "$full" --streams 2 --compression none
+    assert_failure 1
+    assert_output --partial "no space left on device"
+    run ls "$full"
+    assert_output ""
+    assert_equal "$(ps -o stat= -p $pid | cut -c1)" "S"
+
+    umount "$full"
+    run kill $pid
+}
+
+# bats test_tags=dump
 @test "stream dump process (no compression, leave running)" {
     "$WORKLOADS"/date-loop.sh &
     pid=$!

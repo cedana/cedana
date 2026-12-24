@@ -1,6 +1,6 @@
 # Profiling
 
-The profiling system tries to be contextual and _invisible_. Profiling data is always recorded, and sent as [gRPC Metadata](https://grpc.io/docs/guides/metadata/). The CLI shows it by default: to hide it, set `Profiling.Enabled=false` in [configuration](../get-started/configuration.md); `Profiling.Path` writes it as JSON either way.
+The profiling system tries to be contextual and _invisible_. Profiling data is always recorded, and sent as [gRPC Metadata](https://grpc.io/docs/guides/metadata/). The CLI shows it by default: to hide it, set `profiling.enabled=false` in [configuration](../get-started/configuration.md); `profiling.path` writes it as JSON either way.
 
 Since each adapter to a request (see [architecture](architecture.md)) is a well-defined single-responsibility function, it makes sense to profile each of them. The daemon profiles each adapter, and sends back flattened data as a gRPC trailer. For readability's sake, this profiling is completely invisible and handled by the adapter logic in `pkg/types/adapter.go` (also see `pkg/types/timer.go`). This flattened data is parsed by the `cmd` package and displayed as shown below. An example out of `cedana dump containerd ...` when profiling is enabled:
 

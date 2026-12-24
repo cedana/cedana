@@ -1,9 +1,9 @@
 package helper
 
 import (
+	"cmp"
 	"context"
 	"errors"
-	"io"
 	"sort"
 	"strings"
 	"sync"
@@ -145,7 +145,7 @@ func (h *Helper) scan(ctx context.Context, result *apiv1.StorageResult, answer f
 			if err != nil {
 				// A failed storage read does not mean the checkpoint disappeared.
 				// A malformed manifest, unlike an unavailable one, is not usable.
-				if !errors.Is(err, errInvalidManifest) && status.Code(err) != codes.NotFound {
+				if !errors.Is(err, manifest.ErrInvalid) && status.Code(err) != codes.NotFound {
 					cancel(err)
 					return
 				}
@@ -155,7 +155,7 @@ func (h *Helper) scan(ctx context.Context, result *apiv1.StorageResult, answer f
 			// SECURITY: a dump taken without the daemon has its manifest from the user who took it, so where it is
 			// decides what it is of: neither another dump nor another checkpoint.
 			m.Path = strings.TrimSuffix(path, manifest.Suffix)
-			if id := m.GetLabels()[manifest.LabelCheckpoint]; !names(entry.GetName(), id) {
+			if id := idOf(m); !names(entry.GetName(), id) {
 				log.Warn().Str("path", path).Str("checkpoint_id", id).Msg("skipping manifest of another checkpoint")
 				return
 			}
@@ -187,10 +187,14 @@ func (h *Helper) scan(ctx context.Context, result *apiv1.StorageResult, answer f
 // names reports whether a dump's file is named by the checkpoint it says it is part of, as every
 // dump the spoke asks for is: <id>, or <id>-<task> where a workload has several.
 func names(file, id string) bool {
-	return id == "" || strings.HasPrefix(file, id+".") || strings.HasPrefix(file, id+"-")
+	return id != "" && (strings.HasPrefix(file, id+".") || strings.HasPrefix(file, id+"-"))
 }
 
-var errInvalidManifest = errors.New("invalid manifest")
+// idOf is the id of the checkpoint a dump is of. One nobody labelled is a checkpoint of its own, under
+// its name.
+func idOf(m *daemon.Manifest) string {
+	return cmp.Or(m.GetLabels()[manifest.LabelCheckpoint], m.GetName())
+}
 
 func (h *Helper) manifest(ctx context.Context, path string) (*daemon.Manifest, error) {
 	file, err := h.Daemon.ReadPath(ctx, &daemon.ReadPathReq{Path: path})
@@ -198,19 +202,11 @@ func (h *Helper) manifest(ctx context.Context, path string) (*daemon.Manifest, e
 		return nil, err
 	}
 	defer file.Close()
-	data, err := io.ReadAll(file)
-	if err != nil {
-		return nil, err
-	}
-	m, err := manifest.Parse(data)
-	if err != nil {
-		return nil, errors.Join(errInvalidManifest, err)
-	}
-	return m, nil
+	return manifest.Decode(file)
 }
 
 // checkpointsOf puts the dumps back together into checkpoints: the dumps of one checkpoint share
-// its id as a label. A dump nobody labelled is a checkpoint of its own, under its name.
+// its id as a label.
 func checkpointsOf(node string, manifests []*daemon.Manifest) (checkpoints []*apiv1.Checkpoint) {
 	byID := map[string]*apiv1.Checkpoint{}
 	for _, m := range manifests {
@@ -225,10 +221,7 @@ func checkpointsOf(node string, manifests []*daemon.Manifest) (checkpoints []*ap
 
 func addManifest(byID map[string]*apiv1.Checkpoint, node string, m *daemon.Manifest) *apiv1.Checkpoint {
 	labels := m.GetLabels()
-	id := labels[manifest.LabelCheckpoint]
-	if id == "" {
-		id = m.GetName()
-	}
+	id := idOf(m)
 	c := byID[id]
 	if c == nil {
 		name := labels[manifest.LabelCheckpointName]

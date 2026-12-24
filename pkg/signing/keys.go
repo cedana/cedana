@@ -26,11 +26,18 @@ import (
 // moment anyone sees it. A public key left without its private one is an error: the private key is
 // lost or out of reach, and checkpoints signed with it still need that public key.
 func CreateKey(path string) (created bool, err error) {
-	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
-		_, err = LoadSigningKey(path)
-		return false, err
-	}
 	public := path + ".pub"
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		key, err := LoadSigningKey(path)
+		if err != nil {
+			return false, err
+		}
+		if _, err := os.Lstat(public); errors.Is(err, fs.ErrNotExist) {
+			// Whoever made the private key was stopped before it wrote this. Not needed to sign.
+			_ = writePublic(public, key.pk)
+		}
+		return false, nil
+	}
 	if _, err := os.Lstat(public); err == nil {
 		if _, err := LoadSigningKey(path); err != nil { // both may have been made just now
 			return false, fmt.Errorf("%w, though its public key is at %s: bring it back, or remove that public key for a new pair", err, public)
@@ -58,10 +65,24 @@ func CreateKey(path string) (created bool, err error) {
 		return false, err
 	}
 	pk, _ := mldsa65.NewKeyFromSeed(&seed)
-	if err := writeNew(public, []byte(base64.StdEncoding.EncodeToString(pk.Bytes())+"\n")); err != nil {
+	if err := writePublic(public, pk); err != nil {
 		return false, errors.Join(err, os.Remove(path))
 	}
 	return true, nil
+}
+
+// writePublic writes the public key at path, whole from the moment anyone sees it.
+func writePublic(path string, pk *mldsa65.PublicKey) error {
+	file, err := os.CreateTemp(filepath.Dir(path), ".signing-key-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, err = file.WriteString(base64.StdEncoding.EncodeToString(pk.Bytes()) + "\n")
+	if err = errors.Join(err, file.Chmod(0o644), file.Sync(), file.Close()); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
 }
 
 func KeyID(pk *mldsa65.PublicKey) string {

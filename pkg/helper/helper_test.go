@@ -226,12 +226,12 @@ func (unlistable) ListPath(context.Context, *daemon.ListPathReq, ...grpc.CallOpt
 	return nil, status.Error(codes.Unimplemented, "cannot list")
 }
 
-// A storage that cannot be listed is answered unlisted, and still as an error for a spoke that
-// does not know unlisted, never as an empty directory.
-// forgedManifests is storage whose manifests a user wrote: each file's says it is of checkpoint c-1.
+// forgedManifests is storage whose manifests a user wrote: each file's says it is of checkpoint c-1,
+// or with unlabelled, that it is that dump.
 type forgedManifests struct {
 	noStorage
-	files []string
+	files      []string
+	unlabelled bool
 }
 
 func (d forgedManifests) ListPath(context.Context, *daemon.ListPathReq, ...grpc.CallOption) (*daemon.ListPathResp, error) {
@@ -242,8 +242,12 @@ func (d forgedManifests) ListPath(context.Context, *daemon.ListPathReq, ...grpc.
 	return resp, nil
 }
 
-func (forgedManifests) ReadPath(context.Context, *daemon.ReadPathReq, ...grpc.CallOption) (io.ReadCloser, error) {
-	data, _ := protojson.Marshal(&daemon.Manifest{Name: "c-1", Path: "/etc", Labels: map[string]string{manifest.LabelCheckpoint: "c-1"}})
+func (d forgedManifests) ReadPath(context.Context, *daemon.ReadPathReq, ...grpc.CallOption) (io.ReadCloser, error) {
+	m := &daemon.Manifest{Name: "c-1", Path: "/etc", Labels: map[string]string{manifest.LabelCheckpoint: "c-1"}}
+	if d.unlabelled {
+		m.Labels = nil
+	}
+	data, _ := protojson.Marshal(m)
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
@@ -270,8 +274,16 @@ func TestScanForged(t *testing.T) {
 			t.Errorf("dump at %s, want where its manifest is, %s", path, want)
 		}
 	}
+
+	h.Daemon = forgedManifests{files: []string{"c-1.tar.manifest.json", "c-2.tar.manifest.json"}, unlabelled: true}
+	h.storage(t.Context(), apiv1.StorageWork_builder{Scan: proto.String("/dir")}.Build(), func(m *apiv1.NodeMessage) error { got = m.GetStorage(); return nil })
+	if len(got.GetCheckpoints()) != 1 || got.GetCheckpoints()[0].GetTasks()[0].GetPath() != "/dir/c-1.tar" {
+		t.Errorf("a dump that nobody labelled is the one its file is named by: %v", got)
+	}
 }
 
+// A storage that cannot be listed is answered unlisted, and still as an error for a spoke that
+// does not know unlisted, never as an empty directory.
 func TestScanUnlisted(t *testing.T) {
 	h := &Helper{Daemon: unlistable{}, Node: "c1"}
 	s, done := serve(h)

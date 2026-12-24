@@ -321,9 +321,8 @@ func (h *Helper) tellHealth(ctx context.Context, every time.Duration, known bool
 // DAEMON_CHECK is the part of a health check that says the daemon doesn't answer.
 const DAEMON_CHECK = "daemon"
 
-// HEALTH_TIMEOUT is how long a health check may take, starting a GPU controller included. A daemon that
-// is down has as long to come up.
-var HEALTH_TIMEOUT = 2 * time.Minute
+// HEALTH_TIMEOUT is how long a health check may take. A daemon that is down has as long to come up.
+var HEALTH_TIMEOUT = client.DEFAULT_HEALTH_TIMEOUT
 
 // health is the daemon's health check, of every plugin, as the spoke's API has it.
 func (h *Helper) health(ctx context.Context) *apiv1.NodeHealth {
@@ -588,6 +587,9 @@ func (h *Helper) written(ctx context.Context, op *apiv1.Operation, work *apiv1.C
 			unfinished = append(unfinished, d)
 			continue
 		}
+		// SECURITY: what it is of is what this node was asked for, not what the manifest says: a dump taken as
+		// the workload's own user is theirs to write in.
+		m.Labels = Labels(op, work, d.Task, h.Node)
 		manifests = append(manifests, m)
 	}
 	var c *apiv1.Checkpoint

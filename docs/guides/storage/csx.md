@@ -18,7 +18,7 @@ Once the Cedana daemon is running, start the CSX daemon:
 sudo csx
 ```
 
-The CSX daemon requires root privileges because it creates `tmpfs` mounts. The **storage/csx** plugin connects to its Unix socket, configured by `CSX.SockAddr` in the [daemon configuration](../../get-started/configuration.md), so the CSX daemon must remain running while checkpointing or restoring.
+The CSX daemon requires root privileges because it creates `tmpfs` mounts. The **storage/csx** plugin connects to its Unix socket, configured by `csx.sock_addr` in the [daemon configuration](../../get-started/configuration.md), so the CSX daemon must remain running while checkpointing or restoring.
 Complete documentation for the CSX daemon is work in progress.
 
 ## Checkpoint
@@ -75,7 +75,7 @@ CSX cannot list the checkpoints it holds, so `cedana` cannot read a `csx://` dir
 
 To use CSX without passing `--dir csx://` for every checkpoint, set `CEDANA_CHECKPOINT_DIR=csx://` in the Cedana daemon's environment.
 
-Alternatively, set `Checkpoint.Dir` in the [daemon configuration](../../get-started/configuration.md):
+Alternatively, set `checkpoint.dir` in the [daemon configuration](../../get-started/configuration.md):
 
 ```json
 {

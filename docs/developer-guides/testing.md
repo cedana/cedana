@@ -27,7 +27,7 @@ test
 └── workloads           # programs the tests run
 ```
 
-Tests are grouped by functionality, and each plugin has its own test file.
+Tests are grouped by functionality, and each plugin has its own test file. The tests of the install scripts are beside them, in `scripts` and `plugins/k8s/scripts`.
 
 ### Running tests
 
@@ -37,6 +37,7 @@ Running `make help` you'll see the following test commands:
 Testing
   test                      Run all tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1])
   test-unit                 Run unit tests (with benchmarks)
+  test-scripts              Run the tests of the install scripts
   test-regression           Run regression tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1], REPORT=<name>, DAEMON_MODE=[both|isolated|persistent])
   test-k8s                  Run kubernetes e2e tests (PARALLELISM=<n>, GPU=[0|1], K3S_CONTAINERD=[external|embedded], K3S_VERSION=<v1.x.y+k3sN>, CONTAINERD_VERSION=<x.y.z>, TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1])
   test-slurm                Run slurm e2e tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1])
@@ -45,7 +46,9 @@ Testing
   test-k9s                  Enter k9s in the test environment
 ```
 
-The regression, Kubernetes and SLURM tests run inside a Docker container using `cedana/cedana-test:latest`, or `cedana/cedana-test:cuda` if `GPU=1`; unit tests run on your machine. GPU tests are skipped by default, unless `GPU=1` is set.
+The script, regression, Kubernetes and SLURM tests run inside a Docker container using `cedana/cedana-test:latest`, or `cedana/cedana-test:cuda` if `GPU=1`; unit tests run on your machine. GPU tests are skipped by default, unless `GPU=1` is set.
+
+The regression and Kubernetes suites enroll a cluster of their own with Cedana Cloud, and remove it when done. They need `CEDANA_CLOUD_URL`, `CEDANA_CLOUD_TOKEN_URL`, `CEDANA_CLOUD_CLIENT_ID` and `CEDANA_CLOUD_CLIENT_SECRET` in the environment (`test/helpers/cloud.bash` says what each is).
 
 ### Running GPU tests
 

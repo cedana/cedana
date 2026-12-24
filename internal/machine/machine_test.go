@@ -15,6 +15,7 @@ import (
 	"github.com/cedana/cedana/pkg/helper"
 	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/profiling"
+	"github.com/cedana/cedana/pkg/utils"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -29,7 +30,7 @@ type fakeDaemon struct {
 
 func (d *fakeDaemon) Get(_ context.Context, req *daemon.GetReq, _ ...grpc.CallOption) (*daemon.GetResp, error) {
 	if req.JID != "train" {
-		return nil, status.Errorf(codes.NotFound, "job %s not found", req.JID)
+		return nil, utils.GRPCErrorColored(status.Errorf(codes.NotFound, "job %s not found", req.JID)) // as the client does
 	}
 	return &daemon.GetResp{Job: &daemon.Job{JID: "train", Type: "process", State: &daemon.ProcessState{IsRunning: d.running, StartTime: 1700}}}, nil
 }
@@ -72,14 +73,15 @@ func TestDump(t *testing.T) {
 	for name, c := range map[string]struct {
 		running bool
 		work    *apiv1.CheckpointWork
+		want    string
 	}{
-		"another run": {true, work("train.1600")},
-		"not running": {false, work("train.1700")},
-		"no such job": {true, apiv1.CheckpointWork_builder{Workload: apiv1.Workload_builder{Id: "gone", Executions: work("x").GetWorkload().GetExecutions()}.Build()}.Build()},
+		"another run": {true, work("train.1600"), "job train runs as train.1700 now, not train.1600"},
+		"not running": {false, work("train.1700"), "job train is not running"},
+		"no such job": {true, apiv1.CheckpointWork_builder{Workload: apiv1.Workload_builder{Id: "gone", Executions: work("x").GetWorkload().GetExecutions()}.Build()}.Build(), "no job gone on box"},
 	} {
 		d.running = c.running
-		if _, _, err := jobs.Dump(ctx, op, c.work); err == nil {
-			t.Errorf("%s: dumped", name)
+		if _, _, err := jobs.Dump(ctx, op, c.work); err == nil || err.Error() != c.want {
+			t.Errorf("%s: %v, want %s", name, err, c.want)
 		}
 	}
 	if len(d.dumps) != 2 {

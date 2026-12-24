@@ -34,7 +34,7 @@ const (
 	DEFAULT_RUN_TIMEOUT      = 1 * time.Minute
 	DEFAULT_MANAGE_TIMEOUT   = 1 * time.Minute
 	DEFAULT_DB_TIMEOUT       = 20 * time.Second
-	DEFAULT_HEALTH_TIMEOUT   = 1 * time.Minute
+	DEFAULT_HEALTH_TIMEOUT   = 2 * time.Minute // it may start a GPU controller
 )
 
 type Client struct {

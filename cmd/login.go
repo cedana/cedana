@@ -38,14 +38,22 @@ var loginCmd = &cobra.Command{
 		if _, err := os.Stat(config.Global.Door); err == nil {
 			return errors.New("this machine is a node of a Cedana cluster, which installs its plugins: it needs no login")
 		}
+		withKey, _ := cmd.Flags().GetBool("with-key")
+		set := os.Getenv(config.EnvVar("access_key"))
+		if set != "" && !withKey {
+			return errors.New("the access key is set by CEDANA_ACCESS_KEY, which is used in place of a login: unset it first")
+		}
 		input := bufio.NewReader(cmd.InOrStdin())
 		ctx := cmd.Context()
 
 		var key *login.Key
-		if withKey, _ := cmd.Flags().GetBool("with-key"); withKey {
+		if withKey {
 			secret, _ := input.ReadString('\n')
 			if secret = strings.TrimSpace(secret); secret == "" {
 				return errors.New("no access key on standard input")
+			}
+			if set != "" && set != secret {
+				return errors.New("another access key is set by CEDANA_ACCESS_KEY, which is used in place of a login: unset it first")
 			}
 			var err error
 			if key, err = login.Check(ctx, secret); err != nil {
@@ -65,15 +73,15 @@ var loginCmd = &cobra.Command{
 				address, _ = input.ReadString('\n')
 				address = strings.TrimSpace(address)
 			}
+			site, err := login.Site(address)
+			if err != nil {
+				return err
+			}
 			pending, err := login.Start(ctx)
 			if err != nil {
 				return err
 			}
-			page, err := pending.URL(address)
-			if err != nil {
-				return err
-			}
-			fmt.Printf("To log this machine in, open\n\n  %s\n\nand approve the code %s. Waiting until %s ...\n", page, pending.Code, pending.ExpiresAt.Local().Format(time.TimeOnly))
+			fmt.Printf("To log this machine in, open\n\n  %s\n\nand approve the code %s. Waiting until %s ...\n", pending.URL(site), pending.Code, pending.ExpiresAt.Local().Format(time.TimeOnly))
 			if key, err = pending.Wait(ctx); err != nil {
 				return err
 			}
@@ -99,7 +107,7 @@ var logoutCmd = &cobra.Command{
 		if !utils.IsRootUser() {
 			return errors.New("run with sudo: the login is kept in a config only root can read")
 		}
-		if os.Getenv(config.ENV_PREFIX+"_ACCESS_KEY") != "" {
+		if os.Getenv(config.EnvVar("access_key")) != "" {
 			return errors.New("the access key is set by CEDANA_ACCESS_KEY: unset it, and remove the key in the Cedana UI")
 		}
 		if config.AccessKey() == "" {

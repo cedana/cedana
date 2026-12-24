@@ -152,11 +152,25 @@ BATS_CMD=BATS_NO_FAIL_FOCUS_RUN=1 BATS_RETRIES=$(RETRIES) bats \
 				--output /tmp --report-formatter $(FORMATTER) --parallel-binary-name rush \
 				--allow-empty-suite
 
-test: test-unit test-regression test-k8s test-slurm ## Run all tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1])
+test: test-unit test-scripts test-regression test-k8s test-slurm ## Run all tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1])
 
 test-unit: ## Run unit tests (with benchmarks)
 	@echo "Running unit tests..."
 	$(GOCMD) test -v $(GOMODULE)/... -bench=. -benchmem
+
+test-scripts: ## Run the tests of the install scripts
+	if [ -f /.dockerenv ]; then \
+		echo "Running script tests..." ;\
+		$(BATS_CMD) --jobs 1 scripts plugins/k8s/scripts ; status=$$? ;\
+		if [ -f /tmp/report.xml ]; then \
+			mv /tmp/report.xml /tmp/report-scripts.xml ;\
+		fi ;\
+		exit $$status ;\
+	else \
+		$(MAKE) cedana && \
+		echo "Running in container $(DOCKER_TEST_IMAGE)..." && \
+		docker run --rm -t -v $(PWD):/src:ro $(DOCKER_TEST_IMAGE) make test-scripts ARGS="$(ARGS)" ;\
+	fi
 
 test-regression: ## Run regression tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1], REPORT=<name>, DAEMON_MODE=[both|isolated|persistent])
 	if [ -f /.dockerenv ]; then \

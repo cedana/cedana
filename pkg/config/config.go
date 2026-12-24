@@ -296,7 +296,7 @@ func path() string {
 // AccessKey is the machine's login as it is now: `cedana login` or `cedana logout` may have written the
 // config file since this process read its config. The environment's takes precedence, as for every setting.
 func AccessKey() string {
-	if key := os.Getenv(ENV_PREFIX + "_ACCESS_KEY"); key != "" {
+	if key := os.Getenv(EnvVar("access_key")); key != "" {
 		return key
 	}
 	var saved struct {

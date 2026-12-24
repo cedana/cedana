@@ -118,6 +118,8 @@ var machineHelperCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("serve the spoke's door to the daemon: %w", err)
 		}
+		// Without its door, a machine that is no cluster any more can log in by itself (cedana login)
+		defer os.Remove(config.Global.Door)
 		defer doorServer.Close()
 		if config.Global.Metrics { // its logs and traces go through the door it serves
 			metrics.Init(ctx, wg, "cedana-helper", version.Version)

@@ -1,10 +1,30 @@
 package filesystem
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	cedana_io "github.com/cedana/cedana/pkg/io"
 )
+
+// A user who may write in the checkpoint directory can't have the daemon write another file.
+func TestCreateFollowsNoLink(t *testing.T) {
+	dir := t.TempDir()
+	target, link := filepath.Join(dir, "target"), filepath.Join(dir, "c1.manifest.json.tmp")
+	if err := os.WriteFile(target, []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&Storage{}).Create(t.Context(), link); err == nil {
+		t.Error("opened a file through a link")
+	}
+	if data, _ := os.ReadFile(target); string(data) != "mine" {
+		t.Errorf("it now holds %q", data)
+	}
+}
 
 func TestTier(t *testing.T) {
 	for _, c := range []struct {

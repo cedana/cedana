@@ -15,6 +15,8 @@ set -euo pipefail
 
 { # read whole before any of it runs, so a download cut short runs nothing
 
+cd / # cedana plugin install takes a plugin's files from where it runs, if they are there
+
 export APP_NAME="cedana"
 
 # VERSION will be automatically injected by the CI workflow
@@ -81,7 +83,10 @@ kept() { { grep -oE -- " --$1=[^ ]*" /etc/systemd/system/cedana-spoke.service 2>
 CEDANA_CHECKPOINT_DIR=${CEDANA_CHECKPOINT_DIR:-$(kept checkpoint-dir)}
 [[ -z "$CEDANA_CHECKPOINT_DIR" ]] || export CEDANA_CHECKPOINT_DIR # cedana's own setting too, checkpoint.dir
 CEDANA_REMOTE_CONTROL=${CEDANA_REMOTE_CONTROL:-$(kept remote-control)}
-if [[ -z "${CEDANA_PLUGINS:-}" ]]; then
+# The plugins of an install that was cut short, whose files may be gone by now
+PENDING=/etc/cedana/plugins.pending
+CEDANA_PLUGINS=${CEDANA_PLUGINS:-$(cat "$PENDING" 2>/dev/null || true)}
+if [[ -z "$CEDANA_PLUGINS" ]]; then
     CEDANA_PLUGINS=criu
     # An upgrade has the plugins that are here, of the new release
     [[ ! -x "$APP_PATH" ]] ||
@@ -150,7 +155,7 @@ session=""
 for _ in $(seq 60); do
     if [[ -s /var/lib/cedana-spoke/ca.crt ]] &&
         session=$(curl -fsS --unix-socket /run/cedana/spoke.sock -X POST http://spoke/session |
-            python3 -c 'import json,sys; print(json.load(sys.stdin)["token"], end="")' 2>/dev/null); then
+            grep -oP '"token"\s*:\s*"\K[^"]+'); then
         break
     fi
     echo "Waiting for the spoke..."
@@ -179,11 +184,13 @@ if [[ "$CEDANA_CHECKPOINT_DIR" == cedana://* ]]; then
         echo "Warning: checkpoints will fail. Install with CEDANA_CHECKPOINT_DIR set to another place, or add storage to the agreement." >&2
     rm -f "$answer"
 fi
+echo "$CEDANA_PLUGINS" >"$PENDING"
+chmod 0755 "$APP_PATH.tmp"
 mv -f "$APP_PATH.tmp" "$APP_PATH"
-chmod +x "$APP_PATH"
 
-# Delete any existing Cedana plugin libs to avoid incompatibilities with the new version
-rm -rf "${CEDANA_PLUGINS_LIB_DIR}"/libcedana-*.so
+# cedana crashes on a plugin built with another version of it. Not the GPU plugin, which running jobs
+# use, and cedana doesn't load.
+find "$CEDANA_PLUGINS_LIB_DIR" -maxdepth 1 -name 'libcedana-*.so' ! -name 'libcedana-gpu*' -delete
 
 # Update /etc/profile.d/cedana.sh with the new environment variables for plugins
 PROFILE_D_FILE="/etc/profile.d/cedana.sh"
@@ -198,6 +205,8 @@ fi
 
 version=$("$APP_PATH" --merge-config version)
 echo "Installed Cedana version $version"
+# A login of the machine's own (cedana login), from before it was a cluster, is not needed any more
+"$APP_PATH" logout &>/dev/null || true
 
 # The helper first: what follows reaches the spoke through its door.
 cat <<UNIT >/etc/systemd/system/cedana-machine-helper.service
@@ -224,8 +233,25 @@ for _ in $(seq 30); do
     [[ -S /run/cedana/door.sock ]] && break
     sleep 1
 done
-# shellcheck disable=SC2086
-$APP_PATH plugin install $CEDANA_PLUGINS
+# release_of <plugin>: the version of a plugin released on its own that goes with this release, as Cedana
+# Cloud says, or nothing for the registry's latest. Cedana's own plugins are always of its release.
+release_of() {
+    case "$1" in
+        *@*) ;; # says itself
+        criu | criu/*) echo "${CEDANA_PLUGINS_CRIU_VERSION:-}" ;;
+        gpu | gpu/*) echo "${CEDANA_PLUGINS_GPU_VERSION:-}" ;;
+        streamer) echo "${CEDANA_PLUGINS_STREAMER_VERSION:-}" ;;
+        oci-runtime) echo "${CEDANA_PLUGINS_OCI_RUNTIME_VERSION:-}" ;;
+    esac
+}
+plugins=()
+for plugin in $CEDANA_PLUGINS; do
+    version=$(release_of "$plugin")
+    plugins+=("$plugin${version:+@$version}")
+done
+# Exact: an older plugin does not stay in place of one that could not be fetched
+$APP_PATH plugin install --exact "${plugins[@]}"
+rm -f "$PENDING"
 $APP_PATH machine setup
 # It says hello again, now with the daemon's components.
 systemctl restart cedana-machine-helper.service

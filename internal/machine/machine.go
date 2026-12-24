@@ -92,6 +92,7 @@ func (j *Jobs) Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.Checkp
 // says when it ends.
 func SignIn(ctx context.Context, path string) (string, time.Time, error) {
 	c := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
+		DisableKeepAlives: true, // this one request is all it is for
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", path)
 		},

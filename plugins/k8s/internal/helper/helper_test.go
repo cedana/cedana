@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -32,6 +34,7 @@ import (
 
 // A node with one pod, team/web-1 (uid-1), of containers "main" and "sidecar".
 type fakeDaemon struct {
+	forged    bool // its dumps say they are of something else
 	failDump  string
 	uploading string    // the container whose dump is still being stored after the dump answers
 	files     *sync.Map // what is in storage, by path
@@ -76,7 +79,7 @@ func (d fakeDaemon) Deprecate(_ context.Context, req *daemon.DeprecateReq, _ ...
 	if !ok {
 		return nil, status.Error(codes.NotFound, req.GetPath())
 	}
-	m, _ := manifest.Parse(data.([]byte))
+	m, _ := manifest.Decode(bytes.NewReader(data.([]byte)))
 	m.Deprecated = &daemon.Deprecation{At: 1, By: req.GetBy()}
 	data, _ = protojson.Marshal(m)
 	d.files.Store(manifest.Path(req.GetPath()), data)
@@ -126,6 +129,9 @@ func (d fakeDaemon) Dump(_ context.Context, req *daemon.DumpReq, _ ...grpc.CallO
 	if req.GetDetails().GetContainerd().GetID() == d.uploading {
 		resp.StorageMetrics = nil // known once it is stored
 		return resp, data, nil
+	}
+	if d.forged {
+		req.Labels = map[string]string{manifest.LabelCheckpoint: "another", manifest.LabelNode: "n2", manifest.LabelWorkload: `{"name": "theirs"}`}
 	}
 	m, _ := protojson.Marshal(manifest.New(req, resp, resp.Paths[0], 10, map[string]*daemon.Part{"gpu": manifest.NewPart("", 0, map[string]string{manifest.FactChecksum: resp.Checksum})}, []plugins.Plugin{{Name: "gpu", Type: plugins.EXTERNAL, Version: "v1", Status: plugins.INSTALLED}}))
 	d.files.Store(manifest.Path(resp.Paths[0]), m)
@@ -213,7 +219,7 @@ func serve(t *testing.T, d fakeDaemon, w *apiv1.Work) (manifest *apiv1.Checkpoin
 }
 
 func TestCheckpoint(t *testing.T) {
-	manifest, end := serve(t, fakeDaemon{}, work("web-1", "uid-1", "main", "sidecar"))
+	manifest, end := serve(t, fakeDaemon{forged: true}, work("web-1", "uid-1", "main", "sidecar"))
 	if end.GetState() != apiv1.OperationState_OPERATION_STATE_SUCCEEDED || len(end.GetStages()) != 6 {
 		t.Fatalf("end should have three stages for each of the two tasks: %v", end)
 	}
@@ -501,7 +507,35 @@ func TestDumpOpts(t *testing.T) {
 	if own, err := ownCriuOpts([]string{"PATH=/bin"}); err != nil || own != nil {
 		t.Errorf("no options: %v %v", own, err)
 	}
+	if own, err := ownCriuOpts([]string{`CEDANA_CRIU_OPTS={"shell_job": true}`, `CEDANA_CRIU_OPTS={"file_locks": true}`}); err != nil || own.GetShellJob() || !own.GetFileLocks() {
+		t.Errorf("the image's and the container's: %v, %v", own, err)
+	}
+	for _, asked := range []string{`{"exec_cmd": ["sh"]}`, `{"configFile": "/x"}`, `{"file_locks": true, "root": "/"}`} {
+		if own, err := ownCriuOpts([]string{"CEDANA_CRIU_OPTS=" + asked}); err == nil {
+			t.Errorf("%s: taken as %v", asked, own)
+		}
+	}
 	if _, err := ownCriuOpts([]string{"CEDANA_CRIU_OPTS={"}); err == nil {
 		t.Error("invalid options were taken")
+	}
+}
+
+func TestKeepCA(t *testing.T) {
+	from, to := filepath.Join(t.TempDir(), "ca.crt"), filepath.Join(t.TempDir(), "etc", "cedana", "spoke-ca.crt")
+	if _, err := keepCA(from, to, nil); err == nil {
+		t.Error("kept a certificate there is not")
+	}
+	var kept []byte
+	for _, ca := range []string{"one", "one", "two"} {
+		if err := os.WriteFile(from, []byte(ca), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if kept, err = keepCA(from, to, kept); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(to); string(got) != ca {
+			t.Errorf("kept %q, want %q", got, ca)
+		}
 	}
 }

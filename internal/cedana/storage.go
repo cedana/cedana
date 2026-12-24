@@ -33,6 +33,10 @@ func (s *Server) DeletePath(ctx context.Context, req *daemon.DeletePathReq) (*da
 	if !strings.Contains(checkpointPath, "://") {
 		var err error
 		if checkpointPath, err = checkLocalCheckpoint(checkpointPath); err != nil {
+			// Gone already but for its manifest, which would have it listed again
+			if left := manifest.Path(checkpointPath); status.Code(err) == codes.NotFound && isManifest(left) {
+				os.Remove(left)
+			}
 			return nil, err
 		}
 	}

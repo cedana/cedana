@@ -49,7 +49,7 @@ source "${BATS_TEST_DIRNAME}"/../helpers/helm.bash
 source "${BATS_TEST_DIRNAME}"/../helpers/spoke.bash
 source "${BATS_TEST_DIRNAME}"/../helpers/cloud.bash
 
-# daemon.bash turns on GPU restore verification for the tests' own daemons. Here only the shim
+# daemon.bash turns on GPU restore verification for the tests' own daemons. Here only cedana-oci-runtime
 # (restores) would get it, through containerd's environment on K3s, and not the node's daemon
 # (dumps), so no checkpoint would have what it verifies against.
 unset CEDANA_GPU_VERIFY
