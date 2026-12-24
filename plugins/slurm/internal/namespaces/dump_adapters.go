@@ -97,6 +97,11 @@ func AddExternalNamespacesForDump(nsTypes ...configs.NamespaceType) types.Adapte
 // What was done is recorded in the dump, for InheritRecognizedNamespacesForRestore.
 func AddRecognizedExternalNamespacesForDump(next types.Dump) types.Dump {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (code func() <-chan int, err error) {
+		// Server.Freeze and Server.Unfreeze reuse pluginDumpMiddleware with no DumpFs
+		// and do not run CRIU or save namespace metadata.
+		if opts.DumpFs == nil {
+			return next(ctx, opts, resp, req)
+		}
 		pid := req.GetDetails().GetSlurm().GetPID()
 
 		recognized, err := RecognizeExternalNamespaces(pid, req.GetDetails().GetSlurm().GetJobID())
@@ -117,6 +122,10 @@ func AddRecognizedExternalNamespacesForDump(next types.Dump) types.Dump {
 
 		for _, ns := range recognized {
 			name := configs.NsName(ns.Type)
+			if opts.CRIU != nil && opts.CRIU.EntersNamespace(name) {
+				log.Debug().Str("ns", name).Msg("namespace entered by CRIU launcher; skipping external namespace registration")
+				continue
+			}
 
 			log := log.With().Str("holder", string(ns.Holder)).Str("path", ns.Path).Uint64("inode", ns.Inode).Logger()
 
@@ -151,9 +160,6 @@ func AddRecognizedExternalNamespacesForDump(next types.Dump) types.Dump {
 		}
 
 		if len(handled) > 0 {
-			if opts.DumpFs == nil {
-				return nil, status.Error(codes.FailedPrecondition, "dump filesystem is nil, cannot save external namespaces")
-			}
 			if err := saveExternalNamespaces(opts.DumpFs, handled); err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to save external namespaces to dump: %v", err)
 			}

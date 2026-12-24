@@ -1,5 +1,13 @@
 package config
 
+import (
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"syscall"
+)
+
 // XXX: Config file should have a version field to manage future changes to schema
 
 type (
@@ -51,6 +59,12 @@ type (
 		// Requires CAP_SYS_PTRACE,CAP_DAC_READ_SEARCH,CAP_CHECKPOINT_RESTORE on the cedana-slurm binary.
 		// Can also be set with CEDANA_SLURM_UNPRIVILEGED=1.
 		Unprivileged bool `json:"unprivileged" key:"unprivileged" yaml:"unprivileged" mapstructure:"unprivileged"`
+		// Apptainer enables Apptainer/Singularity checkpoint/restore in SLURM jobs when paired with
+		// ApptainerAllowChrootFallback in root-owned /etc/cedana/config.json (default false).
+		Apptainer *bool `json:"apptainer" key:"apptainer" yaml:"apptainer" mapstructure:"apptainer"`
+		// ApptainerAllowChrootFallback explicitly opts in to Wave 1 chroot-fallback Apptainer C/R
+		// in root-owned /etc/cedana/config.json (default false).
+		ApptainerAllowChrootFallback *bool `json:"apptainer_allow_chroot_fallback" key:"apptainer_allow_chroot_fallback" yaml:"apptainer_allow_chroot_fallback" mapstructure:"apptainer_allow_chroot_fallback"`
 		// DBHost is the hostname of the slurmdbd database server
 		DBHost string `json:"db_host" key:"db_host" yaml:"db_host" mapstructure:"db_host"`
 		// DBSocket is the socket path of the slurmdbd database server (if using UNIX socket connection)
@@ -227,3 +241,73 @@ type (
 		SockAddr string `json:"sock_addr" key:"sock_addr" yaml:"sock_addr" mapstructure:"sock_addr"`
 	}
 )
+
+var (
+	apptainerConfigPath     = filepath.Join(DIR_PATH, FILE_NAME+"."+FILE_TYPE)
+	apptainerConfigOwnerUID = uint32(0)
+)
+
+// SetApptainerConfigForTest overrides the fixed root-owned config path and expected
+// owner UID used by Slurm.ApptainerEnabled, returning a restore function.
+func SetApptainerConfigForTest(path string, ownerUID uint32) func() {
+	origPath, origUID := apptainerConfigPath, apptainerConfigOwnerUID
+	apptainerConfigPath = path
+	apptainerConfigOwnerUID = ownerUID
+	return func() {
+		apptainerConfigPath = origPath
+		apptainerConfigOwnerUID = origUID
+	}
+}
+
+// ApptainerEnabled reports whether the Wave 1 Apptainer integration is explicitly enabled
+// by the node administrator in the fixed root-owned /etc/cedana/config.json file (both
+// slurm.apptainer and slurm.apptainer_allow_chroot_fallback must be true).
+//
+// It intentionally reads /etc/cedana/config.json directly rather than Viper so environment
+// variables, --config-dir, CEDANA_CONFIG_DIR, and --config '<inline JSON>' cannot enable
+// Apptainer support.
+func (s Slurm) ApptainerEnabled() bool {
+	return readTrustedApptainerOptIn(apptainerConfigPath, apptainerConfigOwnerUID)
+}
+
+func readTrustedApptainerOptIn(path string, ownerUID uint32) bool {
+	dir := filepath.Dir(path)
+	var dirSt syscall.Stat_t
+	if err := syscall.Lstat(dir, &dirSt); err != nil {
+		return false
+	}
+	if (dirSt.Mode&syscall.S_IFMT) != syscall.S_IFDIR || dirSt.Uid != ownerUID || (dirSt.Mode&0o022) != 0 {
+		return false
+	}
+
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return false
+	}
+	if (st.Mode&syscall.S_IFMT) != syscall.S_IFREG || st.Uid != ownerUID || (st.Mode&0o022) != 0 {
+		return false
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	if err != nil {
+		return false
+	}
+	var parsed struct {
+		Slurm struct {
+			Apptainer                    *bool `json:"apptainer"`
+			ApptainerAllowChrootFallback *bool `json:"apptainer_allow_chroot_fallback"`
+		} `json:"slurm"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return false
+	}
+	return parsed.Slurm.Apptainer != nil && *parsed.Slurm.Apptainer &&
+		parsed.Slurm.ApptainerAllowChrootFallback != nil && *parsed.Slurm.ApptainerAllowChrootFallback
+}

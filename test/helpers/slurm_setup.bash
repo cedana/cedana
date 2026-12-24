@@ -962,6 +962,13 @@ install_cedana_in_slurm() {
     fi
 
     local bins=("$cedana_bin" "$criu_bin" "$cedana_slurm_bin" "$cedana_task_bin")
+    local helper_bin
+    for helper_bin in \
+        /usr/local/bin/cedana-apptainer-helper; do
+        if [ -f "$helper_bin" ]; then
+            bins+=("$helper_bin")
+        fi
+    done
     if [ "${GPU:-0}" = "1" ]; then
         # `cedana run -g` spawns this; libcedana-gpu.so alone is not enough.
         if [ ! -x /usr/local/bin/cedana-gpu-controller ]; then
@@ -1127,6 +1134,33 @@ EOF
 
     debug_log "Running cedana slurm setup --node-role worker on compute nodes..."
     for c in "${compute_containers[@]}"; do
+        # Wave 1 requires explicit root-owned 2-key opt-in in /etc/cedana/config.json
+        # BEFORE cedana slurm setup --node-role worker builds criu-bundle and installs
+        # libcedana-apptainer.so. Set CEDANA_SLURM_APPTAINER_OPT_IN=0 for non-opted legs.
+        if [ "${CEDANA_SLURM_APPTAINER_OPT_IN:-1}" = "1" ]; then
+            docker exec "$c" python3 -c '
+import json, os
+os.makedirs("/etc/cedana", mode=0o755, exist_ok=True)
+os.chmod("/etc/cedana", 0o755)
+p = "/etc/cedana/config.json"
+c = {}
+if os.path.isfile(p):
+    with open(p) as f:
+        c = json.load(f)
+s = c.setdefault("slurm", {})
+s["apptainer"] = True
+s["apptainer_allow_chroot_fallback"] = True
+tmp = p + ".tmp"
+with open(tmp, "w") as f:
+    json.dump(c, f, indent=2)
+os.chmod(tmp, 0o644)
+os.chown(tmp, 0, 0)
+os.replace(tmp, p)
+' || {
+                error_log "Failed to provision Wave 1 Apptainer opt-in config on $c"
+                return 1
+            }
+        fi
         docker exec \
             -e CEDANA_PLUGINS_BUILDS="local" \
             -e CEDANA_PLUGINS_LOCAL_SEARCH_PATH="/usr/local/lib:/usr/local/bin" \

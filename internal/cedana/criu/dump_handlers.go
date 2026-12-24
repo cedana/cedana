@@ -49,7 +49,7 @@ func Dump(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daem
 	if len(uids) == 0 || len(gids) == 0 {
 		return nil, status.Error(codes.Internal, "missing UIDs/GIDs in process state")
 	}
-	err = utils.ChownAll(criuOpts.GetImagesDir(), int(uids[0]), int(gids[0]))
+	err = utils.ChownTreeNoFollow(criuOpts.GetImagesDir(), int(uids[0]), int(gids[0]))
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to change ownership of dump directory: %v", err)
 	}
@@ -71,7 +71,9 @@ func Dump(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daem
 
 	// A signed checkpoint was given to root when it was signed, and stays root's
 	if config.Global.Checkpoint.SigningKey == "" {
-		utils.ChownAll(criuOpts.GetImagesDir(), int(uids[0]), int(gids[0]))
+		if err := utils.ChownTreeNoFollow(criuOpts.GetImagesDir(), int(uids[0]), int(gids[0])); err != nil {
+			log.Warn().Err(err).Msg("failed to change ownership of dump directory after the dump")
+		}
 	}
 
 	log.Info().Msg("CRIU dump complete")

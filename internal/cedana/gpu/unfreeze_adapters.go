@@ -28,6 +28,7 @@ func Unfreeze(gpus Manager) types.Adapter[types.Freeze] {
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to sync GPU manager: %v", err)
 			}
+			pid = controllerPID(ctx, gpus, pid)
 
 			if !gpus.IsAttached(pid) {
 				return next(ctx, opts, resp, req)

@@ -27,8 +27,9 @@ import (
 func GetSlurmJobForRestore(next types.Restore) types.Restore {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req *daemon.RestoreReq) (code func() <-chan int, err error) {
 		details := req.GetDetails().GetSlurm()
+		origPID := details.GetPID()
 		jid := details.GetJobID()
-		pid := details.GetPID()
+		pid := origPID
 		self := uint32(os.Getpid())
 		if pid == 0 {
 			if selfInJobCgroup(self, jid) {
@@ -78,7 +79,18 @@ func GetSlurmJobForRestore(next types.Restore) types.Restore {
 			details.PID = pid
 		}
 
-		return next(ctx, opts, resp, req)
+		code, err = next(ctx, opts, resp, req)
+		if details != nil {
+			if err != nil {
+				details.PID = origPID
+			} else {
+				// Do not persist a transient restore-time donor or explicit lookup PID into
+				// saved job details: ManageRestore tracks the live restored PID in State.PID,
+				// and a persisted stale PID would break subsequent managed dumps or restores.
+				details.PID = 0
+			}
+		}
+		return code, err
 	}
 }
 

@@ -139,6 +139,14 @@ func (m *ManagerSimple) IsAttached(pid uint32) bool {
 	return m.controllers.Find(pid) != nil
 }
 
+func (m *ManagerSimple) AttachedAncestor(pid uint32) (uint32, bool) {
+	controller := m.controllers.FindAncestor(pid)
+	if controller == nil {
+		return 0, false
+	}
+	return controller.AttachedPID, true
+}
+
 func (m *ManagerSimple) GetID(pid uint32) string {
 	controller := m.controllers.Find(pid)
 	if controller == nil {

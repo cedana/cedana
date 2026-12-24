@@ -819,12 +819,12 @@ jobs:
             echo "checkout_sha=${CHECKOUT_SHA}"
           } > "$ORIGIN_FILE"
 
-          BINARIES=(
+          REQUIRED_BINARIES=(
             "cedana-slurm"
             "spank_cedana.so"
             "cedana-slurm-task"
           )
-          for binary in "${BINARIES[@]}"; do
+          for binary in "${REQUIRED_BINARIES[@]}"; do
             # Retry: the propagator occasionally refuses a request (e.g. a 401), for no reason
             curl -fL --retry 5 --retry-all-errors --retry-delay 2 \
               "${CEDANA_URL}/plugins/download/${binary}?version=${PKG_VERSION}&arch=${ARCH}&build=${BUILD}" \
@@ -833,6 +833,41 @@ jobs:
             test -f "slurm/build/${binary}"
             test -s "slurm/build/${binary}"
           done
+
+          # Optional Apptainer companion helper group (all-or-none: both 200 or both 404).
+          OPTIONAL_APPTAINER_BINARIES=(
+            "cedana-apptainer-helper"
+            "libcedana-apptainer.so"
+          )
+          OPT_FOUND=0
+          OPT_MISSING=0
+          for binary in "${OPTIONAL_APPTAINER_BINARIES[@]}"; do
+            out="slurm/build/${binary}"
+            code=""
+            for attempt in 1 2 3 4 5; do
+              code=$(curl -sS -L -w '%{http_code}' -o "$out" \
+                "${CEDANA_URL}/plugins/download/${binary}?version=${PKG_VERSION}&arch=${ARCH}&build=${BUILD}" \
+                -H "Authorization: Bearer $CEDANA_AUTH_TOKEN" || echo "000")
+              if [ "$code" = "200" ] || [ "$code" = "404" ]; then
+                break
+              fi
+              sleep 2
+            done
+            if [ "$code" = "200" ] && [ -s "$out" ]; then
+              OPT_FOUND=$((OPT_FOUND + 1))
+            elif [ "$code" = "404" ]; then
+              rm -f "$out"
+              OPT_MISSING=$((OPT_MISSING + 1))
+            else
+              rm -f "$out"
+              echo "Error downloading optional Apptainer helper ${binary}: HTTP ${code}" >&2
+              exit 1
+            fi
+          done
+          if [ "$OPT_FOUND" -gt 0 ] && [ "$OPT_MISSING" -gt 0 ]; then
+            echo "Incomplete optional Apptainer helper group (${OPT_FOUND}/2 found, ${OPT_MISSING}/2 missing) for ${PKG_VERSION}" >&2
+            exit 1
+          fi
           echo "${VERSION_REF}" > slurm/slurm-version.txt
 
       - name: Upload slurm artifacts
