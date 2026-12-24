@@ -3,7 +3,9 @@ package cmd
 import (
 	"context"
 	"net/http"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/door"
@@ -44,5 +46,24 @@ func TestAskSpoke(t *testing.T) {
 	door.Transport.CloseIdleConnections()
 	if wait, reason := askSpoke(context.Background()); !wait || reason == "" {
 		t.Errorf("a door that does not answer: wait %v, %q", wait, reason)
+	}
+}
+
+// A node set up while the spoke was away starts over once the spoke lists its registry, not before.
+func TestAwaitSpoke(t *testing.T) {
+	defer func(d string) { config.Global.Door = d }(config.Global.Door)
+	var asked atomic.Int32
+	doortest.Serve(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if asked.Add(1) < 3 {
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	}))
+	if !awaitSpoke(t.Context(), time.Millisecond) || asked.Load() != 3 {
+		t.Errorf("asked %d times, want 3", asked.Load())
+	}
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	if awaitSpoke(ended, time.Hour) {
+		t.Error("the helper had ended")
 	}
 }
