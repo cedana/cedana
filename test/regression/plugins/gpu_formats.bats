@@ -30,11 +30,22 @@ setup_file() {
     if [ -z "$KEPT_CHECKPOINTS" ] && { ! env_exists AWS_ACCESS_KEY_ID || ! env_exists AWS_SECRET_ACCESS_KEY; }; then
         skip "AWS credentials not set"
     fi
+    setup_file_daemon
+}
+
+# A daemon cleans up what the controllers of killed containers leave
+setup() {
+    setup_daemon
 }
 
 teardown() {
     [ -z "$id" ] || runc delete --force "$id" 2>/dev/null || true
+    teardown_daemon
     check_gpu_signals
+}
+
+teardown_file() {
+    teardown_file_daemon
 }
 
 # s3 <key or ?query> [curl option...]
