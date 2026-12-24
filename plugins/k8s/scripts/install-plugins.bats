@@ -24,6 +24,14 @@ echo "libc.so.6 (libc6,x86-64) => /lib/x86_64-linux-gnu/libc.so.6"
 [ -e "$TMP/cuda-in-cache" ] && echo "libcuda.so.1 (libc6,x86-64) => /usr/lib/x86_64-linux-gnu/libcuda.so.1"
 exit 0
 FAKE
+    # chroot needs root: the fake one runs <root>/<command> on the host, and fails like the real
+    # one when the root does not have the command.
+    cat >"$TMP/bin/chroot" <<'FAKE'
+#!/bin/bash
+root="$1" cmd="$2"
+shift 2
+exec "$root$cmd" "$@"
+FAKE
     # sleep returns at once and counts its calls, so a wait of minutes takes no time.
     cat >"$TMP/bin/sleep" <<FAKE
 #!/bin/bash
@@ -31,7 +39,7 @@ echo x >>"$TMP/sleeps"
 [ -x "$TMP/on-sleep" ] && "$TMP/on-sleep"
 exit 0
 FAKE
-    chmod +x "$LDCONFIG" "$TMP/bin/sleep"
+    chmod +x "$LDCONFIG" "$TMP/bin/chroot" "$TMP/bin/sleep"
     export PATH="$TMP/bin:$PATH"
     unset CEDANA_GPU_DRIVER_WAIT_SECONDS
 }
@@ -43,6 +51,19 @@ teardown() {
 nvidia_pci() {
     mkdir -p "$PCI_DEVICES_DIR/0000:00:04.0"
     echo 0x10de >"$PCI_DEVICES_DIR/0000:00:04.0/vendor"
+}
+
+# driver_root makes a driver root whose linker cache lists libcuda.so.1 once
+# $NVIDIA_CHROOT_DIR/cuda-in-cache is there.
+driver_root() {
+    mkdir -p "$NVIDIA_CHROOT_DIR/sbin"
+    cat >"$NVIDIA_CHROOT_DIR/sbin/ldconfig" <<FAKE
+#!/bin/bash
+echo "libc.so.6 (libc6,x86-64) => /lib/x86_64-linux-gnu/libc.so.6"
+[ -e "$NVIDIA_CHROOT_DIR/cuda-in-cache" ] && echo "libcuda.so.1 (libc6,x86-64) => /usr/lib64/libcuda.so.1"
+exit 0
+FAKE
+    chmod +x "$NVIDIA_CHROOT_DIR/sbin/ldconfig"
 }
 
 sleeps() {
@@ -95,9 +116,23 @@ script_to_the_end() {
     touch "$TMP/cuda-in-cache"
     functions nvidia_driver_layout
     [ "$output" = ldconfig ]
-    mkdir -p "$NVIDIA_CHROOT_DIR"
+    driver_root
+    functions nvidia_driver_layout
+    [ "$output" = ldconfig ]
+    touch "$NVIDIA_CHROOT_DIR/cuda-in-cache"
     functions nvidia_driver_layout
     [ "$output" = chroot ]
+}
+
+@test "the layout is none while the driver root has no libcuda.so.1" {
+    mkdir -p "$NVIDIA_PROC_GPUS" "$NVIDIA_CHROOT_DIR"
+    functions nvidia_driver_layout
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+    driver_root
+    functions nvidia_driver_layout
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
 }
 
 @test "no wait with the variable unset or 0" {
@@ -117,10 +152,20 @@ script_to_the_end() {
 }
 
 @test "the wait ends when the GPU Operator's driver container comes late" {
-    on_third_sleep "mkdir -p '$NVIDIA_PROC_GPUS' '$NVIDIA_CHROOT_DIR'"
+    mkdir -p "$NVIDIA_PROC_GPUS"
+    driver_root
+    on_third_sleep "touch '$NVIDIA_CHROOT_DIR/cuda-in-cache'"
     CEDANA_GPU_DRIVER_WAIT_SECONDS=540 functions wait_for_nvidia_driver
     [ "$status" -eq 0 ]
     [ "$output" = "NVIDIA driver ready after 15s (chroot)" ]
+}
+
+@test "a driver root that never gets libcuda.so.1 times out" {
+    mkdir -p "$NVIDIA_PROC_GPUS" "$NVIDIA_CHROOT_DIR"
+    CEDANA_GPU_DRIVER_WAIT_SECONDS=20 functions wait_for_nvidia_driver
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"no driver with libcuda.so.1 after 20s"* ]]
+    [ "$(sleeps)" -eq 4 ]
 }
 
 @test "the wait ends when the driver libraries outside the linker cache come late" {

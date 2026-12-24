@@ -63,14 +63,17 @@ if [ "$CEDANA_PLUGINS_GPU_VERSION" != "none" ] && has_no_nvidia_pci; then
 fi
 
 # nvidia_driver_layout prints where the loaded NVIDIA driver keeps libcuda.so.1: "chroot"
-# ($NVIDIA_CHROOT_DIR, the GPU Operator's driver container), "ldconfig" (the linker cache of the
-# host) or "operator" ($NVIDIA_OPERATOR_LIBS, not in the linker cache yet). It returns 1 while the
-# driver or the library is not there.
+# (the linker cache of $NVIDIA_CHROOT_DIR, the GPU Operator's driver container), "ldconfig" (the
+# linker cache of the host) or "operator" ($NVIDIA_OPERATOR_LIBS, not in the linker cache yet). It
+# returns 1 while the driver or the library is not there.
 nvidia_driver_layout() {
     [ -d "$NVIDIA_PROC_GPUS" ] || return 1
-    if [ -d "$NVIDIA_CHROOT_DIR" ]; then
-        echo chroot
+    # The driver root is there before its driver container has installed the libraries: ask the
+    # linker cache of the root itself. It has no working ldconfig while it is unfinished.
     # grep reads all of its input: with -q, ldconfig gets a SIGPIPE and pipefail fails the check
+    if [ -d "$NVIDIA_CHROOT_DIR" ] &&
+        chroot "$NVIDIA_CHROOT_DIR" /sbin/ldconfig -p 2>/dev/null | grep libcuda.so.1 >/dev/null; then
+        echo chroot
     elif "$LDCONFIG" -p | grep libcuda.so.1 >/dev/null; then
         echo ldconfig
     elif [ -e "$NVIDIA_OPERATOR_LIBS/libcuda.so.1" ]; then
