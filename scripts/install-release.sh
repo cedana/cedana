@@ -231,9 +231,24 @@ for _ in $(seq 30); do
     [[ -S /run/cedana/door.sock ]] && break
     sleep 1
 done
+# release_of <plugin>: the version of a plugin released on its own that goes with this release, as Cedana
+# Cloud says, or nothing for the registry's latest. Cedana's own plugins are always of its release.
+release_of() {
+    case "$1" in
+        *@*) ;; # says itself
+        criu | criu/*) echo "${CEDANA_PLUGINS_CRIU_VERSION:-}" ;;
+        gpu | gpu/*) echo "${CEDANA_PLUGINS_GPU_VERSION:-}" ;;
+        streamer) echo "${CEDANA_PLUGINS_STREAMER_VERSION:-}" ;;
+        oci-runtime) echo "${CEDANA_PLUGINS_OCI_RUNTIME_VERSION:-}" ;;
+    esac
+}
+plugins=()
+for plugin in $CEDANA_PLUGINS; do
+    version=$(release_of "$plugin")
+    plugins+=("$plugin${version:+@$version}")
+done
 # Exact: an older plugin does not stay in place of one that could not be fetched
-# shellcheck disable=SC2086
-$APP_PATH plugin install --exact $CEDANA_PLUGINS
+$APP_PATH plugin install --exact "${plugins[@]}"
 rm -f "$PENDING"
 $APP_PATH machine setup
 # It says hello again, now with the daemon's components.

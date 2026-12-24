@@ -169,7 +169,7 @@ test-scripts: ## Run the tests of the install scripts
 	else \
 		$(MAKE) cedana && \
 		echo "Running in container $(DOCKER_TEST_IMAGE)..." && \
-		docker run --rm -t -v $(PWD):/src:ro $(DOCKER_TEST_IMAGE) make test-scripts ARGS=$(ARGS) ;\
+		docker run --rm -t -v $(PWD):/src:ro $(DOCKER_TEST_IMAGE) make test-scripts ARGS="$(ARGS)" ;\
 	fi
 
 test-regression: ## Run regression tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1], REPORT=<name>, DAEMON_MODE=[both|isolated|persistent])

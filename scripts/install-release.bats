@@ -69,9 +69,11 @@ teardown() {
     [ "$status" -ne 0 ]
     [[ "$output" == *"set CEDANA_ENROLLMENT_TOKEN"* ]]
     (umask 077 && printf cet_SECRET >/etc/cedana/enrollment-token)
-    run env -u CEDANA_ENROLLMENT_TOKEN PATH="$TMP/bin:$PATH" CEDANA_CHECKPOINT_DIR=cedana://box CEDANA_REMOTE_CONTROL=false bash "$SCRIPT"
+    run env -u CEDANA_ENROLLMENT_TOKEN PATH="$TMP/bin:$PATH" CEDANA_CHECKPOINT_DIR=cedana://box CEDANA_REMOTE_CONTROL=false \
+        CEDANA_PLUGINS="criu criu/cuda@v1 runc gpu" CEDANA_PLUGINS_CRIU_VERSION=v4.3 CEDANA_PLUGINS_GPU_VERSION=feat/x bash "$SCRIPT"
     echo "$output"
     [ "$status" -eq 0 ]
+    [ "$(cat "$TMP/installed")" = "plugin install --exact criu@v4.3 criu/cuda@v1 runc gpu@feat/x storage/cedana" ] # the release's
 
     # and keeps what the machine was installed with
     run env -u CEDANA_ENROLLMENT_TOKEN PATH="$TMP/bin:$PATH" bash "$SCRIPT"
