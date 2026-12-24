@@ -501,6 +501,9 @@ format: ## Format all code
 	@echo "Formatting code..."
 	$(GOCMD) fmt ./...
 
+docs-gen: cedana plugins ## Generate the reference pages in docs/ from the code
+	CEDANA_PLUGINS_LIB_DIR=$(OUT_DIR) $(OUT_DIR)/$(BINARY) docs-gen
+
 spacing=24
 help:  ## Display this help
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage:\033[36m\033[0m\n"} /^[a-zA-Z1-9_-]+:.*?##/ { printf "  \033[34m%-$(spacing)s\033[0m %s\n", $$1, $$2 } /^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) } ' $(MAKEFILE_LIST)

@@ -24,46 +24,46 @@ func TestWithoutDoor(t *testing.T) {
 
 	file := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "" {
-			t.Error("the credential was sent on to where a file is")
+			t.Error("the access key was sent on to where a file is")
 		}
 		io.WriteString(w, "a file")
 	}))
 	defer file.Close()
 
-	enrolled := ""                  // the token last enrolled with
-	machines := map[string]string{} // the token each id is registered with
-	var calls []string
+	keys := map[string]bool{} // that work
+	approved, refused, calls := false, false, 0
 	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls = append(calls, r.URL.Path)
-		var in struct{ EnrollmentToken, ClusterID, Kind string }
-		switch r.URL.Path {
-		case "/v1/clusters:enroll":
-			_ = json.NewDecoder(r.Body).Decode(&in)
-			if in.ClusterID == "" || in.Kind != "standalone" {
-				t.Errorf("enrolled as %+v", in)
+		calls++
+		key := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if key != "" && !keys[key] {
+			w.WriteHeader(http.StatusUnauthorized)
+			io.WriteString(w, `{"code": 16, "message": "the access key is not valid"}`)
+			return
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "POST /v1/logins":
+			var in struct{ Machine string }
+			if _ = json.NewDecoder(r.Body).Decode(&in); in.Machine == "" {
+				t.Error("the login names no machine")
 			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": "BCDF-GHJK", "secret": "clg_1", "expiresAt": time.Now().Add(10 * time.Minute)})
+		case "POST /v1/logins:finish":
 			switch {
-			case in.EnrollmentToken == "wrong":
-				w.WriteHeader(http.StatusUnauthorized)
-				io.WriteString(w, `{"code": 16, "message": "the enrollment token is not valid or has expired"}`)
-			case machines[in.ClusterID] != "" && machines[in.ClusterID] != in.EnrollmentToken:
-				w.WriteHeader(http.StatusForbidden)
-				io.WriteString(w, `{"code": 7, "message": "already enrolled with another token"}`)
+			case refused:
+				io.WriteString(w, `{"state": "refused"}`)
+			case approved:
+				keys["cak_approved"] = true
+				io.WriteString(w, `{"state": "approved", "key": {"key": {"kind": "machine", "secret": "cak_approved"}, "organization": {"name": "Acme", "capabilities": ["gpu"]}}}`)
 			default:
-				enrolled = in.EnrollmentToken
-				machines[in.ClusterID] = enrolled
-				_ = json.NewEncoder(w).Encode(map[string]any{"token": "credential of " + enrolled, "expiresAt": time.Now().Add(720 * time.Hour), "capabilities": []string{"gpu"}})
+				approved = true // before the next time it asks
+				io.WriteString(w, `{"state": "waiting"}`)
 			}
-		case "/v1/clusters:deregister":
-			_ = json.NewDecoder(r.Body).Decode(&in)
-			if machines[in.ClusterID] == in.EnrollmentToken {
-				delete(machines, in.ClusterID)
-			}
+		case "GET /v1/access-key":
+			io.WriteString(w, `{"key": {"kind": "machine"}, "organization": {"name": "Acme"}}`)
+		case "DELETE /v1/access-key":
+			delete(keys, key)
 			io.WriteString(w, "{}")
-		case "/v1/registry/binaries/criu/file":
-			if got := r.Header.Get("Authorization"); got != "Bearer credential of "+enrolled {
-				t.Errorf("asked with %q", got)
-			}
+		case "GET /v1/registry/binaries/criu/file":
 			http.Redirect(w, r, file.URL, http.StatusFound)
 		default:
 			t.Errorf("Cedana Cloud was asked for %s", r.URL.Path)
@@ -73,7 +73,7 @@ func TestWithoutDoor(t *testing.T) {
 
 	config.Global.Door = filepath.Join(t.TempDir(), "door.sock")
 	config.Global.CloudURL = cloud.URL + "/"
-	config.Global.Token = ""
+	config.Global.AccessKey = ""
 	client := &http.Client{Transport: Transport}
 	get := func(path string) (string, error) {
 		resp, err := client.Get(URL + path)
@@ -86,47 +86,51 @@ func TestWithoutDoor(t *testing.T) {
 	}
 
 	const binary = "/v1/registry/binaries/criu/file?version=v1"
-	if _, err := get(binary); !errors.As(err, new(*NoLoginError)) || len(calls) > 0 {
-		t.Errorf("without a login: %v, %v", err, calls)
+	if _, err := get(binary); !errors.As(err, new(*NoLoginError)) || calls > 0 {
+		t.Errorf("without a login: %v, %d calls", err, calls)
 	}
 
-	// A token that is refused leaves the machine as it was
-	if _, err := login.Login(t.Context(), "wrong"); err == nil || !strings.Contains(err.Error(), "not valid") || config.Global.Token != "" {
-		t.Errorf("a wrong token: %v, kept %q", err, config.Global.Token)
+	pending, err := login.Start(t.Context())
+	if err != nil {
+		t.Fatal(err)
 	}
-	credential, err := login.Login(t.Context(), "one")
-	if err != nil || len(credential.Capabilities) != 1 {
-		t.Fatalf("login: %v, %v", credential, err)
-	}
-	config.Global.Token = "" // as in a daemon that started before the login
-	for range 2 {
-		if body, err := get(binary); err != nil || body != "a file" {
-			t.Errorf("with a login: %q, %v", body, err)
+	for address, want := range map[string]string{
+		"acme.cedana.ai": "https://acme.cedana.ai/approve?code=BCDF-GHJK", "http://ui.local:3000/clusters/x": "http://ui.local:3000/approve?code=BCDF-GHJK", "acme": "", "": "",
+	} {
+		if got, err := pending.URL(address); got != want || (err == nil) != (want != "") {
+			t.Errorf("where to approve a login at %q: %q, %v", address, got, err)
 		}
 	}
-	if n := strings.Count(strings.Join(calls, " "), "enroll"); n != 3 { // wrong, one, and one credential for both files
-		t.Errorf("enrolled %d times: %v", n, calls)
+	key, err := pending.Wait(t.Context())
+	if err != nil || key.Organization.Name != "Acme" || key.Key.Secret != "cak_approved" {
+		t.Fatalf("an approved login: %+v, %v", key, err)
 	}
-
-	// Another token takes the place of the first
-	if _, err := login.Login(t.Context(), "two"); err != nil || len(machines) != 1 || enrolled != "two" || config.Global.Token != "two" {
-		t.Errorf("another token: %v, registered %v, kept %q", err, machines, config.Global.Token)
+	if err := login.Keep(t.Context(), key.Key.Secret); err != nil {
+		t.Fatal(err)
 	}
+	config.Global.AccessKey = "" // as in a daemon that started before the login
 	if body, err := get(binary); err != nil || body != "a file" {
-		t.Errorf("with the other login: %q, %v", body, err)
+		t.Errorf("with a login: %q, %v", body, err)
 	}
 
-	// A machine that lost its config logs in anew
-	config.Global.Token = ""
-	if _, err := login.Login(t.Context(), "three"); err != nil || config.Global.Token != "three" {
-		t.Errorf("without the login it had: %v, kept %q", err, config.Global.Token)
+	// Another key takes the place of the first, which works no longer
+	keys["cak_two"] = true
+	if err := login.Keep(t.Context(), "cak_two"); err != nil || keys["cak_approved"] || config.AccessKey() != "cak_two" {
+		t.Errorf("another key: %v, those that work %v, kept %q", err, keys, config.AccessKey())
 	}
-
+	if Usable() {
+		t.Error("a machine with a login waits for a door")
+	}
 	// Logs and traces are the spoke's, and there is none
 	if _, err := get("/otlp/v1/logs"); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("logs: %v", err)
 	}
-	if Usable() {
-		t.Error("a machine with a login waits for a door")
+
+	if still, err := login.Logout(t.Context()); still != nil || err != nil || len(keys) != 0 || config.AccessKey() != "" {
+		t.Errorf("logged out: %v, %v, those that work %v, kept %q", still, err, keys, config.AccessKey())
+	}
+	refused = true
+	if _, err := pending.Wait(t.Context()); err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Errorf("a refused login: %v", err)
 	}
 }

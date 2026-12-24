@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-1. A connection to a spoke, which released plugins come through (see [authentication](../get-started/authentication.md)): on Kubernetes the chart sets it, on SLURM and a single machine the helper.
+1. A machine that can install plugins: a node of a cluster, or one that is logged in (see [authentication](../get-started/authentication.md)).
 2. Install the **podman** plugin with `sudo cedana plugin install podman`.
 3. Install the **oci-runtime** plugin with `sudo cedana plugin install oci-runtime`. This is the OCI runtime podman uses for containers run or restored by Cedana (see [How it works](#how-it-works)).
 4. Install the lower-level plugin for podman's OCI runtime (see [Supported runtimes](#supported-runtimes)):

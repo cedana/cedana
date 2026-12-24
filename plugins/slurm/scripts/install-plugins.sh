@@ -100,8 +100,9 @@ else
     PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE streamer"
 fi
 
-# A login node only runs sbatch, which loads spank_cedana.so from slurm/wlm
-if [ "${CEDANA_SLURM_NODE_ROLE:-}" = "login" ]; then
+# A login node only runs sbatch, which loads spank_cedana.so from slurm/wlm. Not the spoke's: compute
+# nodes that share its /usr/local use what is installed there.
+if [ "${CEDANA_SLURM_NODE_ROLE:-}" = "login" ] && [ ! -e /etc/systemd/system/cedana-spoke.service ]; then
     PLUGINS="slurm/wlm@$CEDANA_PLUGINS_SLURM_WLM_VERSION"
     PLUGINS_TO_REMOVE=""
 fi
@@ -146,7 +147,7 @@ fi
 ##########################
 
 if [ -z "${CEDANA_SLURM_NODE_ROLE:-}" ]; then
-    echo "Error: CEDANA_SLURM_NODE_ROLE must be set to controller, worker or login" >&2
+    echo "Error: CEDANA_SLURM_NODE_ROLE must be set to worker or login" >&2
     exit 1
 fi
 

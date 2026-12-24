@@ -53,7 +53,7 @@ _apply_plugstack() {
 
 # Run cedana-slurm setup on the controller, which rewrites the plugin's line in plugstack.conf
 _run_setup() {
-    docker exec "$SLURM_CONTROLLER_CONTAINER" cedana-slurm setup --node-role controller >&"${OUTPUT_FD}" 2>&1 || {
+    docker exec "$SLURM_CONTROLLER_CONTAINER" cedana-slurm setup --node-role worker >&"${OUTPUT_FD}" 2>&1 || {
         error_log "cedana-slurm setup failed on $SLURM_CONTROLLER_CONTAINER"
         return 1
     }

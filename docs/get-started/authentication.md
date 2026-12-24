@@ -1,6 +1,6 @@
 ## Authentication
 
-`cedana` runs either as part of a cluster, or [by itself](#cedana-by-itself) on a machine. A cluster has one Cedana credential, and its spoke holds it. The daemon on each node reaches Cedana through the spoke, which serves it plugins and keeps its telemetry. Two things go directly between a node and Cedana: a Kubernetes node pulls Cedana's images from `registry.cedana.ai`, and with [Cedana Storage](../guides/storage/cedana.md) a node uploads and downloads checkpoints over short-lived links the spoke gets it.
+`cedana` runs either as part of a cluster, or [by itself](#cedana-by-itself) on a machine. A cluster has one Cedana credential, and its spoke holds it. The daemon on each node reaches Cedana through the spoke, which serves it plugins and keeps its telemetry. Two things go directly between a node and Cedana: a Kubernetes node pulls Cedana's images from `cloud.cedana.ai`, and with [Cedana Storage](../guides/storage/cedana.md) a node uploads and downloads checkpoints over short-lived links the spoke gets it.
 
 #### Kubernetes
 
@@ -25,12 +25,16 @@ Who you are on the machine is your Unix user. `cedana machine session` asks the 
 
 #### Cedana by itself
 
-`cedana` needs no account to checkpoint and restore. To install plugins from the online registry, or to use [Cedana Storage](../guides/storage/cedana.md), log the machine in with a token from the Cedana UI ("Add a cluster or machine"):
+`cedana` needs no account to checkpoint and restore. To install plugins from the online registry, or to use [Cedana Storage](../guides/storage/cedana.md), log the machine in, with the address of your organization's Cedana UI:
 
 ```sh
-sudo cedana login <token>
+sudo cedana login acme.cedana.ai
 ```
 
-A token is for one machine, and is good for 7 days until it is used. The login is the only thing kept, as `token` in `/etc/cedana/config.json`, which only root can read from then on, so use `sudo` for the `cedana plugin` commands. Logging in with another token replaces it. An admin can remove the machine in the Cedana UI.
+It shows a link and a code. Open the link on any device, sign in, check that the code is the same, and approve it. The machine then has an **access key** of its own. The key is all that is kept, as `access_key` in `/etc/cedana/config.json`, which only root can read from then on, so use `sudo` for the `cedana plugin` commands. It works for as long as the machine uses it, and ends after 90 days without use.
+
+`sudo cedana logout` removes it. So does removing it in the UI, in Settings under **Access keys**. The machine keeps the plugins it has.
+
+Where nobody can approve a login, such as in CI or an image build, create an access key for a machine in the UI. Pass it as the environment variable `CEDANA_ACCESS_KEY`, which needs no login, or keep it on the machine with `sudo cedana login --with-key`, which reads it from standard input.
 
 A machine that is in a cluster needs no login: its Cedana helper opens the socket `/run/cedana/door.sock`, which only root can open, and `cedana` reaches the spoke through that. There is no URL and no token to set there.

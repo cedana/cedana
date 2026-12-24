@@ -283,13 +283,13 @@ var pluginFeaturesCmd = &cobra.Command{
 		}
 
 		if len(list) == 0 {
-			fmt.Println("No plugins available")
+			fmt.Fprintln(cmd.OutOrStdout(), "No plugins available")
 			return nil
 		}
 
 		tableWriter := table.NewWriter()
 		tableWriter.SetStyle(style.TableStyle)
-		tableWriter.SetOutputMirror(os.Stdout)
+		tableWriter.SetOutputMirror(cmd.OutOrStdout())
 		tableWriter.SetStyle(style.TableStyle)
 		columnConfigs := []table.ColumnConfig{
 			{
@@ -370,20 +370,20 @@ var pluginFeaturesCmd = &cobra.Command{
 			tableWriter.AppendRow(featureRow(manager, features.HealthChecks, pluginNames, &errs))
 
 			tableWriter.Render()
-			fmt.Println()
-			fmt.Println(featureLegend())
+			fmt.Fprintln(cmd.OutOrStdout())
+			fmt.Fprintln(cmd.OutOrStdout(), featureLegend())
 		}
 
 		if len(externalPlugins) > 0 {
-			fmt.Printf("Not showing external plugins: %s\n", utils.StrList(externalPlugins))
+			fmt.Fprintf(cmd.OutOrStdout(), "Not showing external plugins: %s\n", utils.StrList(externalPlugins))
 		}
 
 		showErrors, _ := cmd.Flags().GetBool(flags.ErrorsFlag.Full)
 
 		if showErrors && len(errs) > 0 {
-			fmt.Println()
+			fmt.Fprintln(cmd.OutOrStdout())
 			for _, err := range errs {
-				fmt.Println(style.NegativeColors.Sprint(err))
+				fmt.Fprintln(cmd.OutOrStdout(), style.NegativeColors.Sprint(err))
 			}
 			return fmt.Errorf("found %d issue(s), try updating", len(errs))
 		}

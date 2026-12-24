@@ -5,7 +5,7 @@ Plugins extend the support of Cedana's checkpoint/restore to various container r
 ## Online registry
 
 {% hint style="success" %}
-Released plugins come from Cedana's registry. On a machine that is in no cluster, log in first with `sudo cedana login <token>` (see [authentication](authentication.md#cedana-by-itself)). Run `cedana plugin list` with `sudo`: only root can reach the registry.
+Released plugins come from Cedana's registry. On a machine that is in no cluster, log in first with `sudo cedana login` (see [authentication](authentication.md#cedana-by-itself)). Run `cedana plugin list` with `sudo`: only root can reach the registry.
 {% endhint %}
 
 You can list all available plugins with:
@@ -55,7 +55,7 @@ Most plugins are open to every organization, `criu` and its `criu/cuda` included
 | `kubernetes` | `k8s` |
 | `slurm` | `slurm`, `slurm/wlm`, `slurm/tests` |
 
-An install leaves out a plugin your agreement does not include, says so, and installs the others. Plugins already installed keep working if the agreement changes.
+An install leaves out a plugin your agreement does not include, says so, and installs the others. The next install or upgrade adds it once your agreement does. Until then `cedana check` lists it as `plugins.not-entitled`. Plugins already installed keep working if the agreement changes.
 
 ## Locally built plugins
 
@@ -90,8 +90,6 @@ Once a plugin appears in the list, you can install it with:
 ```sh
 sudo cedana plugin install <plugin>@<version> <plugin> ...
 ```
-
-The registry offers each organization what its agreement with Cedana includes. An install of several plugins leaves out a `gpu` plugin the organization isn't entitled to, with a notice, and installs the others; the next install or upgrade adds it once your organization is entitled to it. Until then `cedana check` lists it as `plugins.not-entitled`.
 
 ### Upgrading the GPU plugin
 

@@ -3,46 +3,46 @@
 Run `cedana features` (shorthand for `cedana plugin features`) to see the features currently supported by each plugin.
 
 ```
-                    FEATURE  CLOUD-HYPERVISOR  RUNC  CRUN  CONTAINERD  PODMAN  CRIO  KATA  STORAGE/CEDANA  STORAGE/S3  STORAGE/CSX  K8S  SLURM  
-               Dump command          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     ✔    
-            Restore command          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     ✔    
-                Run command          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •    
-             Manage command          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •    
-             Freeze command          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •    
-           Unfreeze command          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •    
-              Query command          •           ✔     ✔        ✔         ✔      •     •          •             •           •        ✔     •    
-          Helper command(s)          •           •     •        •         •      •     •          •             •           •        ✔     ✔    
-                                                                                                                       
-            Dump middleware          •           ✔     ✔        ✔         ✔      ✔     •          •             •           •        •     ✔    
-               Dump handler          •           •     •        •         •      •     •          •             •           •        •     •    
-         Dump VM middleware          ✔           •     •        •         •      •     ✔          •             •           •        •     •    
-            Dump VM handler          ✔           •     •        •         •      •     •          •             •           •        •     •    
-         Restore middleware          •           ✔     ✔        ✔         ✔      ✔     •          •             •           •        •     ✔    
-  Restore middleware (late)          •           ✔     ✔        •         •      •     •          •             •           •        •     •    
-            Restore handler          •           •     •        ✔         ✔      •     •          •             •           •        •     •    
-      Restore VM middleware          ✔           •     •        •         •      •     ✔          •             •           •        •     •    
-         Restore VM handler          ✔           •     •        •         •      •     •          •             •           •        •     •    
-             Freeze handler          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     ✔    
-           Unfreeze handler          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     ✔    
-                                                                                                                       
-                Run handler          •           ✔     ✔        ✔         ✔      ✔     •          •             •           •        •     •    
-             Run middleware          •           ✔     ✔        ✔         ✔      ✔     •          •             •           •        •     •    
-      Run middleware (late)          •           •     •        •         •      •     •          •             •           •        •     •    
-             Manage handler          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •    
-         Custom kill signal          •           ✔     ✔        ✔         ✔      •     ✔          •             •           •        •     •    
-             Custom cleanup          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •    
-Support for serverless mode          •           ✔     ✔        •         •      •     •          •             •           •        •     ✔    
-                                                                                                                       
-           GPU interception          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •    
-   GPU interception restore          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •    
-                GPU tracing          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •    
-        GPU tracing restore          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •    
-                                                                                                                       
-         Checkpoint storage          •           •     •        •         •      •     •          ✔             ✔           ✔        •     •    
-                                                                                                                       
-              Query handler          •           ✔     ✔        ✔         ✔      •     •          •             •           •        ✔     •    
-                                                                                                                       
-              Health checks          •           ✔     ✔        ✔         ✔      •     ✔          ✔             ✔           •        •     •    
+                    FEATURE  CLOUD-HYPERVISOR  RUNC  CRUN  CONTAINERD  PODMAN  CRIO  KATA  STORAGE/CEDANA  STORAGE/S3  STORAGE/CSX  K8S  SLURM
+               Dump command          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     ✔
+            Restore command          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     ✔
+                Run command          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •
+             Manage command          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •
+             Freeze command          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •
+           Unfreeze command          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •
+              Query command          •           ✔     ✔        ✔         ✔      •     •          •             •           •        ✔     •
+          Helper command(s)          •           •     •        •         •      •     •          •             •           •        ✔     ✔
+
+            Dump middleware          •           ✔     ✔        ✔         ✔      ✔     •          •             •           •        •     ✔
+               Dump handler          •           •     •        •         •      •     •          •             •           •        •     •
+         Dump VM middleware          ✔           •     •        •         •      •     ✔          •             •           •        •     •
+            Dump VM handler          ✔           •     •        •         •      •     •          •             •           •        •     •
+         Restore middleware          •           ✔     ✔        ✔         ✔      ✔     •          •             •           •        •     ✔
+  Restore middleware (late)          •           ✔     ✔        •         •      •     •          •             •           •        •     •
+            Restore handler          •           •     •        ✔         ✔      •     •          •             •           •        •     •
+      Restore VM middleware          ✔           •     •        •         •      •     ✔          •             •           •        •     •
+         Restore VM handler          ✔           •     •        •         •      •     •          •             •           •        •     •
+             Freeze handler          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     ✔
+           Unfreeze handler          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     ✔
+
+                Run handler          •           ✔     ✔        ✔         ✔      ✔     •          •             •           •        •     •
+             Run middleware          •           ✔     ✔        ✔         ✔      ✔     •          •             •           •        •     •
+      Run middleware (late)          •           •     •        •         •      •     •          •             •           •        •     •
+             Manage handler          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •
+         Custom kill signal          •           ✔     ✔        ✔         ✔      •     ✔          •             •           •        •     •
+             Custom cleanup          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •
+Support for serverless mode          •           ✔     ✔        •         •      •     •          •             •           •        •     ✔
+
+           GPU interception          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •
+   GPU interception restore          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •
+                GPU tracing          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •
+        GPU tracing restore          •           ✔     ✔        ✔         ✔      •     •          •             •           •        •     •
+
+         Checkpoint storage          •           •     •        •         •      •     •          ✔             ✔           ✔        •     •
+
+              Query handler          •           ✔     ✔        ✔         ✔      •     •          •             •           •        ✔     •
+
+              Health checks          •           ✔     ✔        ✔         ✔      •     ✔          ✔             ✔           •        •     •
 
 ✔ = implemented, • = unimplemented, — = not installed, ✖ = incompatible
 Not showing external plugins: criu, criu/cuda, criu/nvidia-dev, criu/infiniband, gpu, gpu/tracer, streamer, oci-runtime, slurm/wlm, slurm/tests, csx

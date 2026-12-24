@@ -289,6 +289,7 @@ setup_slurm_cluster() {
 slurm_cluster_name: cedana_test_cluster
 slurm_accounting_enabled: false
 nfs_shared_install: ${SLURM_SHARED_INSTALL:-true}
+cedana_install: false # install_cedana_in_slurm and the installer's tests do it
 EOF
 
     # SLURM is built from source by the ansible role, and the SPANK ABI is
@@ -922,9 +923,8 @@ install_cedana_in_slurm() {
         }
     done
 
-    # NFS root_squash: writes to /usr/local/{bin,lib}, /etc/slurm, and
-    # /usr/lib/slurm must happen on the controller; compute nodes inherit
-    # via NFS.
+    # NFS root_squash: writes to /usr/local/{bin,lib} must happen on the
+    # controller; compute nodes inherit via NFS.
 
     debug_log "Locating cedana + criu binaries on host..."
     local cedana_bin criu_bin
@@ -1098,10 +1098,10 @@ EOF
     # The spoke first: every node's helper connects to it, and fetches its CA from it.
     start_slurm_spoke || return 1
 
-    # As install-release.sh does: config slurm.spoke, then the helper, then setup. Login nodes after
-    # the controller and the workers: the plugin directory is shared.
+    # As install-release.sh does: config slurm.spoke, then the helper, then setup. The controller runs
+    # slurmd too, so it is a worker like the others.
     debug_log "Setting up Cedana on every node (spoke $(slurm_spoke_address))..."
-    _setup_cedana_on_node "$SLURM_CONTROLLER_CONTAINER" controller || return 1
+    _setup_cedana_on_node "$SLURM_CONTROLLER_CONTAINER" worker || return 1
     for c in "${compute_containers[@]}"; do
         _setup_cedana_on_node "$c" worker || return 1
     done
@@ -1167,7 +1167,7 @@ SETUP_EOF
     _sync_slurm_conf || return 1
 
     # _sync_slurm_conf copied the controller's plugstack.conf over each compute node's own: the
-    # same line, since the plugin directory is the same path everywhere.
+    # same line, since the plugin has the same path everywhere.
     # The engine's config takes 0/1 for slurm.unprivileged; setup writes true/false on the line.
     local want_arg="unprivileged=false"
     case "${CEDANA_SLURM_UNPRIVILEGED:-0}" in 1 | true) want_arg="unprivileged=true" ;; esac
@@ -1175,9 +1175,7 @@ SETUP_EOF
     for c in "${compute_containers[@]}"; do
         docker exec -e WANT_ARG="$want_arg" "$c" bash -c '
             set -euo pipefail
-            PLUGIN_DIR=$(scontrol show config 2>/dev/null | awk "/^PluginDir[[:space:]]*=/{print \$NF}" || true)
-            PLUGIN_DIR="${PLUGIN_DIR:-/usr/lib/slurm}"
-            test -f "${PLUGIN_DIR}/spank_cedana.so" || { echo "missing ${PLUGIN_DIR}/spank_cedana.so"; exit 1; }
+            test -f /usr/libexec/cedana/spank_cedana.so || { echo "missing /usr/libexec/cedana/spank_cedana.so"; exit 1; }
             grep -qE "^[[:space:]]*required[[:space:]]+[^[:space:]]*/spank_cedana\.so[[:space:]]+${WANT_ARG}([[:space:]]|$)" /etc/slurm/plugstack.conf ||
                 { echo "no spank_cedana.so line with ${WANT_ARG} in /etc/slurm/plugstack.conf"; exit 1; }
             caps=$(getcap /usr/libexec/cedana/cedana-slurm-task 2>/dev/null || true)
@@ -1191,7 +1189,7 @@ SETUP_EOF
             {
                 error_log "Cedana plugin check failed on $c"
                 docker exec "$c" findmnt -t nfs4 --noheadings 2>/dev/null || true
-                docker exec "$c" ls -la /usr/lib/slurm /etc/slurm /usr/libexec/cedana 2>/dev/null || true
+                docker exec "$c" ls -la /etc/slurm /usr/libexec/cedana 2>/dev/null || true
                 return 1
             }
     done
