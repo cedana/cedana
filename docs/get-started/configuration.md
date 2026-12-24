@@ -121,7 +121,7 @@ For the nodes of a SLURM cluster, where the installer writes most of it.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `slurm.unprivileged`<br>`CEDANA_SLURM_UNPRIVILEGED` | `false` | Runs each job's monitor as the job's user, with only the capabilities `CAP_SYS_PTRACE` and `CAP_CHECKPOINT_RESTORE`. When `false`, the monitor is root and the checkpoint is given to the job's user, so the storage must let root write and change ownership. `cedana-slurm setup` writes it on the SPANK plugin's line in `plugstack.conf`. |
-| `slurm.spoke`<br>`CEDANA_SLURM_SPOKE` |  | The gRPC address (`<host>:<port>`) of the cluster's spoke, which runs on the `slurmctld` node |
+| `slurm.spoke`<br>`CEDANA_SLURM_SPOKE` |  | The gRPC address (`<host>:<port>`) of the cluster's spoke |
 | `slurm.spoke_ca`<br>`CEDANA_SLURM_SPOKE_CA` | `/etc/cedana/spoke-ca.crt` | The path of the CA certificate that signed the spoke's. The helper fetches it from the spoke, and trusts it once MUNGE says the spoke's root vouched for it. |
 | `slurm.spoke_api_port`<br>`CEDANA_SLURM_SPOKE_API_PORT` | `8090` | The port of the spoke's API (HTTPS, on the same host), which serves its CA |
 | `slurm.spoke_door_port`<br>`CEDANA_SLURM_SPOKE_DOOR_PORT` | `8443` | The port the spoke serves the registry, storage, telemetry and declarative restore on (HTTPS, on the same host) |

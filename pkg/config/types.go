@@ -67,8 +67,7 @@ type (
 		// job's user, so the storage must let root write and change ownership. `cedana-slurm setup` writes it
 		// on the SPANK plugin's line in `plugstack.conf`
 		Unprivileged bool `json:"unprivileged" key:"unprivileged" yaml:"unprivileged" mapstructure:"unprivileged"`
-		// Spoke is the gRPC address (`<host>:<port>`) of the cluster's spoke, which runs on the `slurmctld`
-		// node
+		// Spoke is the gRPC address (`<host>:<port>`) of the cluster's spoke
 		Spoke string `json:"spoke" key:"spoke" yaml:"spoke" mapstructure:"spoke"`
 		// SpokeCA is the path of the CA certificate that signed the spoke's. The helper fetches it from the
 		// spoke, and trusts it once MUNGE says the spoke's root vouched for it
