@@ -1057,13 +1057,15 @@ func (c *controller) WaitForHealthCheck(ctx context.Context, req *gpu.HealthChec
 /// HELPERS ///
 ///////////////
 
+// EnsureLogDir makes the directory for the logs of a controller and of the job it serves,
+// for the job's user and group alone: the logs name the job's files and libraries.
 func EnsureLogDir(id string, uid, gid uint32) (string, error) {
 	dir := fmt.Sprintf(LOG_DIR_FORMATTER, config.Global.GPU.LogDir, id)
-	err := os.MkdirAll(dir, 0o755)
+	err := os.MkdirAll(dir, 0o750)
 	if err != nil {
 		return "", err
 	}
-	if err := os.Chmod(dir, 0o755); err != nil {
+	if err := os.Chmod(dir, 0o750); err != nil {
 		return "", err
 	}
 	return dir, os.Chown(dir, int(uid), int(gid))
