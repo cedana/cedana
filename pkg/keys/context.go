@@ -50,4 +50,8 @@ const (
 	// plugin's GPU interception). Sent to the GPU controller on attach, which confines the
 	// container's GPU workers to them.
 	GPU_RUN_DEVICE_MINORS_CONTEXT_KEY
+	// A func(uid, gid uint32) error that gives the GPU controller's shared memory to one user and
+	// group alone. Set by the GPU adapters, called by a plugin that knows which user every
+	// process of the job runs as (see the runc plugin's GPU interception).
+	GPU_SHARE_WITH_USER_CONTEXT_KEY
 )

@@ -67,6 +67,9 @@ func Attach(gpus Manager) types.Adapter[types.Run] {
 				return nil, status.Errorf(codes.Internal, "failed to give the GPU controller's shared memory to the job: %v", err)
 			}
 			ctx = context.WithValue(ctx, keys.GPU_ID_CONTEXT_KEY, id)
+			ctx = context.WithValue(ctx, keys.GPU_SHARE_WITH_USER_CONTEXT_KEY, func(uid, gid uint32) error {
+				return ShareWithUser(id, uid, gid)
+			})
 
 			code, err = next(ctx, opts, resp, req)
 			if err != nil {

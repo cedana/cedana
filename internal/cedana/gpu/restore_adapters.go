@@ -80,6 +80,9 @@ func Restore(gpus Manager) types.Adapter[types.Restore] {
 				return nil, status.Errorf(codes.Internal, "failed to give the GPU controller's shared memory to the job: %v", err)
 			}
 			ctx = context.WithValue(ctx, keys.GPU_ID_CONTEXT_KEY, id)
+			ctx = context.WithValue(ctx, keys.GPU_SHARE_WITH_USER_CONTEXT_KEY, func(uid, gid uint32) error {
+				return ShareWithUser(id, uid, gid)
+			})
 
 			var checksum string
 			ctx = context.WithValue(ctx, keys.GPU_CHECKSUM_CONTEXT_KEY, &checksum)

@@ -1076,13 +1076,26 @@ func EnsureLogDir(id string, uid, gid uint32) (string, error) {
 //
 // A host job (process, slurm) gets them for its user and group only. A container reaches them
 // through its own bind mounts, which other containers don't have, and its processes may run
-// as any user, so there they are open to all.
+// as any user, so there they are open to all until a plugin that knows better narrows them
+// (see ShareWithUser).
 func ShareWithJob(id, jobType string, uid, gid uint32) error {
+	if jobType == "process" || jobType == "slurm" {
+		return ShareWithUser(id, uid, gid)
+	}
+	return share(id, nil)
+}
+
+// ShareWithUser gives a controller's shared memory segment and run directory to one user and
+// group, and nobody else: on the host they are in /dev/shm, where any user could reach them.
+func ShareWithUser(id string, uid, gid uint32) error {
+	return share(id, &[2]uint32{uid, gid})
+}
+
+func share(id string, owner *[2]uint32) error {
 	paths := map[string]os.FileMode{
 		fmt.Sprintf(CONTROLLER_SHM_FILE_FORMATTER, id): 0o666,
 		fmt.Sprintf(CONTROLLER_MISC_DIR_FORMATTER, id): 0o777,
 	}
-	hostJob := jobType == "process" || jobType == "slurm"
 	for path, mode := range paths {
 		// The controller makes them while it starts, which may still be under way
 		for wait := 0; ; wait++ {
@@ -1093,9 +1106,9 @@ func ShareWithJob(id, jobType string, uid, gid uint32) error {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		if hostJob {
+		if owner != nil {
 			mode &^= 0o007
-			if err := os.Lchown(path, int(uid), int(gid)); err != nil {
+			if err := os.Lchown(path, int(owner[0]), int(owner[1])); err != nil {
 				return err
 			}
 		}
