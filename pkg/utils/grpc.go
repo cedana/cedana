@@ -11,85 +11,46 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// grpcError is a gRPC error with a message for people. It still has the status it was made of, for
+// status.Code.
+type grpcError struct {
+	message string
+	error
+}
+
+func (e *grpcError) Error() string { return e.message }
+func (e *grpcError) Unwrap() error { return e.error }
+
+// GRPCError is err as "<code>: <message>", with extra after it if given.
 func GRPCError(err error, extra ...string) error {
-	if err == nil {
-		return nil
-	}
-	st, ok := status.FromError(err)
-	var extraStr string
-	if len(extra) > 0 {
-		extraStr = strings.TrimSpace(extra[0])
-	}
-
-	if ok {
-		if extraStr != "" {
-			return fmt.Errorf(
-				"%s: %s: %s",
-				st.Code().String(),
-				st.Message(),
-				strings.TrimSpace(extra[0]),
-			)
-		} else {
-			return fmt.Errorf(
-				"%s: %s",
-				st.Code().String(),
-				st.Message(),
-			)
-		}
-	}
-	return err
+	return grpcMessage(err, true, fmt.Sprint, extra)
 }
 
+// GRPCErrorShort is GRPCError without the message.
 func GRPCErrorShort(err error, extra ...string) error {
-	if err == nil {
-		return nil
-	}
-	st, ok := status.FromError(err)
-	var extraStr string
-	if len(extra) > 0 {
-		extraStr = strings.TrimSpace(extra[0])
-	}
-	if ok {
-		if extraStr != "" {
-			return fmt.Errorf(
-				"%s: %s",
-				st.Code().String(),
-				strings.TrimSpace(extra[0]),
-			)
-		} else {
-			return fmt.Errorf("%s", st.Code().String())
-		}
-	}
-	return err
+	return grpcMessage(err, false, fmt.Sprint, extra)
 }
 
+// GRPCErrorColored is GRPCError with the code in color, for a terminal.
 func GRPCErrorColored(err error, extra ...string) error {
-	if err == nil {
-		return nil
-	}
-	st, ok := status.FromError(err)
-	var extraStr string
-	if len(extra) > 0 {
-		extraStr = strings.TrimSpace(extra[0])
-	}
+	return grpcMessage(err, true, style.NegativeColors.Sprint, extra)
+}
 
-	if ok {
-		if extraStr != "" {
-			return fmt.Errorf(
-				"%s: %s: %s",
-				style.NegativeColors.Sprint(st.Code().String()),
-				st.Message(),
-				strings.TrimSpace(extra[0]),
-			)
-		} else {
-			return fmt.Errorf(
-				"%s: %s",
-				style.NegativeColors.Sprint(st.Code().String()),
-				st.Message(),
-			)
+func grpcMessage(err error, message bool, code func(...any) string, extra []string) error {
+	st, ok := status.FromError(err)
+	if err == nil || !ok {
+		return err
+	}
+	parts := []string{code(st.Code().String())}
+	if message {
+		parts = append(parts, st.Message())
+	}
+	if len(extra) > 0 {
+		if e := strings.TrimSpace(extra[0]); e != "" {
+			parts = append(parts, e)
 		}
 	}
-	return err
+	return &grpcError{strings.Join(parts, ": "), err}
 }
 
 func VSOCKDialer(contextId uint32, port uint32) func(context.Context, string) (net.Conn, error) {

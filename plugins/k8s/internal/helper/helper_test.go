@@ -76,7 +76,7 @@ func (d fakeDaemon) Deprecate(_ context.Context, req *daemon.DeprecateReq, _ ...
 	if !ok {
 		return nil, status.Error(codes.NotFound, req.GetPath())
 	}
-	m, _ := manifest.Parse(data.([]byte))
+	m, _ := manifest.Decode(bytes.NewReader(data.([]byte)))
 	m.Deprecated = &daemon.Deprecation{At: 1, By: req.GetBy()}
 	data, _ = protojson.Marshal(m)
 	d.files.Store(manifest.Path(req.GetPath()), data)
