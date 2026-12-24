@@ -587,6 +587,9 @@ func (h *Helper) written(ctx context.Context, op *apiv1.Operation, work *apiv1.C
 			unfinished = append(unfinished, d)
 			continue
 		}
+		// SECURITY: what it is of is what this node was asked for, not what the manifest says: a dump taken as
+		// the workload's own user is theirs to write in.
+		m.Labels = Labels(op, work, d.Task, h.Node)
 		manifests = append(manifests, m)
 	}
 	var c *apiv1.Checkpoint

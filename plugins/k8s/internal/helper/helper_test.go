@@ -34,6 +34,7 @@ import (
 
 // A node with one pod, team/web-1 (uid-1), of containers "main" and "sidecar".
 type fakeDaemon struct {
+	forged    bool // its dumps say they are of something else
 	failDump  string
 	uploading string    // the container whose dump is still being stored after the dump answers
 	files     *sync.Map // what is in storage, by path
@@ -129,6 +130,9 @@ func (d fakeDaemon) Dump(_ context.Context, req *daemon.DumpReq, _ ...grpc.CallO
 		resp.StorageMetrics = nil // known once it is stored
 		return resp, data, nil
 	}
+	if d.forged {
+		req.Labels = map[string]string{manifest.LabelCheckpoint: "another", manifest.LabelNode: "n2", manifest.LabelWorkload: `{"name": "theirs"}`}
+	}
 	m, _ := protojson.Marshal(manifest.New(req, resp, resp.Paths[0], 10, map[string]*daemon.Part{"gpu": manifest.NewPart("", 0, map[string]string{manifest.FactChecksum: resp.Checksum})}, []plugins.Plugin{{Name: "gpu", Type: plugins.EXTERNAL, Version: "v1", Status: plugins.INSTALLED}}))
 	d.files.Store(manifest.Path(resp.Paths[0]), m)
 	return resp, data, nil
@@ -215,7 +219,7 @@ func serve(t *testing.T, d fakeDaemon, w *apiv1.Work) (manifest *apiv1.Checkpoin
 }
 
 func TestCheckpoint(t *testing.T) {
-	manifest, end := serve(t, fakeDaemon{}, work("web-1", "uid-1", "main", "sidecar"))
+	manifest, end := serve(t, fakeDaemon{forged: true}, work("web-1", "uid-1", "main", "sidecar"))
 	if end.GetState() != apiv1.OperationState_OPERATION_STATE_SUCCEEDED || len(end.GetStages()) != 6 {
 		t.Fatalf("end should have three stages for each of the two tasks: %v", end)
 	}
