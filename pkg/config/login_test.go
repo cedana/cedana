@@ -22,7 +22,7 @@ func fresh(t *testing.T) {
 	Dir = t.TempDir()
 }
 
-func TestSaveToken(t *testing.T) {
+func TestSaveAccessKey(t *testing.T) {
 	fresh(t)
 	Global.CloudURL = DEFAULT_CLOUD_URL // CI sets its own
 	read := func() map[string]any {
@@ -42,21 +42,21 @@ func TestSaveToken(t *testing.T) {
 		return fields
 	}
 
-	// No file yet: only the token is written, so the defaults stay the release's
-	if err := SaveToken("one"); err != nil {
+	// No file yet: only the key is written, so the defaults stay the release's
+	if err := SaveAccessKey("one"); err != nil {
 		t.Fatal(err)
 	}
 	// A process that read its config before the login finds it too
-	if Global.Token = ""; Token() != "one" {
-		t.Errorf("the login of a process that started before it: %q", Token())
+	if Global.AccessKey = ""; AccessKey() != "one" {
+		t.Errorf("the login of a process that started before it: %q", AccessKey())
 	}
-	if got := read(); len(got) != 1 || got["token"] != "one" {
+	if got := read(); len(got) != 1 || got["access_key"] != "one" {
 		t.Errorf("a new config: %v", got)
 	}
 
 	// Another Cedana Cloud than the default is what the login is for
 	Global.CloudURL = "https://cloud.test"
-	if err := SaveToken("one"); err != nil {
+	if err := SaveAccessKey("one"); err != nil {
 		t.Fatal(err)
 	}
 	if got := read(); len(got) != 2 || got["cloud_url"] != "https://cloud.test" {
@@ -69,12 +69,12 @@ func TestSaveToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CEDANA_LOG_LEVEL", "trace")
-	if err := SaveToken("two"); err != nil {
+	if err := SaveAccessKey("two"); err != nil {
 		t.Fatal(err)
 	}
 	data, _ := os.ReadFile(path())
-	if got := read(); got["token"] != "two" || got["log_level"] != "debug" || got["mine"] != 1.0 || !strings.Contains(string(data), "8589934592") {
-		t.Errorf("a config with other settings: %s", data)
+	if got := read(); got["access_key"] != "two" || got["log_level"] != "debug" || got["mine"] != 1.0 || !strings.Contains(string(data), "8589934592") {
+		t.Error("the config's other settings did not stay as they were")
 	}
 
 	// Writing the config again keeps the login
@@ -85,15 +85,24 @@ func TestSaveToken(t *testing.T) {
 		if err := Init(Args{ConfigDir: Dir, Merge: merge}); err != nil {
 			t.Fatal(err)
 		}
-		if got := read(); got["token"] != "two" || Global.Token != "two" {
-			t.Errorf("merge %v: the login is %v, and %q in use", merge, got["token"], Global.Token)
+		if got := read(); got["access_key"] != "two" || Global.AccessKey != "two" {
+			t.Errorf("merge %v: the login is %v, and %q in use", merge, got["access_key"], Global.AccessKey)
 		}
+	}
+
+	// Logging out takes only the login out, also for a process that read its config before
+	if err := SaveAccessKey(""); err != nil {
+		t.Fatal(err)
+	}
+	Global.AccessKey = "two"
+	if got := read(); got["access_key"] != nil || got["log_level"] == nil || AccessKey() != "" {
+		t.Error("logging out left the login, or took more than it")
 	}
 }
 
 func TestForContainerOmitsCredentials(t *testing.T) {
 	fresh(t)
-	Global.Token = "tok-secret"
+	Global.AccessKey = "cak-secret"
 	Global.AWS.AccessKeyID = "AKIA-secret"
 	Global.AWS.SecretAccessKey = "aws-secret"
 	Global.AWS.Region = "us-test-1"
@@ -102,7 +111,7 @@ func TestForContainerOmitsCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, leaked := range []string{"-secret", `"token"`, "secret_access_key", "access_key_id"} {
+	for _, leaked := range []string{"-secret", `"access_key"`, "secret_access_key", "access_key_id"} {
 		if strings.Contains(string(out), leaked) {
 			t.Errorf("the config for a container contains %q: %s", leaked, out)
 		}

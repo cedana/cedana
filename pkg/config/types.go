@@ -22,8 +22,8 @@ type (
 		// Door is the Unix socket where the node's helper serves the cluster's spoke (plugins, Cedana Storage, logs and traces), which only root can open
 		Door string `json:"door" key:"door" yaml:"door" mapstructure:"door"`
 
-		// Token is this machine's login to Cedana, which `cedana login` puts here on a machine that is in no cluster. The file is then root's alone
-		Token string `json:"token" key:"token" yaml:"token" mapstructure:"token"`
+		// AccessKey is this machine's login to Cedana, which `cedana login` puts here on a machine that is in no cluster. The file is then root's alone
+		AccessKey string `json:"access_key" key:"access_key" yaml:"access_key" mapstructure:"access_key"`
 		// CloudURL is where Cedana Cloud is
 		CloudURL string `json:"cloud_url" key:"cloud_url" yaml:"cloud_url" mapstructure:"cloud_url"`
 
