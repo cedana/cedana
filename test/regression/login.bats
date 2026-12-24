@@ -14,7 +14,8 @@ setup() {
     # In no cluster: without the door that the suite opened, and with a config and plugins of its own
     export CEDANA_DOOR="$BATS_TEST_TMPDIR/door.sock" CEDANA_CONFIG_DIR="$BATS_TEST_TMPDIR/config"
     export CEDANA_PLUGINS_BIN_DIR="$BATS_TEST_TMPDIR/bin" CEDANA_PLUGINS_LIB_DIR="$BATS_TEST_TMPDIR/lib"
-    export CEDANA_PLUGINS_BUILDS=alpha CEDANA_PLUGINS_LOCAL_SEARCH_PATH="$BATS_TEST_TMPDIR" # not the builds under test
+    export CEDANA_PLUGINS_BUILDS=alpha
+    cd "$BATS_TEST_TMPDIR" || return 1 # not beside the builds under test, which it would install
     mkdir -p "$CEDANA_CONFIG_DIR" "$CEDANA_PLUGINS_BIN_DIR" "$CEDANA_PLUGINS_LIB_DIR"
 }
 
