@@ -48,6 +48,8 @@ Testing
 
 The script, regression, Kubernetes and SLURM tests run inside a Docker container using `cedana/cedana-test:latest`, or `cedana/cedana-test:cuda` if `GPU=1`; unit tests run on your machine. GPU tests are skipped by default, unless `GPU=1` is set.
 
+The regression and Kubernetes suites enroll a cluster of their own with Cedana Cloud, and remove it when done. They need `CEDANA_CLOUD_URL`, `CEDANA_CLOUD_TOKEN_URL`, `CEDANA_CLOUD_CLIENT_ID` and `CEDANA_CLOUD_CLIENT_SECRET` in the environment (`test/helpers/cloud.bash` says what each is).
+
 ### Running GPU tests
 
 Use `GPU=1` to include all GPU tests. If `GPU=0`, any tests that require GPU-support automatically get skipped. You may want to specify a low `PARALLELISM` value when running GPU tests, as each test requires a significant amount of RAM.
