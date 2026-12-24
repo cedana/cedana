@@ -181,7 +181,7 @@ _capture_runtime_slurm_logs() {
         docker exec "$c" sh -c 'ps auxww' >"$cdir/processes.txt" 2>&1 || true
         # The SPANK plugin and the cedana-slurm-task it runs: the shared sources, the installed
         # copies, and the copy's capabilities.
-        docker exec "$c" sh -c 'plugin_dir=$(scontrol show config 2>/dev/null | awk "/^PluginDir[[:space:]]*=/{print \$NF}"); for f in /usr/local/lib/spank_cedana.so "${plugin_dir:-/usr/lib/slurm}/spank_cedana.so" /usr/local/bin/cedana-slurm-task /usr/libexec/cedana/cedana-slurm-task; do [ -f "$f" ] || { echo "=== $f: missing ==="; continue; }; echo "=== $f ==="; ls -l "$f"; sha256sum "$f"; done; echo "=== getcap ==="; getcap /usr/libexec/cedana/cedana-slurm-task 2>&1 || true' >"$cdir/cedana-plugin.txt" 2>&1 || true
+        docker exec "$c" sh -c 'for f in /usr/local/lib/spank_cedana.so /usr/libexec/cedana/spank_cedana.so /usr/local/bin/cedana-slurm-task /usr/libexec/cedana/cedana-slurm-task; do [ -f "$f" ] || { echo "=== $f: missing ==="; continue; }; echo "=== $f ==="; ls -l "$f"; sha256sum "$f"; done; echo "=== getcap ==="; getcap /usr/libexec/cedana/cedana-slurm-task 2>&1 || true' >"$cdir/cedana-plugin.txt" 2>&1 || true
         # The per-job monitor (cedana-slurm-task monitor) logs to the node's journal; keep the lines
         # of this test's jobs (every line carries job_id=<id>).
         local job_ids_re="${relevant_job_ids_csv//,/|}"
