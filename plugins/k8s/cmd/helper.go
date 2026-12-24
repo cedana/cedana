@@ -71,6 +71,9 @@ var setupCmd = &cobra.Command{
 				return fmt.Errorf("serve the spoke's door on the node: %w", err)
 			}
 			defer server.Close()
+			if err := k8s_helper.KeepSpokeCA(ctx, config.Global.K8s.SpokeCA); err != nil {
+				return fmt.Errorf("keep the spoke's CA certificate on the node: %w", err)
+			}
 		}
 
 		if config.Global.Metrics {

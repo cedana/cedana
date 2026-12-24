@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -501,7 +503,35 @@ func TestDumpOpts(t *testing.T) {
 	if own, err := ownCriuOpts([]string{"PATH=/bin"}); err != nil || own != nil {
 		t.Errorf("no options: %v %v", own, err)
 	}
+	if own, err := ownCriuOpts([]string{`CEDANA_CRIU_OPTS={"shell_job": true}`, `CEDANA_CRIU_OPTS={"file_locks": true}`}); err != nil || own.GetShellJob() || !own.GetFileLocks() {
+		t.Errorf("the image's and the container's: %v, %v", own, err)
+	}
+	for _, asked := range []string{`{"exec_cmd": ["sh"]}`, `{"configFile": "/x"}`, `{"file_locks": true, "root": "/"}`} {
+		if own, err := ownCriuOpts([]string{"CEDANA_CRIU_OPTS=" + asked}); err == nil {
+			t.Errorf("%s: taken as %v", asked, own)
+		}
+	}
 	if _, err := ownCriuOpts([]string{"CEDANA_CRIU_OPTS={"}); err == nil {
 		t.Error("invalid options were taken")
+	}
+}
+
+func TestKeepCA(t *testing.T) {
+	from, to := filepath.Join(t.TempDir(), "ca.crt"), filepath.Join(t.TempDir(), "etc", "cedana", "spoke-ca.crt")
+	if _, err := keepCA(from, to, nil); err == nil {
+		t.Error("kept a certificate there is not")
+	}
+	var kept []byte
+	for _, ca := range []string{"one", "one", "two"} {
+		if err := os.WriteFile(from, []byte(ca), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if kept, err = keepCA(from, to, kept); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(to); string(got) != ca {
+			t.Errorf("kept %q, want %q", got, ca)
+		}
 	}
 }
