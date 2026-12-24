@@ -24,7 +24,9 @@ func (s *Storage) Open(_ context.Context, path string) (io.ReadCloser, error) {
 }
 
 func (s *Storage) Create(_ context.Context, path string) (io.WriteCloser, error) {
-	file, err := os.Create(path)
+	// SECURITY: a checkpoint directory that users write in could have a link here, for this (root) process
+	// to write through
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC|unix.O_NOFOLLOW, 0o666)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create file: %w", err)
 	}
