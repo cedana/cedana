@@ -51,12 +51,14 @@ func TestWithoutDoor(t *testing.T) {
 			switch {
 			case refused:
 				io.WriteString(w, `{"state": "refused"}`)
-			case approved:
-				keys["cak_approved"] = true
-				io.WriteString(w, `{"state": "approved", "key": {"key": {"kind": "machine", "secret": "cak_approved"}, "organization": {"name": "Acme", "capabilities": ["gpu"]}}}`)
-			default:
+			case !approved:
 				approved = true // before the next time it asks
 				io.WriteString(w, `{"state": "waiting"}`)
+			case !keys["cak_approved"]:
+				keys["cak_approved"] = true // but the answer is lost on the way
+				w.WriteHeader(http.StatusBadGateway)
+			default:
+				io.WriteString(w, `{"state": "approved", "key": {"key": {"kind": "machine", "secret": "cak_approved"}, "organization": {"name": "Acme", "capabilities": ["gpu"]}}}`)
 			}
 		case "GET /v1/access-key":
 			io.WriteString(w, `{"key": {"kind": "machine"}, "organization": {"name": "Acme"}}`)
@@ -97,8 +99,9 @@ func TestWithoutDoor(t *testing.T) {
 	for address, want := range map[string]string{
 		"acme.cedana.ai": "https://acme.cedana.ai/approve?code=BCDF-GHJK", "http://ui.local:3000/clusters/x": "http://ui.local:3000/approve?code=BCDF-GHJK", "acme": "", "": "",
 	} {
-		if got, err := pending.URL(address); got != want || (err == nil) != (want != "") {
-			t.Errorf("where to approve a login at %q: %q, %v", address, got, err)
+		site, err := login.Site(address)
+		if (err == nil) != (want != "") || err == nil && pending.URL(site) != want {
+			t.Errorf("where to approve a login at %q: %q, %v", address, site, err)
 		}
 	}
 	key, err := pending.Wait(t.Context())

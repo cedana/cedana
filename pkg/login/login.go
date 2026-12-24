@@ -54,8 +54,8 @@ func Start(ctx context.Context) (*Pending, error) {
 	return pending, call(ctx, http.MethodPost, "/v1/logins", "", map[string]string{"machine": name}, pending)
 }
 
-// URL is where the code is approved: a page of the organization's Cedana UI at address
-func (p *Pending) URL(address string) (string, error) {
+// Site is the organization's Cedana UI at an address as a person types it
+func Site(address string) (string, error) {
 	if !strings.Contains(address, "://") {
 		address = "https://" + address
 	}
@@ -63,10 +63,20 @@ func (p *Pending) URL(address string) (string, error) {
 	if err != nil || at.Host == "" || !strings.Contains(at.Host, ".") {
 		return "", fmt.Errorf("%q is not the address of a Cedana UI, such as acme.cedana.ai", strings.TrimPrefix(address, "https://"))
 	}
-	return at.Scheme + "://" + at.Host + "/approve?code=" + p.Code, nil
+	return at.Scheme + "://" + at.Host, nil
 }
 
-// Wait returns the machine's access key once the login is approved
+// URL is where the code is approved: a page of the organization's Cedana UI
+func (p *Pending) URL(site string) string { return site + "/approve?code=" + p.Code }
+
+// unansweredError is why a call may do better when it is made again: Cedana Cloud was not reached, or is
+// in trouble for a moment
+type unansweredError struct{ error }
+
+func (e unansweredError) Unwrap() error { return e.error }
+
+// Wait returns the machine's access key once the login is approved. Asked again, Cedana Cloud answers the
+// same key again, so an answer that is lost does no harm.
 func (p *Pending) Wait(ctx context.Context) (*Key, error) {
 	for {
 		var answer struct {
@@ -75,9 +85,13 @@ func (p *Pending) Wait(ctx context.Context) (*Key, error) {
 		}
 		err := call(ctx, http.MethodPost, "/v1/logins:finish", "", map[string]string{"secret": p.Secret}, &answer)
 		switch {
-		case err != nil && !errors.As(err, new(*url.Error)): // unreachable for a moment is no answer
+		case errors.As(err, new(unansweredError)):
+			if time.Now().After(p.ExpiresAt) {
+				return nil, err
+			}
+		case err != nil:
 			return nil, err
-		case answer.State == "approved":
+		case answer.State == "approved" && answer.Key != nil:
 			return answer.Key, nil
 		case answer.State == "refused":
 			return nil, errors.New("the login was refused")
@@ -142,15 +156,19 @@ func call(ctx context.Context, method, path, secret string, in, out any) error {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("could not reach Cedana Cloud: %w", err)
+		return unansweredError{fmt.Errorf("could not reach Cedana Cloud: %w", err)}
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return err
+		return unansweredError{fmt.Errorf("could not read Cedana Cloud's answer: %w", err)}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return errors.New(utils.HTTPErrorMessage(resp.Status, data))
+		err := errors.New(utils.HTTPErrorMessage(resp.Status, data))
+		if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+			return unansweredError{err}
+		}
+		return err
 	}
 	if out == nil {
 		return nil
