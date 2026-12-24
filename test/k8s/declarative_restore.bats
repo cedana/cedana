@@ -148,3 +148,25 @@ teardown() {
     assert_restored "$replica"
     validate_pod "$source" 30
 }
+
+# bats test_tags=restore,declarative,security
+@test "Restore: a pod that points itself at a checkpoint starts fresh" {
+    local id source thief path operation_id
+    id=$TEST_ID
+    source="decl-owner-$id"
+    thief="decl-thief-$id"
+
+    deploy_counting_pod "$(labelled_pod_spec "$source" "e2e-owned-$id")" "$source"
+    operation_id=$(checkpoint_pod "$source")
+    wait_for_checkpoint "$operation_id"
+    path=$(spoke_api GET "checkpoints/$(spoke_api GET "operations/$operation_id" | jq -er .checkpointId)" | jq -er '.tasks[0].path')
+
+    # What the spoke would have set, without the spoke's signature: it could name anyone's checkpoint
+    kubectl create --dry-run=client -o json -f "$(labelled_pod_spec "$thief" "")" |
+        jq --arg path "$path" --arg op "$operation_id" 'del(.metadata.annotations)
+            | .spec.containers[0].env = [{name: "CEDANA_CHECKPOINT_PATH", value: $path}, {name: "CEDANA_OPERATION", value: $op}]' |
+        kubectl apply -f -
+    validate_pod "$thief" 180
+    wait_for_log_trigger "$thief" "COUNT" 60
+    [ "$(first_count "$thief")" = 0 ]
+}
