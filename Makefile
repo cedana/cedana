@@ -154,9 +154,9 @@ BATS_CMD=BATS_NO_FAIL_FOCUS_RUN=1 BATS_RETRIES=$(RETRIES) bats \
 
 test: test-unit test-regression test-k8s test-slurm ## Run all tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1])
 
-test-unit: ## Run unit tests (with benchmarks)
+test-unit: ## Run unit tests (with benchmarks), looking for data races
 	@echo "Running unit tests..."
-	$(GOCMD) test -v $(GOMODULE)/... -bench=. -benchmem
+	$(GOCMD) test -race -v $(GOMODULE)/... -bench=. -benchmem
 
 test-regression: ## Run regression tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1], REPORT=<name>, DAEMON_MODE=[both|isolated|persistent])
 	if [ -f /.dockerenv ]; then \
