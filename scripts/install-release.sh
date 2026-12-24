@@ -205,6 +205,8 @@ fi
 
 version=$("$APP_PATH" --merge-config version)
 echo "Installed Cedana version $version"
+# A login of the machine's own (cedana login), from before it was a cluster, is not needed any more
+"$APP_PATH" logout &>/dev/null || true
 
 # The helper first: what follows reaches the spoke through its door.
 cat <<UNIT >/etc/systemd/system/cedana-machine-helper.service
