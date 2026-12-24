@@ -2,9 +2,9 @@
 
 # install-release.sh keeps no token where a user of the machine can read it. curl and
 # systemctl are stubbed, and of cedana only the writing of its config is real. It installs into the
-# system it runs on, so it runs only as root in a container, after `make cedana`:
+# system it runs on, so it runs only as root in a container, with a built cedana:
 #
-#   docker run --rm -v "$PWD:/src" -w /src cedana/cedana-test:latest bats scripts/install-release.bats
+#   make test-scripts
 
 bats_require_minimum_version 1.5.0
 
@@ -22,7 +22,7 @@ setup() {
     cat >"$TMP/cedana" <<EOF2
 #!/bin/bash
 [[ "\$*" != "plugin list" ]] || printf 'criu 8 MiB installed v1 v1 now\nrunc 1 MiB outdated v1 v2 now\ncrun 1 MiB available v2 now\n'
-[[ "\$*" != "plugin install"* ]] || echo "\$*" >"$TMP/installed"
+[[ "\$*" != "plugin install"* ]] || { echo "\$*" >"$TMP/installed"; [[ ! -e "$TMP/no-registry" ]]; } || exit 1
 [[ " \$* " != *" --merge-config "* ]] || exec "$(realpath "$BATS_TEST_DIRNAME/../cedana")" "\$@"
 EOF2
     cat >"$TMP/bin/curl" <<EOF2
@@ -78,7 +78,20 @@ teardown() {
     echo "$output"
     [ "$status" -eq 0 ]
     grep -q -- '--remote-control=false --checkpoint-dir=cedana://box ' /etc/systemd/system/cedana-spoke.service
-    [ "$(cat "$TMP/installed")" = "plugin install criu runc storage/cedana" ]
+    [ "$(cat "$TMP/installed")" = "plugin install --exact criu runc storage/cedana" ]
+}
+
+@test "an upgrade cut short is finished by the next run, with the plugins that were here" {
+    touch "$TMP/no-registry"
+    run env PATH="$TMP/bin:$PATH" CEDANA_ENROLLMENT_TOKEN=cet_SECRET CEDANA_PLUGINS="criu containerd gpu" bash "$SCRIPT"
+    [ "$status" -ne 0 ]
+    rm "$TMP/no-registry"
+    for want in "criu containerd gpu" "criu runc"; do # then what is installed again
+        run env -u CEDANA_ENROLLMENT_TOKEN PATH="$TMP/bin:$PATH" bash "$SCRIPT"
+        echo "$output"
+        [ "$status" -eq 0 ]
+        [ "$(cat "$TMP/installed")" = "plugin install --exact $want" ]
+    done
 }
 
 @test "what Cedana Cloud refuses ends the install with its reason" {

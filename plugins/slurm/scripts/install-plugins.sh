@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
+cd / # cedana plugin install takes a plugin's files from where it runs, if they are there
+
 CEDANA_PLUGINS_BUILDS=${CEDANA_PLUGINS_BUILDS:-"release"}
 CEDANA_PLUGINS_NATIVE_VERSION=${CEDANA_PLUGINS_NATIVE_VERSION:-"latest"}
 CEDANA_PLUGINS_CRIU_VERSION=${CEDANA_PLUGINS_CRIU_VERSION:-"latest"}
@@ -30,15 +32,13 @@ _version_to_tag() {
 
 # Fetch the latest SLURM WLM version if "latest" is specified
 if [[ "$CEDANA_PLUGINS_BUILDS" != "local" && "$CEDANA_PLUGINS_SLURM_WLM_VERSION" == "latest" ]]; then
-    # Get the latest version from cedana plugin list slurm/wlm
-    # Example output: "v0.9.291-slurm-25-11-5-1"
-    # We extract just the version part: "v0.9.291" (or a release candidate, "v0.9.291-rc1")
-    latest_version=$($APP_PATH plugin list slurm/wlm | awk '/AVAILABLE VERSION/ {getline; print $NF}')
-    [[ -n "$latest_version" ]] || {
+    # Get the latest version from cedana plugin list slurm/wlm: the last one in its row, after the installed
+    # one. Of "v0.9.291-slurm-25-11-5-1" we take "v0.9.291" (or a release candidate, "v0.9.291-rc1")
+    CEDANA_PLUGINS_SLURM_WLM_VERSION=$("$APP_PATH" plugin list slurm/wlm |
+        grep -oP '\bv[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?(?=-slurm-)' | tail -1) || {
         echo "Error: could not parse version from 'cedana plugin list slurm/wlm'" >&2
         exit 1
     }
-    CEDANA_PLUGINS_SLURM_WLM_VERSION=$(echo "$latest_version" | grep -oP '^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?')
     detected_slurm_version=$(_detect_slurm_version)
     if [ -n "$detected_slurm_version" ]; then
         matching_tag=$(_version_to_tag "$detected_slurm_version")
@@ -110,8 +110,9 @@ fi
 # Install all plugins
 if [[ "$CEDANA_PLUGINS_BUILDS" != "local" ]]; then
     if [[ "$PLUGINS" != "" ]]; then
+        # Exact: an older plugin does not stay in place of one that could not be fetched
         # shellcheck disable=SC2086
-        $APP_PATH plugin install $PLUGINS
+        $APP_PATH plugin install --exact $PLUGINS
     fi
     if [[ "$PLUGINS_TO_REMOVE" != "" ]]; then
         # shellcheck disable=SC2086
