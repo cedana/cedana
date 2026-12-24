@@ -932,10 +932,13 @@ func (c *controller) Book() bool {
 	return true
 }
 
+// binary is what the controller runs, also once another version is installed in its place.
+func (c *controller) binary() string { return fmt.Sprintf("/proc/%d/exe", c.PID) }
+
 // replaced is whether another version of the plugin was installed since the controller started. Its workload
 // keeps it, but none gets it anew: a checkpoint may be of the version installed now.
 func (c *controller) replaced() bool {
-	exe, err := os.Readlink(fmt.Sprintf("/proc/%d/exe", c.PID))
+	exe, err := os.Readlink(c.binary())
 	return err == nil && strings.HasSuffix(exe, " (deleted)")
 }
 

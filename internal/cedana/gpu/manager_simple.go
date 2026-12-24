@@ -149,6 +149,15 @@ func (m *ManagerSimple) GetID(pid uint32) string {
 	return controller.ID
 }
 
+func (m *ManagerSimple) Release(pid uint32) (version string, format uint32) {
+	controller := m.controllers.Find(pid)
+	if controller == nil || !controller.replaced() {
+		return "", 0
+	}
+	format, _ = plugins.BinaryFormat(controller.binary())
+	return plugins.BinaryVersion(controller.binary()), format
+}
+
 func (m *ManagerSimple) Sync(ctx context.Context) error {
 	done, err := m.waitOrStartSync(ctx)
 	if err != nil || done == nil {

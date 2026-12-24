@@ -180,43 +180,30 @@ func (m *LocalManager) Install(names []string) (chan int, chan string, chan erro
 			// Copy the plugin files from the source directory to the installation directory
 			srcDir := m.srcDir[name]
 			var err error
-			for _, file := range plugin.Libraries {
+			install := func(file Binary, dir string) {
+				if err != nil { // none after one that failed, or the plugin would be of two versions
+					return
+				}
 				src := filepath.Join(srcDir, file.Name)
-				var dest string
-				if file.InstallDir != "" {
-					os.MkdirAll(file.InstallDir, os.ModePerm)
-					dest = filepath.Join(file.InstallDir, file.Name)
-				} else {
-					dest = filepath.Join(LibDir, file.Name)
-				}
-				if s, e := os.Stat(src); e != nil || os.IsNotExist(e) || s.IsDir() {
+				if s, e := os.Stat(src); e != nil || s.IsDir() {
 					err = fmt.Errorf("no local plugin found")
-					break
+					return
 				}
+				if file.InstallDir != "" {
+					dir = file.InstallDir
+					os.MkdirAll(dir, os.ModePerm)
+				}
+				dest := filepath.Join(dir, file.Name)
 				os.Remove(dest)
 				if e := utils.CopyFile(src, dest); e != nil {
 					err = fmt.Errorf("failed to install %s: %w", name, e)
-					break
 				}
 			}
+			for _, file := range plugin.Libraries {
+				install(file, LibDir)
+			}
 			for _, file := range plugin.Binaries {
-				src := filepath.Join(srcDir, file.Name)
-				var dest string
-				if file.InstallDir != "" {
-					os.MkdirAll(file.InstallDir, os.ModePerm)
-					dest = filepath.Join(file.InstallDir, file.Name)
-				} else {
-					dest = filepath.Join(BinDir, file.Name)
-				}
-				if s, e := os.Stat(src); e != nil || os.IsNotExist(e) || s.IsDir() {
-					err = fmt.Errorf("no local plugin found")
-					break
-				}
-				os.Remove(dest)
-				if e := utils.CopyFile(src, dest); e != nil {
-					err = fmt.Errorf("failed to install %s: %w", name, e)
-					break
-				}
+				install(file, BinDir)
 			}
 			if err != nil {
 				errs <- err

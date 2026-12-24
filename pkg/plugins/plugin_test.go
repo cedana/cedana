@@ -7,6 +7,21 @@ import (
 	"testing"
 )
 
+func TestBinaryVersion(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "binary")
+	for out, want := range map[string]string{"cedana-gpu 1.2.3\nof today\n": "v1.2.3", "v1.2.3-4-gabc": "v1.2.3-4-gabc", "": "unknown"} {
+		if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf '"+out+"'\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if got := BinaryVersion(binary); got != want {
+			t.Errorf("%q: version %s, want %s", out, got, want)
+		}
+	}
+	if got := BinaryVersion(binary + "-missing"); got != "unknown" {
+		t.Errorf("missing binary: version %s", got)
+	}
+}
+
 func TestBinaryFormat(t *testing.T) {
 	dir := t.TempDir()
 	binary := func(name, script string) string {

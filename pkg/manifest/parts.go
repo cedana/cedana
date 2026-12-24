@@ -14,6 +14,7 @@ import (
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/version"
+	"google.golang.org/protobuf/proto"
 )
 
 // A dump is made of parts, each written by a component released on its own, and a restore compares
@@ -44,17 +45,26 @@ const Format = 1
 // its own or up to Behind before it, so every component reads its last Behind+1 formats.
 const Behind = 4
 
+func NewPart(release string, format uint32, facts map[string]string) *daemon.Part {
+	p := &daemon.Part{Format: format, Version: release}
+	for fact, value := range facts {
+		if value == "" {
+			continue
+		}
+		if p.Facts == nil {
+			p.Facts = map[string]*daemon.Fact{}
+		}
+		p.Facts[fact] = &daemon.Fact{Values: []string{value}}
+	}
+	return p
+}
+
 // Machine returns the components on this machine: what a dump taken here can be made of, and what a
 // dump is compared with to restore here. Those released on their own that write no part of a dump
 // are there for their version.
 func Machine(installed []plugins.Plugin) map[string]*daemon.Part {
-	part := func(name, release string, format uint32, facts map[string]string) *daemon.Part {
-		p := &daemon.Part{Format: format, Version: release}
-		addFacts(p, facts)
-		return p
-	}
 	parts := map[string]*daemon.Part{
-		PartCedana: part(PartCedana, version.GetVersion(), Format, map[string]string{FactArch: runtime.GOARCH, FactKernel: kernel()}),
+		PartCedana: NewPart(version.GetVersion(), Format, map[string]string{FactArch: runtime.GOARCH, FactKernel: kernel()}),
 	}
 	var own []string
 	for _, p := range installed {
@@ -63,7 +73,7 @@ func Machine(installed []plugins.Plugin) map[string]*daemon.Part {
 		case !p.External():
 			own = append(own, p.Name)
 		default:
-			parts[p.Name] = part(p.Name, p.Version, p.Format, p.Facts)
+			parts[p.Name] = NewPart(p.Version, p.Format, p.Facts)
 		}
 	}
 	slices.Sort(own)
@@ -74,7 +84,7 @@ func Machine(installed []plugins.Plugin) map[string]*daemon.Part {
 		binary := cmp.Or(config.Global.CRIU.BinaryPath, "criu")
 		if _, err := exec.LookPath(binary); err == nil {
 			format, facts := plugins.BinaryFormat(binary)
-			parts[PartCRIU] = part(PartCRIU, "", format, facts)
+			parts[PartCRIU] = NewPart("", format, facts)
 		}
 	}
 	return parts
@@ -82,7 +92,7 @@ func Machine(installed []plugins.Plugin) map[string]*daemon.Part {
 
 // written returns the parts of a dump just taken on this machine: of everything installed, only
 // what wrote or stored it. by are the plugins released on their own that did (see New).
-func written(req *daemon.DumpReq, path string, by map[string]map[string]string, installed []plugins.Plugin) map[string]*daemon.Part {
+func written(req *daemon.DumpReq, path string, by map[string]*daemon.Part, installed []plugins.Plugin) map[string]*daemon.Part {
 	var needs []string
 	if t := req.GetType(); t != "" && t != "process" {
 		needs = append(needs, t)
@@ -96,26 +106,13 @@ func written(req *daemon.DumpReq, path string, by map[string]map[string]string, 
 	if criu := machine[PartCRIU]; criu != nil {
 		parts[PartCRIU] = criu
 	}
-	for name, facts := range by {
+	for name, part := range by {
 		if p := machine[name]; p != nil {
-			addFacts(p, facts)
+			proto.Merge(p, part)
 			parts[name] = p
 		}
 	}
 	return parts
-}
-
-// addFacts adds the facts that have a value to the part.
-func addFacts(p *daemon.Part, facts map[string]string) {
-	for fact, value := range facts {
-		if value == "" {
-			continue
-		}
-		if p.Facts == nil {
-			p.Facts = map[string]*daemon.Fact{}
-		}
-		p.Facts[fact] = &daemon.Fact{Values: []string{value}}
-	}
 }
 
 func setPlugins(cedana *daemon.Part, names []string) {

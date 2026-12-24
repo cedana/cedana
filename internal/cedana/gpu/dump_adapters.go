@@ -56,6 +56,7 @@ func Dump(gpus Manager) types.Adapter[types.Dump] {
 			}
 
 			id := gpus.GetID(pid)
+			version, format := gpus.Release(pid)
 
 			state.GPUID = id
 			state.GPUEnabled = true
@@ -83,7 +84,7 @@ func Dump(gpus Manager) types.Adapter[types.Dump] {
 			if parent := hasherOf(ctx).parent; parent != "" {
 				resp.GPUParent = filepath.Base(parent)
 			}
-			opts.Stored.Parts["gpu"] = map[string]string{manifest.FactChecksum: resp.Checksum, manifest.FactParent: resp.GPUParent}
+			opts.Stored.Parts["gpu"] = manifest.NewPart(version, format, map[string]string{manifest.FactChecksum: resp.Checksum, manifest.FactParent: resp.GPUParent})
 
 			return code, nil
 		}

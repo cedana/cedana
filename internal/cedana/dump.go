@@ -217,7 +217,7 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 			filesystem = streamer.DumpFilesystem(streams)
 		}
 
-		stored := &types.Stored{Parts: map[string]map[string]string{}}
+		stored := &types.Stored{Parts: map[string]*daemon.Part{}}
 		opts.Stored = stored
 		paths := len(resp.Paths)
 

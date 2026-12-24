@@ -127,7 +127,7 @@ func (d fakeDaemon) Dump(_ context.Context, req *daemon.DumpReq, _ ...grpc.CallO
 		resp.StorageMetrics = nil // known once it is stored
 		return resp, data, nil
 	}
-	m, _ := protojson.Marshal(manifest.New(req, resp, resp.Paths[0], 10, map[string]map[string]string{"gpu": {manifest.FactChecksum: resp.Checksum}}, []plugins.Plugin{{Name: "gpu", Type: plugins.EXTERNAL, Version: "v1", Status: plugins.INSTALLED}}))
+	m, _ := protojson.Marshal(manifest.New(req, resp, resp.Paths[0], 10, map[string]*daemon.Part{"gpu": manifest.NewPart("", 0, map[string]string{manifest.FactChecksum: resp.Checksum})}, []plugins.Plugin{{Name: "gpu", Type: plugins.EXTERNAL, Version: "v1", Status: plugins.INSTALLED}}))
 	d.files.Store(manifest.Path(resp.Paths[0]), m)
 	return resp, data, nil
 }

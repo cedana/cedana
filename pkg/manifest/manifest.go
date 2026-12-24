@@ -27,8 +27,8 @@ func Path(dump string) string {
 }
 
 // New describes a finished dump. parts are what plugins released on their own wrote of it, by
-// plugin, each with what it reports of its part.
-func New(req *daemon.DumpReq, resp *daemon.DumpResp, path string, size int64, parts map[string]map[string]string, installed []plugins.Plugin) *daemon.Manifest {
+// plugin, each with what it says of its part: for the rest, the installed plugin is what wrote it.
+func New(req *daemon.DumpReq, resp *daemon.DumpResp, path string, size int64, parts map[string]*daemon.Part, installed []plugins.Plugin) *daemon.Manifest {
 	return &daemon.Manifest{
 		Name:        req.GetName(),
 		Path:        path,

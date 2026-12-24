@@ -61,7 +61,9 @@ kept_list() {
     if [ -n "$KEPT_CHECKPOINTS" ]; then
         (cd "$KEPT_CHECKPOINTS" && find "$(kept_prefix)" -name '*.tar.gz' 2>/dev/null) || true
     else
-        s3 "?list-type=2&prefix=$(kept_prefix | sed 's|/|%2F|g')" | grep -oP '(?<=<Key>)[^<]+\.tar\.gz' || true
+        local list
+        list=$(s3 "?list-type=2&prefix=$(kept_prefix | sed 's|/|%2F|g')") || return 1
+        grep -oP '(?<=<Key>)[^<]+\.tar\.gz' <<<"$list" || true
     fi
 }
 kept_get() { if [ -n "$KEPT_CHECKPOINTS" ]; then cp "$KEPT_CHECKPOINTS/$1" "$2"; else s3 "$1" -o "$2"; fi; }
@@ -82,7 +84,7 @@ format_bundle() {
 }
 
 @test "[$GPU_INFO] checkpoints kept of each set of formats restore with this build" {
-    local dir formats name now part behind was failed=0
+    local kept dir formats name now part behind was failed=0
     dir=$(mktemp -d)
 
     # What this build writes
@@ -96,7 +98,8 @@ format_bundle() {
     now=$(formats_of "$dir/this/dump")
     echo "this build writes $now"
 
-    for name in $(kept_list); do
+    kept=$(kept_list)
+    for name in $kept; do
         mkdir "$dir/kept"
         kept_get "$name" "$dir/kept.tar.gz"
         tar -xzf "$dir/kept.tar.gz" -C "$dir/kept" --no-same-owner
@@ -127,7 +130,7 @@ format_bundle() {
 
     # Only what is on main is a format to keep: a pull request may still change it
     name="$(kept_prefix)$(tr '=,' '-_' <<<"$now").tar.gz"
-    if [[ "$GITHUB_REF" == refs/heads/main || -n "$KEPT_CHECKPOINTS" ]] && ! kept_list | grep -qxF "$name"; then
+    if [[ "$GITHUB_REF" == refs/heads/main || -n "$KEPT_CHECKPOINTS" ]] && ! grep -qxF "$name" <<<"$kept"; then
         tar -czf "$dir/new.tar.gz" -C "$dir/this" .
         kept_put "$name" "$dir/new.tar.gz"
         echo "kept $name"
