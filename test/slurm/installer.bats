@@ -30,6 +30,7 @@ setup_file() {
     export SLURM_INSTALL_NAME SLURM_INSTALL_STORAGE
     SLURM_INSTALL_NAME="test-slurm-$(unix_nano)"
     SLURM_INSTALL_STORAGE="${SLURM_INSTALL_STORAGE:-cedana://ci/$SLURM_INSTALL_NAME}"
+    SLURM_SPOKE_STORAGE="$SLURM_INSTALL_STORAGE" _make_slurm_storage
     if [ -z "${CEDANA_CLOUD_ENROLLMENT_TOKEN:-}" ]; then
         CEDANA_CLOUD_ENROLLMENT_TOKEN="$(cloud_enrollment_token)"
         export CEDANA_CLOUD_ENROLLMENT_TOKEN
