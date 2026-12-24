@@ -324,3 +324,24 @@ require_reset_fix() {
     skip "known bug: under the interceptor, cudaMemPoolGetAttribute fails with 34 (CUDA driver is a stub library)"
     restore_sample vmm_pools
 }
+
+# The same program checks every page before it gets to that call, and says how many times it did
+# bats test_tags=restore,vmm
+@test "[$GPU_INFO] restore GPU process using VMM" {
+    require_sample vmm_pools
+
+    jid=$(unix_nano)
+    SAMPLE_JID=$jid # for teardown
+    gate="/tmp/cedana-gate-$jid"
+
+    timeout 120 cedana run process -g --jid "$jid" -- "$SAMPLES/vmm_pools" "$gate"
+    wait_for_cmd 60 grep -q READY "$(logfile_for_jid "$jid")"
+
+    timeout 180 cedana dump job "$jid"
+
+    touch "$gate"
+    run timeout 180 cedana restore job "$jid" --attach
+    rm -f "$gate"
+    assert_output --regexp 'ok +[0-9]+ iterations'
+    refute_output --partial MISMATCH
+}
