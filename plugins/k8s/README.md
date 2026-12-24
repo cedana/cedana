@@ -10,4 +10,4 @@ Cedana's binary is the helper image's, and the plugins are at the chart's versio
 
 ### `cedana k8s destroy`
 
-Removes Cedana from the node: stops the daemon, deletes its config, binaries, plugins and logs, and takes the cedana runtime out of containerd's config (restarting containerd, or k3s/RKE2, if it was there). The chart's uninstaller runs it on each node.
+Removes Cedana from the node: stops the daemon, deletes its config, binaries, plugins and logs, and takes the cedana runtime out of containerd's config (restarting containerd, or k3s/RKE2, if it was there). The chart's uninstaller runs it on each node. While pods of the `cedana` RuntimeClass still run there, a script that only runs `runc` stays in place of `cedana-oci-runtime`, without which they could not be deleted.
