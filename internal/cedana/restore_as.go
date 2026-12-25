@@ -20,6 +20,7 @@ import (
 	"syscall"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
+	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/internal/cedana/process"
 	"github.com/cedana/cedana/pkg/channel"
 	"github.com/cedana/cedana/pkg/config"
@@ -100,6 +101,9 @@ func restoreAs(as *syscall.Credential) types.Restore {
 		settings, err := config.WithoutCredentials()
 		if err != nil {
 			return nil, status.Error(codes.Internal, err.Error())
+		}
+		if req.Criu == nil {
+			req.Criu = &criu_proto.CriuOpts{}
 		}
 		// Taking on open TCP connections needs more rights than a user has: the process finds them closed
 		req.Criu.TcpEstablished, req.Criu.TcpClose = nil, proto.Bool(true)

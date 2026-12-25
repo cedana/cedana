@@ -329,14 +329,17 @@ func GiveToUser(ctx context.Context, path string, resp *daemon.DumpResp) {
 	}
 }
 
-// GiveAlong gives a file that belongs to a checkpoint to whoever the checkpoint was given to.
-func GiveAlong(path, checkpoint string) error {
+// GiveAlong gives a file that belongs to a checkpoint to whoever the checkpoint was given to. If it fails,
+// the file stays root's, as the checkpoint does then (GiveToUser).
+func GiveAlong(ctx context.Context, path, checkpoint string) {
 	info, err := os.Lstat(checkpoint)
-	if err != nil {
-		return err
+	if err == nil {
+		owner := info.Sys().(*syscall.Stat_t)
+		err = os.Lchown(path, int(owner.Uid), int(owner.Gid))
 	}
-	owner := info.Sys().(*syscall.Stat_t)
-	return os.Lchown(path, int(owner.Uid), int(owner.Gid))
+	if err != nil {
+		log.Ctx(ctx).Error().Err(err).Str("path", path).Msg("failed to give the file to the checkpoint's user")
+	}
 }
 
 // makeRootOnly gives the checkpoint in dir, and everything in it, to root, writable by root

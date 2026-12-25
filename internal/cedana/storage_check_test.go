@@ -41,7 +41,7 @@ func TestCheckStorage(t *testing.T) {
 
 	// A user of a directory they may write in can't have another file read as its name
 	secret := filepath.Join(other, "secret")
-	if err := os.WriteFile(secret, []byte("password"), 0o600); err != nil {
+	if err := os.WriteFile(secret, []byte("PASSWORD"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	linked := t.TempDir()

@@ -20,7 +20,7 @@ var (
 	PidFileFlag      = Flag{Full: "pid-file"}
 	ResultFileFlag   = Flag{Full: "result-file"}
 	ErrorFileFlag    = Flag{Full: "error-file"}
-	LabelFlag        = Flag{Full: "label"}
+	LabelsFileFlag   = Flag{Full: "labels-file"}
 	NoServerFlag     = Flag{Full: "no-server"}
 	StreamsFlag      = Flag{Full: "streams"}
 	JidFlag          = Flag{Full: "jid", Short: "j"}

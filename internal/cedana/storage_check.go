@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -21,6 +22,8 @@ import (
 // DIRECTORY_FILE is left in a local checkpoint directory. It names it, so that machines can tell whether
 // they have the same one.
 const DIRECTORY_FILE = ".cedana-storage"
+
+var directoryNames = regexp.MustCompile(`^[A-Z2-7]{8}$`) // as rand.Text makes them
 
 // STORAGE_ANSWERS_IN is how long a checkpoint directory's check may take.
 var STORAGE_ANSWERS_IN = 30 * time.Second
@@ -74,28 +77,45 @@ func checkDirectory(dir string) *daemon.HealthCheckComponent {
 
 func directoryName(dir string) (string, error) {
 	path := filepath.Join(dir, DIRECTORY_FILE)
-	// SECURITY: users may write in the directory: a link they put here is not followed
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err == nil {
-		name := rand.Text()[:8]
-		_, err = file.WriteString(name)
-		return name, errors.Join(err, file.Close())
+	name, err := readName(path)
+	if !errors.Is(err, os.ErrNotExist) {
+		return name, err
 	}
-	if !errors.Is(err, os.ErrExist) {
+	// Named whole or not at all, and by the first machine that does
+	name = rand.Text()[:8]
+	own := path + "-" + name
+	// SECURITY: users may write in the directory: a link they put there is not followed
+	file, err := os.OpenFile(own, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
 		return "", err
 	}
-	for range 10 {
-		if file, err = os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0); err != nil {
+	defer os.Remove(own)
+	_, err = file.WriteString(name)
+	if err := errors.Join(err, file.Close()); err != nil {
+		return "", err
+	}
+	if err := os.Link(own, path); err != nil && !errors.Is(err, os.ErrExist) {
+		if err := os.Rename(own, path); err != nil { // a filesystem without hard links
 			return "", err
 		}
-		name, err := io.ReadAll(io.LimitReader(file, 8))
-		file.Close()
-		if err != nil || len(name) == 8 {
-			return string(name), err
-		}
-		time.Sleep(200 * time.Millisecond) // another machine is just writing it
 	}
-	return "", errors.New(path + " is not whole")
+	return readName(path)
+}
+
+func readName(path string) (string, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	name := make([]byte, 8)
+	if _, err := io.ReadFull(file, name); err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	if !directoryNames.Match(name) { // a user may have written it
+		return "", fmt.Errorf("%s has no name that Cedana gave", path)
+	}
+	return string(name), nil
 }
 
 // checkRoundTrip writes a small file in dir, reads it back and deletes it.

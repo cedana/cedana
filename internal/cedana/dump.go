@@ -237,7 +237,8 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 			if err != nil || storage.IsRemote() || strings.Contains(path, "://") {
 				return err
 			}
-			return filesystem.GiveAlong(manifest.Path(path), path)
+			filesystem.GiveAlong(ctx, manifest.Path(path), path)
+			return nil
 		}
 
 		// An async dump returns before storage is done, so it reports no storage metrics: the

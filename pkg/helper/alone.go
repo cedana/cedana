@@ -119,17 +119,17 @@ func (h *Helper) Checkpoint(ctx context.Context, op *apiv1.Operation, work *apiv
 var ErrNone = errors.New("no such checkpoint")
 
 // Newest is the manifest of the newest checkpoint in dir that match takes, found without the spoke, or
-// ErrNone. Checkpoints are named by ids that sort by time, so the newest are read first. Deprecated ones
-// don't count.
-func (h *Helper) Newest(ctx context.Context, dir string, match func(*daemon.Manifest) bool) (*daemon.Manifest, error) {
+// ErrNone. Checkpoints are named by ids that sort by time, so the newest are read first, and only those
+// whose manifest's path maybe takes. Deprecated ones don't count.
+func (h *Helper) Newest(ctx context.Context, dir string, maybe func(path string) bool, match func(*daemon.Manifest) bool) (*daemon.Manifest, error) {
 	list, err := h.Daemon.ListPath(ctx, &daemon.ListPathReq{Path: dir})
 	if err != nil {
 		return nil, err
 	}
 	var manifests []string
 	for _, entry := range list.GetEntries() {
-		if strings.HasSuffix(entry.GetName(), manifest.Suffix) {
-			manifests = append(manifests, entry.GetName())
+		if name := entry.GetName(); strings.HasSuffix(name, manifest.Suffix) && maybe(under(dir, name)) {
+			manifests = append(manifests, name)
 		}
 	}
 	slices.Sort(manifests)

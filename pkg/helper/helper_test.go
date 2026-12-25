@@ -159,10 +159,14 @@ func TestStoppedDaemonIsTold(t *testing.T) {
 type storageDaemon struct {
 	Daemon
 	tried  atomic.Int32
+	down   atomic.Bool
 	checks []*daemon.HealthCheckComponent
 }
 
 func (d *storageDaemon) HealthCheck(_ context.Context, req *daemon.HealthCheckReq, _ ...grpc.CallOption) (*daemon.HealthCheckResp, error) {
+	if d.down.Load() {
+		return nil, errors.New("connection refused")
+	}
 	resp := &daemon.HealthCheckResp{Parts: map[string]*daemon.Part{"cedana": {}}}
 	if req.GetStorage() != "" {
 		d.tried.Add(1)
@@ -198,6 +202,22 @@ func TestStorageTried(t *testing.T) {
 		<-done
 		if tried := d.tried.Load(); (tried > 1) != c.again {
 			t.Errorf("errors %v: storage tried %d times", c.errs, tried)
+		}
+	}
+}
+
+// A daemon that did not answer has not tried the storage: the next check does.
+func TestStorageTriedOnceDaemonAnswers(t *testing.T) {
+	d := &storageDaemon{checks: []*daemon.HealthCheckComponent{{Name: "write"}}}
+	d.down.Store(true)
+	h := &Helper{Daemon: d, Node: "c1", about: apiv1.About_builder{CheckpointDir: "/ckpt"}.Build()}
+	h.send = func(m *apiv1.NodeMessage) error { d.down.Store(false); return nil }
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	go h.tellHealth(ctx, 10*time.Millisecond, true)
+	for deadline := time.Now().Add(5 * time.Second); d.tried.Load() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("storage was never tried")
 		}
 	}
 }

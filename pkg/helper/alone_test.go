@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,23 +62,28 @@ func TestStateOutlivesHelper(t *testing.T) {
 func TestNewest(t *testing.T) {
 	h := &Helper{Daemon: manyCheckpoints{n: 3 * SCAN_PARALLELISM}, Node: "c1"}
 	whichever := func(*daemon.Manifest) bool { return true }
+	all := func(string) bool { return true }
 	last := fmt.Sprintf("dump-%04d", 3*SCAN_PARALLELISM-1)
-	if m, err := h.Newest(t.Context(), "/dir", whichever); err != nil || m.GetName() != last || m.GetPath() != "/dir/"+last {
+	if m, err := h.Newest(t.Context(), "/dir", all, whichever); err != nil || m.GetName() != last || m.GetPath() != "/dir/"+last {
 		t.Errorf("newest: %v, %v, want %s", m, err, last)
 	}
-	if m, err := h.Newest(t.Context(), "/dir", func(m *daemon.Manifest) bool { return m.GetName() <= "dump-0007" }); err != nil || m.GetName() != "dump-0007" {
+	if m, err := h.Newest(t.Context(), "/dir", all, func(m *daemon.Manifest) bool { return m.GetName() <= "dump-0007" }); err != nil || m.GetName() != "dump-0007" {
 		t.Errorf("newest of those that match: %v, %v", m, err)
 	}
-	if _, err := h.Newest(t.Context(), "/dir", func(*daemon.Manifest) bool { return false }); !errors.Is(err, ErrNone) {
+	if _, err := h.Newest(t.Context(), "/dir", all, func(*daemon.Manifest) bool { return false }); !errors.Is(err, ErrNone) {
 		t.Errorf("none matches: %v", err)
+	}
+	first := func(path string) bool { return strings.HasPrefix(path, "/dir/dump-0000") }
+	if m, err := h.Newest(t.Context(), "/dir", first, whichever); err != nil || m.GetName() != "dump-0000" {
+		t.Errorf("newest of those it may be: %v, %v", m, err)
 	}
 	// Not knowing is not the same as none: a job must not start afresh for it.
 	h.Daemon = unlistable{}
-	if _, err := h.Newest(t.Context(), "csx://", whichever); err == nil || errors.Is(err, ErrNone) {
+	if _, err := h.Newest(t.Context(), "csx://", all, whichever); err == nil || errors.Is(err, ErrNone) {
 		t.Errorf("a storage that can't be listed: %v", err)
 	}
 	h.Daemon = unreadable{manyCheckpoints{n: 1}}
-	if _, err := h.Newest(t.Context(), "/dir", whichever); err == nil || errors.Is(err, ErrNone) {
+	if _, err := h.Newest(t.Context(), "/dir", all, whichever); err == nil || errors.Is(err, ErrNone) {
 		t.Errorf("a manifest that can't be read: %v", err)
 	}
 }

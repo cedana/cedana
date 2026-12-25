@@ -321,11 +321,10 @@ func (h *Helper) tellHealth(ctx context.Context, every time.Duration, known bool
 		if dir == "" {
 			health.SetChecks(append(health.GetChecks(), storage...))
 		} else {
-			tried = time.Now()
 			storage = nil
 			for _, c := range health.GetChecks() {
-				if c.GetPart() == cedana_io.STORAGE_CHECK {
-					storage = append(storage, c)
+				if c.GetPart() == cedana_io.STORAGE_CHECK { // not there if the daemon did not answer
+					storage, tried = append(storage, c), time.Now()
 				}
 			}
 		}
@@ -453,7 +452,11 @@ func (h *Helper) Restores(ctx context.Context) {
 			h.mu.Lock()
 			sent := h.restoring[f]
 			h.mu.Unlock()
-			if time.Since(r.StartedAt) > RESTORE_REPORTS_KEPT {
+			keep := RESTORE_REPORTS_KEPT
+			if r.Started != "" { // the spoke waits for none, but wants to know
+				keep = KEPT_REPORTS_FOR
+			}
+			if time.Since(r.StartedAt) > keep {
 				log.Warn().Str("operation_id", r.Operation).Msg("a restore report never reached the spoke; removed")
 				h.restored(f)
 				continue
@@ -468,7 +471,7 @@ func (h *Helper) Restores(ctx context.Context) {
 			h.restoring[f] = true
 			h.mu.Unlock()
 			logRestore(r)
-			h.deliver(apiv1.NodeMessage_builder{Operation: restoreOperation(r)}.Build(), r.StartedAt.Add(RESTORE_REPORTS_KEPT), func() {
+			h.deliver(apiv1.NodeMessage_builder{Operation: restoreOperation(r)}.Build(), r.StartedAt.Add(keep), func() {
 				log.Info().Str("operation_id", r.Operation).Str("task", r.Task).Str("outcome", r.Outcome).Msg("restore reported")
 				h.restored(f)
 			})

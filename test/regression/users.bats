@@ -184,6 +184,7 @@ EOF
     assert_success
     assert_output ""
     cedana job kill "$JID"
+    wait_for_no_pid "$(pid_for_jid "$JID")"
     cedana job delete "$JID"
     run_count
 
