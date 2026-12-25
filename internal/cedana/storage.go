@@ -270,7 +270,7 @@ func (s *Server) ReadPath(req *daemon.ReadPathReq, stream daemongrpc.Daemon_Read
 		var file io.ReadCloser
 		if local {
 			// The check above saw a regular file; a link swapped in since is not followed
-			file, err = os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+			file, err = filesystem.OpenOwned(path, syscall.O_NOFOLLOW)
 		} else {
 			file, err = storage.Open(ctx, path)
 		}

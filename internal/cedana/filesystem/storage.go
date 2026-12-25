@@ -2,12 +2,15 @@ package filesystem
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	cedana_io "github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/user"
 	"github.com/moby/sys/mountinfo"
 	"golang.org/x/sys/unix"
 )
@@ -16,17 +19,32 @@ import (
 type Storage struct{}
 
 func (s *Storage) Open(_ context.Context, path string) (io.ReadCloser, error) {
-	file, err := os.Open(path)
+	file, err := OpenOwned(path, 0)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open file: %w", err)
 	}
 	return file, nil
 }
 
+// OpenOwned opens a file to read, with extra flags. Where even root may not, as in a root-squashed NFS
+// directory, it opens it with its owner's rights.
+func OpenOwned(path string, flags int) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|flags, 0)
+	if !errors.Is(err, os.ErrPermission) || os.Geteuid() != 0 {
+		return file, err
+	}
+	info, statErr := os.Stat(path)
+	if statErr != nil {
+		return nil, err
+	}
+	owner := info.Sys().(*syscall.Stat_t)
+	return user.OpenFile(&syscall.Credential{Uid: owner.Uid, Gid: owner.Gid}, path, os.O_RDONLY|flags, 0)
+}
+
 func (s *Storage) Create(_ context.Context, path string) (io.WriteCloser, error) {
-	// SECURITY: a checkpoint directory that users write in could have a link here, for this (root) process
-	// to write through
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC|unix.O_NOFOLLOW, 0o666)
+	// SECURITY: what is stored of a process is its user's alone to read. A checkpoint directory that users
+	// write in could have a link here, for this (root) process to write through.
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC|unix.O_NOFOLLOW, DUMP_FILE_PERMS)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create file: %w", err)
 	}

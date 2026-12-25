@@ -82,6 +82,7 @@ dump_path() {
 
     path=$(dump_path)
     assert_equal "$(stat -c '%U %a' "$path")" "$ALICE 700"
+    assert_equal "$(stat -c '%U %a' "$path.manifest.json")" "$ALICE 600"
     run as "$BOB" ls "$path"
     assert_failure
     dumped=$(counted)
@@ -112,6 +113,7 @@ dump_path() {
     sleep 0.5
     path=$(as "$ALICE" cedana dump process "$(pgrep -o -u "$ALICE" count.sh)" --compression lz4 | awk '/Dumped to/ {print $NF}')
     assert_equal "$(stat -c '%U %a' "$path")" "$ALICE 600"
+    assert_equal "$(stat -c '%U %a' "$path.manifest.json")" "$ALICE 600"
     dumped=$(counted)
     as "$ALICE" cedana restore process --path "$path"
     sleep 1

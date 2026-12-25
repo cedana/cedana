@@ -3,7 +3,10 @@ package filesystem
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	cedana_io "github.com/cedana/cedana/pkg/io"
 )
@@ -64,4 +67,42 @@ func TestTier(t *testing.T) {
 	if got := Tier("/gone"); got != cedana_io.TierLocalDisk {
 		t.Errorf("no such directory: %s", got)
 	}
+}
+
+// In a root-squashed directory root reads no file but as its owner: here, root without its rights over
+// others' files.
+func TestOpenOwned(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	path := filepath.Join(t.TempDir(), "manifest")
+	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(path, 1234, 1234); err != nil {
+		t.Fatal(err)
+	}
+	for dir := filepath.Dir(path); dir != "/"; dir = filepath.Dir(dir) {
+		if info, _ := os.Stat(dir); info.Mode()&0o001 == 0 {
+			os.Chmod(dir, info.Mode()|0o011)
+		}
+	}
+	runtime.LockOSThread() // never unlocked: the thread ends with the test
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var caps [2]unix.CapUserData
+	if err := unix.Capget(&header, &caps[0]); err != nil {
+		t.Fatal(err)
+	}
+	caps[0].Effective &^= 1<<unix.CAP_DAC_OVERRIDE | 1<<unix.CAP_DAC_READ_SEARCH
+	if err := unix.Capset(&header, &caps[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Open(path); !os.IsPermission(err) {
+		t.Fatalf("root can read it by itself: %v", err)
+	}
+	file, err := OpenOwned(path, unix.O_NOFOLLOW)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
@@ -181,13 +182,6 @@ func DumpFilesystem(next types.Dump) types.Dump {
 
 				log.Ctx(ctx).Debug().Str("path", path).Str("compression", compression).Msg("creating tarball")
 
-				local := !storage.IsRemote() && !strings.Contains(req.Dir, "://")
-				if local {
-					if err := os.Chmod(path, DUMP_FILE_PERMS); err != nil {
-						return errors.Join(err, tarball.Close())
-					}
-				}
-
 				tarball = profiling.IOCategory(ctx, tarball, "storage", io.Tar, compression)
 
 				// Remote storage finishes the upload on Close, so what is there of a tarball that failed is deleted after
@@ -196,7 +190,7 @@ func DumpFilesystem(next types.Dump) types.Dump {
 					io.DeleteFailed(ctx, storage, path)
 					return fmt.Errorf("failed to create tarball: %w", err)
 				}
-				if local && key == nil {
+				if !storage.IsRemote() && !strings.Contains(req.Dir, "://") && key == nil {
 					GiveToUser(ctx, path, resp)
 				}
 
@@ -333,6 +327,16 @@ func GiveToUser(ctx context.Context, path string, resp *daemon.DumpResp) {
 		log.Ctx(ctx).Error().Err(err).Str("path", path).Msg("failed to give the checkpoint to its user")
 		resp.Messages = append(resp.Messages, fmt.Sprintf("Only root can restore %s, as it could not be given to its user: %v", path, err))
 	}
+}
+
+// GiveAlong gives a file that belongs to a checkpoint to whoever the checkpoint was given to.
+func GiveAlong(path, checkpoint string) error {
+	info, err := os.Lstat(checkpoint)
+	if err != nil {
+		return err
+	}
+	owner := info.Sys().(*syscall.Stat_t)
+	return os.Lchown(path, int(owner.Uid), int(owner.Gid))
 }
 
 // makeRootOnly gives the checkpoint in dir, and everything in it, to root, writable by root
