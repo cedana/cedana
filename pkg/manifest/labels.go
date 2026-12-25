@@ -11,6 +11,7 @@ const (
 	LabelNode           = "cedana.ai/node"            //
 	LabelTask           = "cedana.ai/task"            // id
 	LabelTaskName       = "cedana.ai/task-name"       //
+	LabelVouched        = "cedana.ai/vouched"         // where users can write manifests: root's word, which any node can check, on what the dump is of
 	LabelSpec           = "cedana.ai/spec"            // the scheduler's own description of the execution, to restore from
 	LabelWorkload       = "cedana.ai/workload"        // the workload and the execution dumped, with its cluster, as JSON
 )

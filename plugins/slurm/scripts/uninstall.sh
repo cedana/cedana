@@ -29,7 +29,7 @@ else
 fi
 
 # Remove config
-rm -rf /etc/cedana
+rm -rf /etc/cedana /var/lib/cedana-slurm
 rm -f /var/lib/cedana/plugins-* # what is noted of its plugins
 
 # Remove temporary files and logs

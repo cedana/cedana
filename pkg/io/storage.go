@@ -33,6 +33,13 @@ func DeleteFailed(ctx context.Context, storage Storage, path string) {
 	}
 }
 
+// STORAGE_CHECK is the part of a machine's health check that is of its checkpoint storage, and
+// DIRECTORY_CHECK the check in it whose value names a local directory: machines that share it tell the same.
+const (
+	STORAGE_CHECK   = "storage"
+	DIRECTORY_CHECK = "directory"
+)
+
 // Tiers of checkpoint storage, lowest to highest. A storage plugin declares its own as its
 // StorageTier. Memory and local disk are on the machine that wrote a dump alone; NFS stands for
 // every filesystem that machines share.
