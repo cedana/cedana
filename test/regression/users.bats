@@ -14,6 +14,7 @@ load_lib assert
 load_lib file
 
 setup_file() {
+    export BATS_NO_PARALLELIZE_WITHIN_FILE=true # the tests share the users, and end what runs as them
     export ALICE=cedana-alice-$$ BOB=cedana-bob-$$
     useradd -m "$ALICE"
     useradd -m "$BOB"

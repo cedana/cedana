@@ -623,6 +623,16 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 
 			log.Info().Msg("GPU dump starting")
 
+			// A controller that isn't root's writes its files as its user, beside CRIU. The directory
+			// is that user's only for as long.
+			if dir := opts.GetImagesDir(); os.Geteuid() == 0 && controller.UID != 0 && !opts.GetStream() {
+				if err = os.Chown(dir, int(controller.UID), int(controller.GID)); err != nil {
+					dumpErr <- fmt.Errorf("failed to let the GPU controller write the checkpoint: %w", err)
+					return
+				}
+				defer os.Chown(dir, 0, 0)
+			}
+
 			start := time.Now()
 			resp, err = controller.Dump(waitCtx, &gpu.DumpReq{
 				Dir:          opts.GetImagesDir(),

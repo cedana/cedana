@@ -64,6 +64,7 @@ func TestSaveAccessKey(t *testing.T) {
 
 	// The config, which every user reads, never has the login, and a command that writes it uses the login
 	for _, merge := range []bool{false, true} {
+		t.Setenv("CEDANA_CLOUD_URL", "") // CI sets its own
 		viper.Reset()
 		setDefaults()
 		bindEnvVars()
