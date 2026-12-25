@@ -172,6 +172,18 @@ EOF
     run as "$BOB" cedana ps
     refute_output --partial "$JID"
 
+    # Nor is a log that an earlier job of theirs left
+    cedana job kill "$JID"
+    wait_for_no_pid "$(pid_for_jid "$JID")"
+    cedana job delete "$JID"
+    as "$BOB" cedana run process --jid "$JID" sleep 60
+    run as "$BOB" cat /var/log/cedana-output-"$JID".log
+    assert_success
+    assert_output ""
+    cedana job kill "$JID"
+    cedana job delete "$JID"
+    run_count
+
     # Root sees and does all
     run cedana ps
     assert_output --partial "$JID"

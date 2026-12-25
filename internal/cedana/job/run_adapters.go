@@ -20,6 +20,12 @@ const DEFAULT_LOG_PATH_FORMATTER string = "/var/log/cedana-output-%s.log"
 // read. Only root can create files there.
 func createLog(jid string, uid, gid uint32) (string, error) {
 	path := fmt.Sprintf(DEFAULT_LOG_PATH_FORMATTER, jid)
+	// One of a job of another user, that had this JID before
+	if info, err := os.Lstat(path); err == nil && info.Sys().(*syscall.Stat_t).Uid != uid {
+		if err := os.Remove(path); err != nil {
+			return "", err
+		}
+	}
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return "", err
