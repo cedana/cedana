@@ -104,7 +104,7 @@ teardown() {
     assert_output --partial "Cedana runs on this node and $(nodes | wc -w) of SLURM's $(nodes | wc -w) other nodes"
     assert_output --partial ": reaches the spoke and the checkpoint storage"
     # Each node of the test's has a directory of its own
-    [[ "$SLURM_INSTALL_STORAGE" != /* ]] || assert_output --partial "restores only on those that share it"
+    [[ "$SLURM_INSTALL_STORAGE" != /* ]] || assert_output --partial "restores only on those that share its directory"
     wait_for_slurm_helpers
 
     # Only the spoke's node has a token of the organization's
