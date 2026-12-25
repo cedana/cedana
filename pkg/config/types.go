@@ -27,7 +27,7 @@ type (
 		LogLevelNoServer string `json:"log_level_no_server" key:"log_level_no_server" yaml:"log_level_no_server" mapstructure:"log_level_no_server"`
 		// Metrics is whether to send the logs and traces of every checkpoint and restore to the spoke, which
 		// keeps them in the cluster
-		Metrics bool `json:"metrics" key:"metrics" yaml:"metrics" mapstructure:"metrics" env_aliases:"CEDANA_METRICS_ENABLED"`
+		Metrics bool `json:"metrics" key:"metrics" yaml:"metrics" mapstructure:"metrics"`
 
 		// Door is the Unix socket where the node's helper serves the cluster's spoke (plugins, Cedana Storage,
 		// logs and traces), which only root can open
