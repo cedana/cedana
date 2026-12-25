@@ -65,7 +65,7 @@ High-performance low-overhead streaming of checkpoints is also supported by the 
 
 ## Enable by default
 
-To use Cedana Storage by default, set the `Checkpoint.Dir` field in the [configuration](../../get-started/configuration.md) to a path that starts with `cedana://`.
+To use Cedana Storage by default, set the `checkpoint.dir` field in the [configuration](../../get-started/configuration.md) to a path that starts with `cedana://`.
 
 ## See also
 

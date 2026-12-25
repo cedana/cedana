@@ -22,7 +22,7 @@ func TestWriteThenRead(t *testing.T) {
 	}
 
 	req := &daemon.DumpReq{Name: "job", Type: "runc", Labels: map[string]string{"cedana.ai/checkpoint": "c1", LabelStreams: "img-0,img-1"}}
-	wrote := map[string]map[string]string{"streamer": nil, "gpu": {FactChecksum: "sha256:ab", FactParent: ""}}
+	wrote := map[string]*daemon.Part{"streamer": nil, "gpu": NewPart("", 0, map[string]string{FactChecksum: "sha256:ab", FactParent: ""})}
 	installed := []plugins.Plugin{
 		{Name: "runc", Type: plugins.SUPPORTED, Version: "v1.2.3", Status: plugins.INSTALLED},
 		{Name: "criu", Type: plugins.EXTERNAL, Version: "v4.1", Status: plugins.INSTALLED},
@@ -50,6 +50,14 @@ func TestWriteThenRead(t *testing.T) {
 		m.Parts[PartCedana].GetFormat() != Format || !slices.Equal(m.Parts[PartCedana].GetFacts()[FactPlugins].GetValues(), []string{"runc"}) ||
 		m.Parts["gpu"].GetFacts()["cuda.version"].GetValues()[0] != "13.0" || m.Parts["gpu"].GetFacts()[FactParent] != nil {
 		t.Errorf("parts = %v, want cedana with the plugin of the dump's type, criu, gpu and streamer", m.Parts)
+	}
+	if m.Parts["gpu"].GetVersion() != "v9" || m.Parts["gpu"].GetFormat() != 1 {
+		t.Errorf("gpu = %v, want the installed plugin", m.Parts["gpu"])
+	}
+	// By a workload that has run since before that one was installed
+	wrote["gpu"] = NewPart("v8", 2, nil)
+	if gpu := New(req, &daemon.DumpResp{}, dump, 42, wrote, installed).Parts["gpu"]; gpu.GetVersion() != "v8" || gpu.GetFormat() != 2 {
+		t.Errorf("gpu = %v, want what wrote it", gpu)
 	}
 	machine := Machine(installed)
 	if got := machine[PartCedana].GetFacts()[FactPlugins].GetValues(); !slices.Equal(got, []string{"runc", "storage/s3"}) || machine["runc"] != nil || machine["oci-runtime"].GetVersion() != "v0.2" {

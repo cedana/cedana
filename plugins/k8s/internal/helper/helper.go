@@ -3,11 +3,13 @@
 package helper
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,14 +21,17 @@ import (
 	"github.com/cedana/cedana/internal/cedana/gpu"
 	"github.com/cedana/cedana/pkg/barrier"
 	"github.com/cedana/cedana/pkg/client"
+	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/helper"
 	"github.com/cedana/cedana/pkg/metrics"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/restorereport"
 	"github.com/cedana/cedana/plugins/runc/pkg/runc"
+	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 const (
@@ -106,13 +111,31 @@ func container(bundle string) (string, *criu.CriuOpts, error) {
 	return name, opts, nil
 }
 
+// Options of CRIU that are only about what the container has: whoever makes a container, or its image,
+// sets them. The others name files, commands and mounts of the node, where CRIU is root.
+// cedana-oci-runtime takes the same for its restores.
+var ownCriuOptions = []protoreflect.Name{
+	"ext_unix_sk", "file_locks", "force_irmap", "ghost_limit", "link_remap", "orphan_pts_master", "shell_job",
+	"tcp_close", "tcp_established", "tcp_skip_in_flight",
+}
+
 // ownCriuOpts are the CRIU options a container's environment asks for; nil for none.
 func ownCriuOpts(env []string) (*criu.CriuOpts, error) {
-	for _, kv := range env {
+	for _, kv := range slices.Backward(env) { // the last one is the container's, after its image's
 		if value, ok := strings.CutPrefix(kv, CRIU_OPTS_ENV+"="); ok && value != "" {
 			opts := &criu.CriuOpts{}
 			if err := protojson.Unmarshal([]byte(value), opts); err != nil {
 				return nil, fmt.Errorf("invalid %s: %w", CRIU_OPTS_ENV, err)
+			}
+			var err error
+			opts.ProtoReflect().Range(func(field protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
+				if !slices.Contains(ownCriuOptions, field.Name()) {
+					err = fmt.Errorf("invalid %s: a container may not set %s, only %v", CRIU_OPTS_ENV, field.Name(), ownCriuOptions)
+				}
+				return err == nil
+			})
+			if err != nil {
+				return nil, err
 			}
 			return opts, nil
 		}
@@ -127,6 +150,48 @@ func dumpOpts(own *criu.CriuOpts) *criu.CriuOpts {
 		proto.Merge(opts, own)
 	}
 	return opts
+}
+
+// KeepSpokeCA keeps the certificate of the spoke's CA, at path in this pod, on the node beside its config:
+// cedana-oci-runtime checks with it that the spoke asked for a restore. It returns once it is there, and
+// goes on until ctx is done, for a spoke that lost its data has another.
+func KeepSpokeCA(ctx context.Context, path string) error {
+	to := filepath.Join(HOST_ROOT, config.DIR_PATH, "spoke-ca.crt")
+	kept, err := keepCA(path, to, nil)
+	if err != nil {
+		return err
+	}
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Minute):
+			}
+			now, err := keepCA(path, to, kept)
+			if err != nil {
+				log.Warn().Err(err).Msg("the spoke's CA certificate is not kept on the node")
+				continue
+			}
+			kept = now
+		}
+	}()
+	return nil
+}
+
+// keepCA copies the certificate at path to another, whole, unless it is the one kept there.
+func keepCA(path, to string, kept []byte) ([]byte, error) {
+	ca, err := os.ReadFile(path)
+	if err != nil || bytes.Equal(ca, kept) {
+		return kept, err
+	}
+	if err := os.MkdirAll(filepath.Dir(to), config.DIR_PERM); err != nil {
+		return kept, err
+	}
+	if err := os.WriteFile(to+".tmp", ca, 0o644); err != nil {
+		return kept, err
+	}
+	return ca, os.Rename(to+".tmp", to)
 }
 
 // The pod's service account token, read for each call as the kubelet rotates it.
@@ -208,7 +273,7 @@ func (p *Pods) Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.Checkp
 		c := containers[task.GetName()]
 		c.Address, c.Image = p.ContainerdAddress, nil
 		req := &daemon.DumpReq{
-			Name: work.GetCheckpointId() + "-" + task.GetName(), Type: "containerd", Dir: work.GetStorage(),
+			Name: work.GetCheckpointId() + "-" + task.GetName(), Type: "containerd", Dir: work.GetCheckpointDir(),
 			Criu: criuOpts[task.GetName()], Details: &daemon.Details{Containerd: c},
 			Labels: helper.Labels(op, work, task, p.Node),
 		}

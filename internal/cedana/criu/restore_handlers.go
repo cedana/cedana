@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"syscall"
 	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
@@ -135,12 +136,8 @@ func Restore(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req
 	logFromFile(log, filepath.Join(criuOpts.GetImagesDir(), CRIU_RESTORE_LOG_FILE))
 
 	if err != nil {
-		// NOTE: It's possible that after the restore failed, the process
-		// exists as a zombie process. We need to reap it.
 		if pid := resp.GetState().GetPID(); pid != 0 {
-			if p, err := os.FindProcess(int(pid)); err == nil {
-				p.Wait()
-			}
+			reap(int(pid))
 		}
 
 		return nil, status.Errorf(codes.Internal, "failed CRIU restore: %v", err)
@@ -160,4 +157,16 @@ func Restore(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req
 	}
 
 	return code, err
+}
+
+// reap reaps the process that a failed restore may leave as a zombie, for up to a second. It doesn't wait
+// for one that goes on running: when the restore failed because its PID is taken, that may be by another
+// child of the daemon.
+func reap(pid int) {
+	for range 100 {
+		if done, err := syscall.Wait4(pid, nil, syscall.WNOHANG, nil); done != 0 || (err != nil && err != syscall.EINTR) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }

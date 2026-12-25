@@ -132,7 +132,7 @@ checkpoint_pod() {
     # A pod of its own is a workload by its name
     local payload
     payload=$(jq -n --arg name "$name" --arg namespace "$namespace" --arg directory "$directory" \
-        '{"name": $name, "namespace": $namespace, "storage": $directory}')
+        '{"name": $name, "namespace": $namespace, "checkpointDir": $directory}')
 
     spoke_api POST operations:checkpoint "$payload" | jq -er '.id'
 }

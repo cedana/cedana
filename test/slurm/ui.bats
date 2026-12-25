@@ -36,7 +36,7 @@ ui_curl() {
     [ "${out##*$'\n'}" = "401" ]
 
     # The session is kept, and calls the API as the credential's user
-    node="$(docker exec "$(slurm_spoke_container)" hostname -s)"
+    node="$(docker exec slurm-compute-01 hostname -s)"
     out="$(ui_curl -H "Authorization: Bearer $token" "$url/v1/clusters/local/nodes")"
     [ "${out##*$'\n'}" = "200" ]
     [[ "$out" == *"\"$node\""* ]]

@@ -15,6 +15,8 @@ set -euo pipefail
 
 { # read whole before any of it runs, so a download cut short runs nothing
 
+cd / # cedana plugin install takes a plugin's files from where it runs, if they are there
+
 export APP_NAME="cedana"
 
 # VERSION will be automatically injected by the CI workflow
@@ -73,21 +75,25 @@ download() {
 #############
 
 if [[ -z "${CEDANA_ENROLLMENT_TOKEN:-}" && ! -s /etc/cedana/enrollment-token ]]; then
-    echo "Error: set CEDANA_ENROLLMENT_TOKEN, an enrollment token from the Cedana UI ('Add a cluster or machine')" >&2
+    echo "Error: set CEDANA_ENROLLMENT_TOKEN, an enrollment token from the Cedana UI ('Add a cluster')" >&2
     exit 1
 fi
 # kept <flag>: what the spoke installed here runs with, for an upgrade that doesn't say otherwise
 kept() { { grep -oE -- " --$1=[^ ]*" /etc/systemd/system/cedana-spoke.service 2>/dev/null || true; } | cut -d= -f2-; }
-CEDANA_STORAGE=${CEDANA_STORAGE:-$(kept storage)}
+CEDANA_CHECKPOINT_DIR=${CEDANA_CHECKPOINT_DIR:-$(kept checkpoint-dir)}
+[[ -z "$CEDANA_CHECKPOINT_DIR" ]] || export CEDANA_CHECKPOINT_DIR # cedana's own setting too, checkpoint.dir
 CEDANA_REMOTE_CONTROL=${CEDANA_REMOTE_CONTROL:-$(kept remote-control)}
-if [[ -z "${CEDANA_PLUGINS:-}" ]]; then
+# The plugins of an install that was cut short, whose files may be gone by now
+PENDING=/etc/cedana/plugins.pending
+CEDANA_PLUGINS=${CEDANA_PLUGINS:-$(cat "$PENDING" 2>/dev/null || true)}
+if [[ -z "$CEDANA_PLUGINS" ]]; then
     CEDANA_PLUGINS=criu
     # An upgrade has the plugins that are here, of the new release
     [[ ! -x "$APP_PATH" ]] ||
         CEDANA_PLUGINS+=" $("$APP_PATH" plugin list 2>/dev/null | sed -nE '/^criu /d; s/^([a-z][^ ]*) .* (installed|outdated) .*/\1/p' | xargs)"
 fi
-if [[ "$CEDANA_STORAGE" == *://* && " $CEDANA_PLUGINS " != *" storage/${CEDANA_STORAGE%%://*} "* ]]; then
-    CEDANA_PLUGINS+=" storage/${CEDANA_STORAGE%%://*}"
+if [[ "$CEDANA_CHECKPOINT_DIR" == *://* && " $CEDANA_PLUGINS " != *" storage/${CEDANA_CHECKPOINT_DIR%%://*} "* ]]; then
+    CEDANA_PLUGINS+=" storage/${CEDANA_CHECKPOINT_DIR%%://*}"
 fi
 CEDANA_CLOUD_URL=${CEDANA_CLOUD_URL:-"https://cloud.cedana.ai"}
 CEDANA_PROPAGATOR_VERSION=${CEDANA_PROPAGATOR_VERSION:-"latest"}
@@ -104,6 +110,13 @@ fetch_cloud() {
     download "cat /etc/cedana/enrollment-token" \
         "${CEDANA_CLOUD_URL}/v1/registry/binaries/$1/file?version=$2&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" "$3"
 }
+# What an upgrade means to the checkpoints that are here, which the spoke before keeps count of: said now
+# and at the end
+checkpoints_note=""
+if [[ -n "${CEDANA_CHECKPOINT_FORMATS:-}" && -s /var/lib/cedana-spoke/checkpoints.json ]]; then
+    checkpoints_note=$(timeout 20 /usr/local/sbin/cedana-spoke checkpoints --release="$VERSION" --formats="$CEDANA_CHECKPOINT_FORMATS" || true)
+    [[ -z "$checkpoints_note" ]] || printf '%s\n\n' "$checkpoints_note"
+fi
 mkdir -p /usr/local/sbin
 fetch_cloud cedana-spoke "$CEDANA_PROPAGATOR_VERSION" /usr/local/sbin/cedana-spoke.tmp
 chmod 0755 /usr/local/sbin/cedana-spoke.tmp
@@ -123,7 +136,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/sbin/cedana-spoke --platform=machine --cloud=${CEDANA_CLOUD_URL} --enrollment-token-file=/etc/cedana/enrollment-token --remote-control=${CEDANA_REMOTE_CONTROL:-true} --storage=${CEDANA_STORAGE} --ui-dir=/usr/local/share/cedana-ui
+ExecStart=/usr/local/sbin/cedana-spoke --platform=machine --installed-release=${VERSION} --cloud=${CEDANA_CLOUD_URL} --enrollment-token-file=/etc/cedana/enrollment-token --remote-control=${CEDANA_REMOTE_CONTROL:-true} --checkpoint-dir=${CEDANA_CHECKPOINT_DIR} --ui-dir=/usr/local/share/cedana-ui
 User=root
 Restart=always
 RestartSec=5
@@ -142,7 +155,7 @@ session=""
 for _ in $(seq 60); do
     if [[ -s /var/lib/cedana-spoke/ca.crt ]] &&
         session=$(curl -fsS --unix-socket /run/cedana/spoke.sock -X POST http://spoke/session |
-            python3 -c 'import json,sys; print(json.load(sys.stdin)["token"], end="")' 2>/dev/null); then
+            grep -oP '"token"\s*:\s*"\K[^"]+'); then
         break
     fi
     echo "Waiting for the spoke..."
@@ -163,19 +176,21 @@ through_spoke() {
     download session_token "https://localhost:8443$1" "$2" --cacert /var/lib/cedana-spoke/ca.crt "${@:3}"
 }
 through_spoke "/v1/registry/binaries/cedana/file?version=${VERSION}&arch=${ARCH}&build=${CEDANA_PLUGINS_BUILDS}" "$APP_PATH.tmp"
-if [[ "$CEDANA_STORAGE" == cedana://* ]]; then
+if [[ "$CEDANA_CHECKPOINT_DIR" == cedana://* ]]; then
     # Said now, not at the first checkpoint. It asks where a file would go, and writes none.
     answer=$(mktemp)
     through_spoke /v1/storage/files:upload "$answer" \
         -H "Content-Type: application/json" -d '{"path": "install-check"}' ||
-        echo "Warning: checkpoints will fail. Install with CEDANA_STORAGE set to other storage, or add storage to the agreement." >&2
+        echo "Warning: checkpoints will fail. Install with CEDANA_CHECKPOINT_DIR set to another place, or add storage to the agreement." >&2
     rm -f "$answer"
 fi
+echo "$CEDANA_PLUGINS" >"$PENDING"
+chmod 0755 "$APP_PATH.tmp"
 mv -f "$APP_PATH.tmp" "$APP_PATH"
-chmod +x "$APP_PATH"
 
-# Delete any existing Cedana plugin libs to avoid incompatibilities with the new version
-rm -rf "${CEDANA_PLUGINS_LIB_DIR}"/libcedana-*.so
+# cedana crashes on a plugin built with another version of it. Not the GPU plugin, which running jobs
+# use, and cedana doesn't load.
+find "$CEDANA_PLUGINS_LIB_DIR" -maxdepth 1 -name 'libcedana-*.so' ! -name 'libcedana-gpu*' -delete
 
 # Update /etc/profile.d/cedana.sh with the new environment variables for plugins
 PROFILE_D_FILE="/etc/profile.d/cedana.sh"
@@ -190,6 +205,8 @@ fi
 
 version=$("$APP_PATH" --merge-config version)
 echo "Installed Cedana version $version"
+# A login of the machine's own (cedana login), from before it was a cluster, is not needed any more
+"$APP_PATH" logout &>/dev/null || true
 
 # The helper first: what follows reaches the spoke through its door.
 cat <<UNIT >/etc/systemd/system/cedana-machine-helper.service
@@ -216,10 +233,28 @@ for _ in $(seq 30); do
     [[ -S /run/cedana/door.sock ]] && break
     sleep 1
 done
-# shellcheck disable=SC2086
-$APP_PATH plugin install $CEDANA_PLUGINS
+# release_of <plugin>: the version of a plugin released on its own that goes with this release, as Cedana
+# Cloud says, or nothing for the registry's latest. Cedana's own plugins are always of its release.
+release_of() {
+    case "$1" in
+        *@*) ;; # says itself
+        criu | criu/*) echo "${CEDANA_PLUGINS_CRIU_VERSION:-}" ;;
+        gpu | gpu/*) echo "${CEDANA_PLUGINS_GPU_VERSION:-}" ;;
+        streamer) echo "${CEDANA_PLUGINS_STREAMER_VERSION:-}" ;;
+        oci-runtime) echo "${CEDANA_PLUGINS_OCI_RUNTIME_VERSION:-}" ;;
+    esac
+}
+plugins=()
+for plugin in $CEDANA_PLUGINS; do
+    version=$(release_of "$plugin")
+    plugins+=("$plugin${version:+@$version}")
+done
+# Exact: an older plugin does not stay in place of one that could not be fetched
+$APP_PATH plugin install --exact "${plugins[@]}"
+rm -f "$PENDING"
 $APP_PATH machine setup
 # It says hello again, now with the daemon's components.
 systemctl restart cedana-machine-helper.service
 echo "This machine is a Cedana cluster of one node. Its UI: ssh -L 3000:localhost:3000 <this machine>, then http://localhost:3000; sign in with the token of: cedana machine session"
+[[ -z "$checkpoints_note" ]] || printf '\n%s\n' "$checkpoints_note"
 }

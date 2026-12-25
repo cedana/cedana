@@ -98,9 +98,11 @@ const (
 	DEFAULT_CSX_SOCK_ADDR = "/run/csx.sock"
 )
 
-// The default global config. This will get overwritten
-// by the config file or env vars during startup, if they exist.
-var Global Config = Config{
+// The config in use: the defaults, which the config file and env vars overwrite during startup, if
+// they exist.
+var Global = Defaults
+
+var Defaults = Config{
 	// NOTE: Don't specify default address here as it depends on default protocol.
 	// Use above constants for default address for each protocol.
 	Protocol:         DEFAULT_PROTOCOL,
@@ -291,23 +293,26 @@ func path() string {
 	return filepath.Join(Dir, FILE_NAME+"."+FILE_TYPE)
 }
 
-// Token is the machine's login as it is now: `cedana login` may have written it to the config file
-// since this process read its config. The environment's takes precedence, as for every setting.
-func Token() string {
-	if os.Getenv(ENV_PREFIX+"_TOKEN") != "" {
-		return Global.Token
+// AccessKey is the machine's login as it is now: `cedana login` or `cedana logout` may have written the
+// config file since this process read its config. The environment's takes precedence, as for every setting.
+func AccessKey() string {
+	if key := os.Getenv(EnvVar("access_key")); key != "" {
+		return key
 	}
-	var saved struct{ Token string }
-	if data, err := os.ReadFile(path()); err == nil && json.Unmarshal(data, &saved) == nil && saved.Token != "" {
-		return saved.Token
+	var saved struct {
+		AccessKey string `json:"access_key"`
 	}
-	return Global.Token
+	data, err := os.ReadFile(path())
+	if err != nil || json.Unmarshal(data, &saved) != nil {
+		return Global.AccessKey
+	}
+	return saved.AccessKey
 }
 
-// SaveToken keeps the machine's login in the config file, with the Cedana Cloud it is for unless
-// that is the default one, and the rest of the file as it is. Only
+// SaveAccessKey keeps the machine's login in the config file, with the Cedana Cloud it is for unless
+// that is the default one, and the rest of the file as it is; none takes it out. Only
 // root can read the file from then on.
-func SaveToken(token string) error {
+func SaveAccessKey(key string) error {
 	fields := map[string]any{}
 	data, err := os.ReadFile(path())
 	if err == nil {
@@ -318,9 +323,11 @@ func SaveToken(token string) error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("failed to read %s: %w", path(), err)
 	}
-	fields["token"] = token
-	if Global.CloudURL != DEFAULT_CLOUD_URL {
-		fields["cloud_url"] = Global.CloudURL
+	if delete(fields, "access_key"); key != "" {
+		fields["access_key"] = key
+		if Global.CloudURL != DEFAULT_CLOUD_URL {
+			fields["cloud_url"] = Global.CloudURL
+		}
 	}
 	if data, err = json.MarshalIndent(fields, "", "  "); err != nil {
 		return err
@@ -328,7 +335,7 @@ func SaveToken(token string) error {
 	if err := os.MkdirAll(Dir, DIR_PERM); err != nil {
 		return err
 	}
-	// Beside it first, so that nobody finds half a file, nor one they can read with the token in it
+	// Beside it first, so that nobody finds half a file, nor one they can read with the key in it
 	tmp := path() + ".tmp"
 	os.Remove(tmp)
 	if err := os.WriteFile(tmp, append(data, '\n'), LOGIN_PERM); err != nil {
@@ -337,8 +344,8 @@ func SaveToken(token string) error {
 	if err := os.Rename(tmp, path()); err != nil {
 		return errors.Join(err, os.Remove(tmp))
 	}
-	Global.Token = token
-	viper.SetDefault("token", token)
+	Global.AccessKey = key
+	viper.SetDefault("access_key", key)
 	return nil
 }
 
@@ -359,7 +366,7 @@ func ForContainer() ([]byte, error) {
 	if err := json.Unmarshal(full, &fields); err != nil {
 		return nil, err
 	}
-	delete(fields, "token")
+	delete(fields, "access_key")
 	if aws, ok := fields["aws"].(map[string]any); ok {
 		delete(aws, "access_key_id")
 		delete(aws, "secret_access_key")
@@ -395,11 +402,13 @@ func Init(args ...Args) error {
 		}
 	}
 
-	var login struct{ Token string }
-	if data, err := os.ReadFile(path()); err == nil && json.Unmarshal(data, &login) == nil && login.Token != "" {
-		viper.SetDefault("token", login.Token)
+	var login struct {
+		AccessKey string `json:"access_key"`
 	}
-	if viper.GetString("token") != "" {
+	if data, err := os.ReadFile(path()); err == nil && json.Unmarshal(data, &login) == nil && login.AccessKey != "" {
+		viper.SetDefault("access_key", login.AccessKey)
+	}
+	if viper.GetString("access_key") != "" {
 		viper.SetConfigPermissions(LOGIN_PERM)
 		if err := os.Chmod(path(), LOGIN_PERM); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
@@ -460,15 +469,19 @@ func bindEnvVars() {
 	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	for _, field := range utils.ListLeaves(Config{}) {
 		tag := utils.GetTag(Config{}, field, FILE_TYPE)
-		envVar := ENV_PREFIX + "_" + strings.ToUpper(strings.ReplaceAll(tag, ".", "_"))
 
 		// get env aliases from struct tag
 		aliasesStr := utils.GetTag(Config{}, field, "env_aliases")
-		aliases := []string{tag, envVar}
+		aliases := []string{tag, EnvVar(tag)}
 		aliases = append(aliases, strings.Split(aliasesStr, ",")...)
 
 		viper.MustBindEnv(aliases...)
 	}
 
 	viper.AutomaticEnv()
+}
+
+// EnvVar is the environment variable of a setting, e.g. CEDANA_CHECKPOINT_DIR of checkpoint.dir.
+func EnvVar(setting string) string {
+	return ENV_PREFIX + "_" + strings.ToUpper(strings.ReplaceAll(setting, ".", "_"))
 }

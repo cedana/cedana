@@ -42,7 +42,9 @@ func StartTiming(ctx context.Context, f ...any) (childCtx context.Context, end f
 		duration := time.Since(data.Start)
 		steps.end(childCtx)
 		span.End()
+		tree.Lock()
 		data.Duration = duration.Nanoseconds()
+		tree.Unlock()
 
 		log.Trace().Str("in", data.Name).Msgf("spent %s", duration)
 	})
@@ -61,15 +63,16 @@ func StartTimingComponent(ctx context.Context, f ...any) (childCtx context.Conte
 		return ctx, func() {}
 	}
 
-	component := &Data{Name: getName(f...)}
-	data.Components = append(data.Components, component)
+	component := data.add(&Data{Name: getName(f...)})
 
 	start := time.Now()
 	childCtx = context.WithValue(ctx, keys.PROFILING_CONTEXT_KEY, component)
 
 	end = func() {
 		duration := time.Since(start)
+		tree.Lock()
 		component.Duration = duration.Nanoseconds()
+		tree.Unlock()
 
 		log.Trace().Str("in", component.Name).Msgf("spent %s", duration)
 	}
@@ -89,30 +92,16 @@ func StartTimingCategory(ctx context.Context, category string, f ...any) (childC
 		return ctx, func() {}
 	}
 
-	var categoryComponent *Data
-	// Add to existing category component if it exists
-	for _, component := range data.Components {
-		if component.Name == category {
-			categoryComponent = component
-			break
-		}
-	}
-	if categoryComponent == nil {
-		categoryComponent = &Data{
-			Name: category,
-		}
-		data.Components = append(data.Components, categoryComponent)
-	}
-
-	childComponent := &Data{Name: getName(f...)}
-	categoryComponent.Components = append(categoryComponent.Components, childComponent)
+	categoryComponent, childComponent := data.addToCategory(category, &Data{Name: getName(f...)})
 
 	start := time.Now()
 
 	end = func() {
 		duration := time.Since(start)
+		tree.Lock()
 		categoryComponent.Duration += duration.Nanoseconds()
 		childComponent.Duration = duration.Nanoseconds()
+		tree.Unlock()
 
 		log.Trace().Str("in", data.Name).Msgf("spent %s", duration)
 	}
@@ -129,8 +118,7 @@ func AddTimingParallelComponent(ctx context.Context, duration time.Duration, f .
 		return ctx
 	}
 
-	component := &Data{Name: getName(f...), Duration: duration.Nanoseconds(), Parallel: true}
-	data.Components = append(data.Components, component)
+	component := data.add(&Data{Name: getName(f...), Duration: duration.Nanoseconds(), Parallel: true})
 
 	childCtx = context.WithValue(ctx, keys.PROFILING_CONTEXT_KEY, component)
 	log.Trace().Str("in", component.Name).Msgf("spent %s", duration)

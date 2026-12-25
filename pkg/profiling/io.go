@@ -78,8 +78,7 @@ func IORedundantComponent[T any](ctx context.Context, w T, f ...any) T {
 		return w
 	}
 
-	component := &Data{Name: getName(f...), Redundant: true}
-	data.Components = append(data.Components, component)
+	component := data.add(&Data{Name: getName(f...), Redundant: true})
 
 	var beginning time.Time
 
@@ -88,6 +87,8 @@ func IORedundantComponent[T any](ctx context.Context, w T, f ...any) T {
 	}
 
 	end := func(n *int) {
+		tree.Lock()
+		defer tree.Unlock()
 		component.Duration += time.Since(beginning).Nanoseconds()
 		component.IO += int64(*n)
 	}
@@ -121,23 +122,7 @@ func IOCategory[T any](ctx context.Context, w T, category string, f ...any) T {
 		return w
 	}
 
-	var categoryComponent *Data
-	// Add to existing category component if it exists
-	for _, component := range data.Components {
-		if component.Name == category {
-			categoryComponent = component
-			break
-		}
-	}
-	if categoryComponent == nil {
-		categoryComponent = &Data{
-			Name: category,
-		}
-		data.Components = append(data.Components, categoryComponent)
-	}
-
-	childComponent := &Data{Name: getName(f...)}
-	categoryComponent.Components = append(categoryComponent.Components, childComponent)
+	categoryComponent, childComponent := data.addToCategory(category, &Data{Name: getName(f...)})
 
 	var beginning time.Time
 
@@ -147,6 +132,8 @@ func IOCategory[T any](ctx context.Context, w T, category string, f ...any) T {
 
 	end := func(n *int) {
 		duration := time.Since(beginning)
+		tree.Lock()
+		defer tree.Unlock()
 		categoryComponent.Duration += duration.Nanoseconds()
 		childComponent.Duration += duration.Nanoseconds()
 		childComponent.IO += int64(*n)
@@ -181,23 +168,7 @@ func IOParallelCategory[T any](ctx context.Context, w T, category string, f ...a
 		return w
 	}
 
-	var categoryComponent *Data
-	// Add to existing category component if it exists
-	for _, component := range data.Components {
-		if component.Name == category {
-			categoryComponent = component
-			break
-		}
-	}
-	if categoryComponent == nil {
-		categoryComponent = &Data{
-			Name: category,
-		}
-		data.Components = append(data.Components, categoryComponent)
-	}
-
-	childComponent := &Data{Name: getName(f...), Parallel: true}
-	categoryComponent.Components = append(categoryComponent.Components, childComponent)
+	_, childComponent := data.addToCategory(category, &Data{Name: getName(f...), Parallel: true})
 
 	var beginning time.Time
 
@@ -206,6 +177,8 @@ func IOParallelCategory[T any](ctx context.Context, w T, category string, f ...a
 	}
 
 	end := func(n *int) {
+		tree.Lock()
+		defer tree.Unlock()
 		// Don't count parallel durations towards the category total
 		childComponent.Duration = time.Since(beginning).Nanoseconds()
 		childComponent.IO += int64(*n)
@@ -236,6 +209,8 @@ func AddIO(ctx context.Context, n int64) {
 	if !ok {
 		return
 	}
+	tree.Lock()
+	defer tree.Unlock()
 	data.IO += n
 }
 
@@ -245,6 +220,8 @@ func MarkRedundant(ctx context.Context) {
 	if !ok {
 		return
 	}
+	tree.Lock()
+	defer tree.Unlock()
 	data.Redundant = true
 }
 
@@ -254,5 +231,7 @@ func MarkIORedundant(ctx context.Context) {
 	if !ok {
 		return
 	}
+	tree.Lock()
+	defer tree.Unlock()
 	data.IORedundant = true
 }

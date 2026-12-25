@@ -76,7 +76,7 @@ func (j *Jobs) Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.Checkp
 		return nil, nil, helper.Failed(apiv1.FailureReason_FAILURE_REASON_ID_MISMATCH, "job %s runs as %s now, not %s", jid, run, exec.GetId())
 	}
 	req := &daemon.DumpReq{
-		Name: work.GetCheckpointId(), Dir: work.GetStorage(), Details: &daemon.Details{JID: proto.String(jid)},
+		Name: work.GetCheckpointId(), Dir: work.GetCheckpointDir(), Details: &daemon.Details{JID: proto.String(jid)},
 		Criu:   &criu.CriuOpts{LeaveRunning: proto.Bool(op.GetTrigger() != apiv1.Trigger_TRIGGER_PREEMPTION)},
 		Labels: helper.Labels(op, work, task, j.Node),
 	}
@@ -92,6 +92,7 @@ func (j *Jobs) Dump(ctx context.Context, op *apiv1.Operation, work *apiv1.Checkp
 // says when it ends.
 func SignIn(ctx context.Context, path string) (string, time.Time, error) {
 	c := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
+		DisableKeepAlives: true, // this one request is all it is for
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", path)
 		},

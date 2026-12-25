@@ -97,13 +97,35 @@ func (s Status) String() string {
 	}
 }
 
+// BinaryVersion is the version a binary says it is of, "unknown" when it doesn't.
+func BinaryVersion(binary string) string {
+	out, err := exec.Command(binary, "--version").Output()
+	if err != nil {
+		return "unknown"
+	}
+	return tidyVersion(string(out))
+}
+
+func tidyVersion(version string) string {
+	version, _, _ = strings.Cut(strings.TrimSpace(version), "\n")
+	version = version[strings.LastIndex(version, " ")+1:]
+	if version == "" {
+		return "unknown"
+	}
+	// Add 'v' prefix if missing, and version starts with a number
+	if version[0] >= '0' && version[0] <= '9' {
+		version = "v" + version
+	}
+	return version
+}
+
 // SyncVersion fetches the version of the locally installed plugin
 func (p *Plugin) SyncVersion() {
 	version := "unknown"
 	switch p.Type {
 	case SUPPORTED: // can fetch from symbol
 		featureVersion.IfAvailable(func(name string, versionSym string) error {
-			version = strings.TrimSpace(versionSym)
+			version = tidyVersion(versionSym)
 			return nil
 		}, p.Name)
 	case EXTERNAL: // can fetch by executing first binary with flag
@@ -112,30 +134,7 @@ func (p *Plugin) SyncVersion() {
 		}
 		binary := p.Binaries[0]
 		if !strings.HasSuffix(binary.Name, ".sh") { // dont do for scripts
-			cmd := exec.Command(binary.Name, "--version")
-			cmd.Env = append(os.Environ(), "PATH="+BinDir+":"+os.Getenv("PATH"))
-			if out, err := cmd.Output(); err == nil {
-				if v := strings.TrimSpace(string(out)); v != "" {
-					version = v
-				}
-			}
-		}
-	}
-
-	if version != "unknown" {
-		// Get first line
-		if i := strings.Index(version, "\n"); i > 0 {
-			version = version[:i]
-		}
-
-		// Get last word
-		if i := strings.LastIndex(version, " "); i > 0 {
-			version = version[i+1:]
-		}
-
-		// Add 'v' prefix if missing, and version starts with a number
-		if version != "" && version[0] >= '0' && version[0] <= '9' {
-			version = "v" + version
+			version = BinaryVersion(p.BinaryPaths()[0])
 		}
 	}
 

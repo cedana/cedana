@@ -14,6 +14,20 @@ rm -rf /host/dev/shm/*cedana*
 rm -f /host/"$CEDANA_PLUGINS_LIB_DIR"/*cedana*
 rm -f /host/"$CEDANA_PLUGINS_BIN_DIR"/*cedana*
 rm -f /host/"$CEDANA_PLUGINS_BIN_DIR"/criu # installed by the criu plugin
+rm -f /host/var/lib/cedana/plugins-* # what is noted of them
+
+# A container that runs is stopped and removed with the runtime binary it was started with, and without
+# it its pod could not be deleted. runc, which the cedana runtime runs containers with, takes its place.
+if grep -qs cedana-oci-runtime /host/run/{containerd,k3s/containerd}/io.containerd.runtime.v2.task/*/*/options.json; then
+    echo "Pods of the cedana RuntimeClass still run: leaving $CEDANA_PLUGINS_BIN_DIR/cedana-oci-runtime, which only runs runc, to stop them with"
+    cat <<'END_CAT' >/host/"$CEDANA_PLUGINS_BIN_DIR"/cedana-oci-runtime
+#!/bin/sh
+# Left by Cedana's uninstall, to stop the containers that it had started
+PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+exec runc "$@"
+END_CAT
+    chmod 0755 /host/"$CEDANA_PLUGINS_BIN_DIR"/cedana-oci-runtime
+fi
 
 # Remove leftover systemd unit files (reset-service.sh already stops and
 # disables the service when systemd is available)

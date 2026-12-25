@@ -25,6 +25,10 @@ type Manager interface {
 	// GetID returns the ID of the GPU controller for a given PID.
 	GetID(pid uint32) string
 
+	// Release returns the version, and the format of its checkpoints, of the plugin that a given PID
+	// started with, if it isn't the installed one anymore.
+	Release(pid uint32) (version string, format uint32)
+
 	// Freeze the GPU for a given PID
 	Freeze(ctx context.Context, pid uint32) error
 

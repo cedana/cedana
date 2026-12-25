@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-1. A cluster, if only of this machine: released plugins come through its spoke (see [authentication](../get-started/authentication.md)).
+1. A machine that can install plugins: a node of a cluster, or one that is logged in (see [authentication](../get-started/authentication.md)).
 2. Install the **containerd** plugin with `sudo cedana plugin install containerd`.
 3. Install the **OCI runtime** plugin with `sudo cedana plugin install oci-runtime`, and the plugin for the underlying OCI runtime (see [Supported runtimes](#supported-runtimes)):
    - If the runtime binary is `runc` (default), install the lower-level **runc** plugin with `sudo cedana plugin install runc`.

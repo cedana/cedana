@@ -10,16 +10,14 @@ We build on top of and leverage [CRIU](https://github.com/checkpoint-restore/cri
 
 For a list of supported container runtimes, see [features](https://docs.cedana.ai/daemon/get-started/features).
 
-We can monitor, migrate and automate checkpoints across a real-time network and compute configuration enabling ephemeral and hardware agnostic compute. See [our website](https://cedana.ai) for more information about our managed product.
+This repository runs on one machine. Cedana for a Kubernetes or SLURM cluster, with an API, a UI and policies, builds on it: see the [Cedana docs](https://docs.cedana.ai).
 
 Some problems Cedana can help solve include:
 
 - Cold-starts for containers & processes
 - Keeping a process or container running independent of hardware/network failure
-- Managing multiprocess/multinode systems (independent of Kubernetes/SLURM or any orchestration)
 - Kubernetes checkpoint/restore
 - GPU checkpoint/restore
-- And more!
 
 ## Documentation
 

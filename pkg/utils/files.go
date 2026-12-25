@@ -2,6 +2,7 @@ package utils
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -89,7 +90,7 @@ func CopyFile(src, dest string) error {
 	}
 
 	_, err = io.Copy(destFile, srcFile)
-	if err != nil {
+	if err = errors.Join(err, destFile.Close()); err != nil {
 		return fmt.Errorf("could not copy file contents: %s", err)
 	}
 

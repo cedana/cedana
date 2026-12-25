@@ -27,8 +27,8 @@ func Path(dump string) string {
 }
 
 // New describes a finished dump. parts are what plugins released on their own wrote of it, by
-// plugin, each with what it reports of its part.
-func New(req *daemon.DumpReq, resp *daemon.DumpResp, path string, size int64, parts map[string]map[string]string, installed []plugins.Plugin) *daemon.Manifest {
+// plugin, each with what it says of its part: for the rest, the installed plugin is what wrote it.
+func New(req *daemon.DumpReq, resp *daemon.DumpResp, path string, size int64, parts map[string]*daemon.Part, installed []plugins.Plugin) *daemon.Manifest {
 	return &daemon.Manifest{
 		Name:        req.GetName(),
 		Path:        path,
@@ -77,22 +77,33 @@ func Read(ctx context.Context, storage cedana_io.Storage, dump string) (*daemon.
 		return nil, err
 	}
 	defer file.Close()
-	data, err := io.ReadAll(file)
+	m, err := Decode(file)
 	if err != nil {
-		return nil, err
-	}
-	m, err := Parse(data)
-	if err != nil {
-		return nil, fmt.Errorf("invalid manifest %s: %w", Path(dump), err)
+		return nil, fmt.Errorf("%s: %w", Path(dump), err)
 	}
 	return m, nil
 }
 
-func Parse(data []byte) (*daemon.Manifest, error) {
+// ErrInvalid is of a file that was read, and is no manifest.
+var ErrInvalid = errors.New("invalid manifest")
+
+// maxSize is the largest manifest that is read: users can write in a checkpoint directory. The largest
+// thing in one is the workload's spec, of which Kubernetes takes 1.5 MiB and SLURM a 4 MiB script.
+const maxSize = 32 << 20
+
+// Decode reads a manifest from r.
+func Decode(r io.Reader) (*daemon.Manifest, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxSize {
+		return nil, fmt.Errorf("%w: larger than %d bytes", ErrInvalid, maxSize)
+	}
 	m := &daemon.Manifest{}
 	// A newer release may have added fields; the version decides whether that matters.
 	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(data, m); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	return m, nil
 }

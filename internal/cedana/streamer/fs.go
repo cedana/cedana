@@ -122,7 +122,7 @@ func NewStreamingFs(
 	wg := &sync.WaitGroup{}
 	io := &sync.WaitGroup{}
 	io.Add(int(streams))
-	ioErr := make(chan error, streams)
+	ioErr := make(chan error, 2*streams) // a stream's failure, and its file's: read only once all have ended
 	for i := range streams {
 		compression, err := cedana_io.CompressionFromExt(paths[i])
 		if err != nil {
@@ -215,7 +215,6 @@ func NewStreamingFs(
 
 	ready := make(chan bool, 1)
 	exited := make(chan bool, 1)
-	defer close(ready)
 
 	// Mark ready when we read init progress message on stderr
 	wg.Go(func() {
@@ -227,7 +226,10 @@ func NewStreamingFs(
 			}
 			lastMsg = scanner.Text()
 			if lastMsg == INIT_PROGRESS_MSG {
-				ready <- true
+				select {
+				case ready <- true:
+				default:
+				}
 			}
 			// The streamer has no log levels, it only marks the error it exits with. The rest
 			// are details to us, so trace.

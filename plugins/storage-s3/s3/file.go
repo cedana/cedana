@@ -13,7 +13,8 @@ import (
 	"github.com/cedana/cedana/pkg/utils"
 )
 
-const MULTIPART_SIZE = 5 * utils.MEBIBYTE
+// S3 takes up to 10,000 parts, so a file may be up to about 312 GiB. The uploader holds six in memory.
+const MULTIPART_SIZE = 32 * utils.MEBIBYTE
 
 type File struct {
 	ctx    context.Context

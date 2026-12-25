@@ -41,8 +41,8 @@ func CreateContainer(next types.Run) types.Run {
 			}
 
 			// Ensure the image is unpacked for the snapshotter in use
-			unpacked, err := image.IsUnpacked(ctx, details.Snapshotter)
-			if err != nil {
+			var unpacked bool // here and below not with :=, or what is deferred would not see that next failed
+			if unpacked, err = image.IsUnpacked(ctx, details.Snapshotter); err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to check if image is unpacked: %v", err)
 			}
 			if !unpacked {
@@ -72,8 +72,9 @@ func CreateContainer(next types.Run) types.Run {
 				)
 			}
 
-			annotations, withRuntime, err := withOCIRuntime(opts, containerd_utils.PluginForRuntime(client.Runtime()), nil)
-			if err != nil {
+			var annotations oci.SpecOpts
+			var withRuntime containerd.NewContainerOpts
+			if annotations, withRuntime, err = withOCIRuntime(opts, containerd_utils.PluginForRuntime(client.Runtime()), nil); err != nil {
 				return nil, err
 			}
 			specOpts = append(specOpts, annotations)

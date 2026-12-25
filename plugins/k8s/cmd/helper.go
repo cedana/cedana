@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -65,12 +66,18 @@ var setupCmd = &cobra.Command{
 			wg.Wait()
 		}()
 
+		var away bool   // the spoke did not answer in time, so setup keeps the plugins that are here
+		var again error // why the helper ends for Kubernetes to start it again
 		if config.Global.K8s.Spoke != "" {
-			server, err := serveDoor(ctx)
+			var server *http.Server
+			server, away, err = serveDoor(ctx)
 			if err != nil {
 				return fmt.Errorf("serve the spoke's door on the node: %w", err)
 			}
 			defer server.Close()
+			if err := k8s_helper.KeepSpokeCA(ctx, config.Global.K8s.SpokeCA); err != nil {
+				return fmt.Errorf("keep the spoke's CA certificate on the node: %w", err)
+			}
 		}
 
 		if config.Global.Metrics {
@@ -88,35 +95,17 @@ var setupCmd = &cobra.Command{
 			return fmt.Errorf("failed to set CEDANA_INSTALL_DEPS: %w", err)
 		}
 
-		// The release a node was moved to stays across helper restarts; one whose cedana can't be
-		// fetched now gives way to the install's, and the spoke moves the node again later.
-		kept := keptRelease()
-		if kept != nil {
-			if err := fetchCedana(ctx, kept.GetVersion()); err != nil {
-				log.Warn().Err(err).Str("release", kept.GetVersion()).Msg("the release this node ran can't be installed now: installing the install's own")
-				kept = nil
-				if err := os.Remove(RELEASE_PATH); err != nil && !os.IsNotExist(err) {
-					return err
-				}
-			}
-		}
-		if err := useRelease(kept); err != nil {
-			return err
-		}
-
-		steps := append([]string{
-			script.Chroot("/host", scripts.ResetService),
-			script.Chroot("/host", scripts.InstallDeps),
-		}, installSteps()...)
 		err = script.Run(
 			log.With().Str("operation", "setup").Logger().Level(zerolog.DebugLevel).WithContext(ctx),
-			append(steps,
-				script.Chroot("/host", k8scripts.ConfigureContainerd),
-				script.Chroot("/host", k8scripts.ConfigureKubelet),
-				script.Chroot("/host", k8scripts.ConfigureSysctl),
-				script.Chroot("/host", scripts.ConfigureShm),
-				script.Chroot("/host", scripts.InstallService),
-			)...,
+			script.Chroot("/host", scripts.ResetService),
+			script.Chroot("/host", scripts.InstallDeps),
+			k8scripts.Install,
+			script.Chroot("/host", k8scripts.InstallPlugins),
+			script.Chroot("/host", k8scripts.ConfigureContainerd),
+			script.Chroot("/host", k8scripts.ConfigureKubelet),
+			script.Chroot("/host", k8scripts.ConfigureSysctl),
+			script.Chroot("/host", scripts.ConfigureShm),
+			script.Chroot("/host", scripts.InstallService),
 		)
 		if err != nil {
 			log.Error().Err(err).Msg("failed to setup daemon")
@@ -130,25 +119,49 @@ var setupCmd = &cobra.Command{
 		}
 		defer cedana.Close()
 
+		if away {
+			go func() {
+				if awaitSpoke(ctx, 30*time.Second) {
+					again = errors.New("the spoke answers now: starting over, to install this node's plugins from it")
+					cancel()
+				}
+			}()
+		}
+
 		runHelper(ctx)
 
-		return nil
+		return again
 	},
 }
 
+// awaitSpoke returns true once the spoke lists its registry, false when ctx ends first.
+func awaitSpoke(ctx context.Context, every time.Duration) bool {
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(every):
+		}
+		if _, reason := askSpoke(ctx); reason == "" {
+			return true
+		}
+	}
+}
+
 // serveDoor serves the spoke's door on the node (see helper.Door), where what setup installs and
-// starts on the host looks for it. Returns once the spoke answers through it, as setup needs the door.
-func serveDoor(ctx context.Context) (*http.Server, error) {
+// starts on the host looks for it. Returns once the spoke answers through it, as setup needs the door, or
+// has been away for SPOKE_WAIT.
+func serveDoor(ctx context.Context) (server *http.Server, away bool, err error) {
 	host, _, err := net.SplitHostPort(config.Global.K8s.Spoke)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	config.Global.Door = k8s_helper.HOST_ROOT + config.Global.Door // the host's, as this container sees it
 	listener, err := door.Listen(config.Global.Door)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	server := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: helper.Door(net.JoinHostPort(host, config.Global.K8s.SpokeDoorPort), config.Global.K8s.SpokeCA, k8s_helper.PodToken, nil)}
+	server = &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: helper.Door(net.JoinHostPort(host, config.Global.K8s.SpokeDoorPort), config.Global.K8s.SpokeCA, k8s_helper.PodToken, nil)}
 	go server.Serve(listener)
 
 	// The spoke's CA reaches a new helper's volume a minute or two after it starts
@@ -160,7 +173,7 @@ func serveDoor(ctx context.Context) (*http.Server, error) {
 		select {
 		case <-ctx.Done():
 			server.Close()
-			return nil, ctx.Err()
+			return nil, false, ctx.Err()
 		case <-time.After(5 * time.Second):
 		}
 	}
@@ -174,17 +187,18 @@ func serveDoor(ctx context.Context) (*http.Server, error) {
 			if reason != "" {
 				log.Warn().Str("reason", reason).Msg("no registry from the spoke: installing what this node and the spoke have")
 			}
+			away = wait
 			break
 		}
 		log.Info().Str("reason", reason).Msg("waiting for the spoke to answer")
 		select {
 		case <-ctx.Done():
 			server.Close()
-			return nil, ctx.Err()
+			return nil, false, ctx.Err()
 		case <-time.After(5 * time.Second):
 		}
 	}
-	return server, nil
+	return server, away, nil
 }
 
 // How long setup waits for the spoke before installing without its registry.
@@ -309,8 +323,6 @@ func superviseHelper(ctx context.Context) {
 		log.Error().Err(err).Msg("this node's name is not known: it takes no checkpoint requests")
 		return
 	}
-	h.Upgrade = upgrade
-	h.Release = func() string { return keptRelease().GetVersion() }
 	go h.Restores(ctx)
 	h.Supervise(ctx, config.Global.K8s.Spoke, config.Global.K8s.SpokeCA)
 }

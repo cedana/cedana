@@ -16,12 +16,12 @@ SPOKE_UNIT=/etc/systemd/system/cedana-spoke.service
 if [[ ! -f "$SPOKE_UNIT" ]]; then
     ! compgen -G '/usr/local/bin/cedana-install.*' >/dev/null || SHARED=1
 else
+    systemctl disable --now cedana-spoke.service || true # first: a running spoke would enroll the cluster again
     if [[ -s /etc/cedana/enrollment-token ]]; then
         cloud=$(grep -o -- '--cloud=[^ ]*' "$SPOKE_UNIT" | cut -d= -f2- || true)
         /usr/local/sbin/cedana-spoke deregister --platform=slurm ${cloud:+--cloud="$cloud"} \
             --enrollment-token-file=/etc/cedana/enrollment-token || true
     fi
-    systemctl disable --now cedana-spoke.service || true
     rm -f "$SPOKE_UNIT"
     systemctl daemon-reload || true
     rm -rf /usr/local/sbin/cedana-spoke /usr/local/share/cedana-ui
@@ -30,10 +30,11 @@ fi
 
 # Remove config
 rm -rf /etc/cedana
+rm -f /var/lib/cedana/plugins-* # what is noted of its plugins
 
 # Remove temporary files and logs
 rm -rf /var/log/*cedana*
-rm -rf /tmp/*cedana*
+find /tmp -maxdepth 1 -name '*cedana*' -user root -exec rm -rf {} + || true # not what users keep there
 rm -rf /run/*cedana*
 rm -rf /dev/shm/*cedana*
 

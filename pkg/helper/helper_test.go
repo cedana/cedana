@@ -226,12 +226,12 @@ func (unlistable) ListPath(context.Context, *daemon.ListPathReq, ...grpc.CallOpt
 	return nil, status.Error(codes.Unimplemented, "cannot list")
 }
 
-// A storage that cannot be listed is answered unlisted, and still as an error for a spoke that
-// does not know unlisted, never as an empty directory.
-// forgedManifests is storage whose manifests a user wrote: each file's says it is of checkpoint c-1.
+// forgedManifests is storage whose manifests a user wrote: each file's says it is of checkpoint c-1,
+// or with unlabelled, that it is that dump.
 type forgedManifests struct {
 	noStorage
-	files []string
+	files      []string
+	unlabelled bool
 }
 
 func (d forgedManifests) ListPath(context.Context, *daemon.ListPathReq, ...grpc.CallOption) (*daemon.ListPathResp, error) {
@@ -242,8 +242,12 @@ func (d forgedManifests) ListPath(context.Context, *daemon.ListPathReq, ...grpc.
 	return resp, nil
 }
 
-func (forgedManifests) ReadPath(context.Context, *daemon.ReadPathReq, ...grpc.CallOption) (io.ReadCloser, error) {
-	data, _ := protojson.Marshal(&daemon.Manifest{Name: "c-1", Path: "/etc", Labels: map[string]string{manifest.LabelCheckpoint: "c-1"}})
+func (d forgedManifests) ReadPath(context.Context, *daemon.ReadPathReq, ...grpc.CallOption) (io.ReadCloser, error) {
+	m := &daemon.Manifest{Name: "c-1", Path: "/etc", Labels: map[string]string{manifest.LabelCheckpoint: "c-1"}}
+	if d.unlabelled {
+		m.Labels = nil
+	}
+	data, _ := protojson.Marshal(m)
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
@@ -270,8 +274,16 @@ func TestScanForged(t *testing.T) {
 			t.Errorf("dump at %s, want where its manifest is, %s", path, want)
 		}
 	}
+
+	h.Daemon = forgedManifests{files: []string{"c-1.tar.manifest.json", "c-2.tar.manifest.json"}, unlabelled: true}
+	h.storage(t.Context(), apiv1.StorageWork_builder{Scan: proto.String("/dir")}.Build(), func(m *apiv1.NodeMessage) error { got = m.GetStorage(); return nil })
+	if len(got.GetCheckpoints()) != 1 || got.GetCheckpoints()[0].GetTasks()[0].GetPath() != "/dir/c-1.tar" {
+		t.Errorf("a dump that nobody labelled is the one its file is named by: %v", got)
+	}
 }
 
+// A storage that cannot be listed is answered unlisted, and still as an error for a spoke that
+// does not know unlisted, never as an empty directory.
 func TestScanUnlisted(t *testing.T) {
 	h := &Helper{Daemon: unlistable{}, Node: "c1"}
 	s, done := serve(h)
@@ -349,55 +361,6 @@ func TestCheckpointCancelled(t *testing.T) {
 	if got.GetState() != apiv1.OperationState_OPERATION_STATE_CANCELLED ||
 		got.GetFailureReason() != apiv1.FailureReason_FAILURE_REASON_UNSPECIFIED || got.GetMessage() != "" {
 		t.Errorf("a cancel is not a failure: %v, %v, %q", got.GetState(), got.GetFailureReason(), got.GetMessage())
-	}
-	close(s.stop)
-	<-done
-}
-
-func TestRelease(t *testing.T) {
-	running := ""
-	installs := make(chan string, 2)
-	h := &Helper{Daemon: noStorage{}, Node: "n1", Release: func() string { return running }}
-	h.Upgrade = func(_ context.Context, w *apiv1.ReleaseWork) error {
-		installs <- w.GetVersion()
-		if w.GetVersion() == "v9" {
-			return errors.New("no such release")
-		}
-		running = w.GetVersion()
-		return nil
-	}
-	s, done := serve(h)
-	hello := s.wait(t, 1)[0].GetHello()
-	if !hello.GetUpgrades() || hello.GetRelease() != "" {
-		t.Fatalf("the hello says the node takes releases and runs its install's: %v", hello)
-	}
-
-	s.work <- apiv1.Work_builder{Release: apiv1.ReleaseWork_builder{Version: "v2", Components: map[string]string{"gpu": "v1"}}.Build()}.Build()
-	got := s.wait(t, 3)
-	if <-installs != "v2" || got[1].GetRelease().GetVersion() != "v2" || got[1].GetRelease().GetError() != "" {
-		t.Fatalf("the release is installed and reported: %v", got)
-	}
-	if got[2].GetHello().GetRelease() != "v2" {
-		t.Fatalf("the node says hello again with its release: %v", got[2])
-	}
-
-	s.work <- apiv1.Work_builder{Release: apiv1.ReleaseWork_builder{Version: "v9"}.Build()}.Build()
-	got = s.wait(t, 4)
-	if <-installs != "v9" || got[3].GetRelease().GetError() != "no such release" {
-		t.Fatalf("a failed install is reported with why: %v", got[3])
-	}
-	time.Sleep(50 * time.Millisecond)
-	if s.mu.Lock(); len(s.sent) != 4 {
-		t.Errorf("no hello after a failed install: %v", s.sent)
-	}
-	s.mu.Unlock()
-	close(s.stop)
-	<-done
-
-	// A platform whose nodes upgrade with their install says so.
-	s, done = serve(&Helper{Daemon: noStorage{}, Node: "n2"})
-	if s.wait(t, 1)[0].GetHello().GetUpgrades() {
-		t.Error("a helper without Upgrade takes no releases")
 	}
 	close(s.stop)
 	<-done

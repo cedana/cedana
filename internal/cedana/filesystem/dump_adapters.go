@@ -134,8 +134,8 @@ func DumpFilesystem(next types.Dump) types.Dump {
 		// so that if we fail compression/upload, CRIU can still resume the process (only if leave-running is not set)
 
 		if storage.IsRemote() || (compression != "" && compression != "none") {
-			ext, err := io.ExtForCompression(compression)
-			if err != nil {
+			var ext string // not with :=, or what is deferred below would set another err than the one returned
+			if ext, err = io.ExtForCompression(compression); err != nil {
 				return nil, err
 			}
 			path := req.Dir + "/" + req.Name + ".tar" + ext // do not use filepath.Join as it removes a slash (for remote)
@@ -150,13 +150,17 @@ func DumpFilesystem(next types.Dump) types.Dump {
 					return fmt.Errorf("failed to determine filesystem type: %w", err)
 				}
 
-				if err := sign(); err != nil {
-					// An async dump has returned by now, and its process may be gone: the
-					// images are all that is left of it
-					if async {
-						return fmt.Errorf("%w (the unsigned images are kept in %s)", err, imagesDirectory)
+				// An async dump has returned by now: if its process is gone, the images are all that is left of it
+				kept := async && !req.GetCriu().GetLeaveRunning()
+				defer func() {
+					if err != nil && kept {
+						err = fmt.Errorf("%w (the images are kept in %s)", err, imagesDirectory)
+						return
 					}
 					os.RemoveAll(imagesDirectory)
+				}()
+
+				if err := sign(); err != nil {
 					return err
 				}
 
@@ -168,24 +172,20 @@ func DumpFilesystem(next types.Dump) types.Dump {
 				if err != nil {
 					return fmt.Errorf("failed to create tarball in storage: %w", err)
 				}
-				defer func() {
-					err = errors.Join(err, tarball.Close())
-				}()
 
 				log.Ctx(ctx).Debug().Str("path", path).Str("compression", compression).Msg("creating tarball")
 
 				tarball = profiling.IOCategory(ctx, tarball, "storage", io.Tar, compression)
 
-				err = io.Tar(imagesDirectory, tarball, compression, isFuse)
+				// Remote storage finishes the upload on Close, so what is there of a tarball that failed is deleted after
+				err = errors.Join(io.Tar(imagesDirectory, tarball, compression, isFuse), tarball.Close())
 				if err != nil {
-					storage.Delete(ctx, path)
-					os.RemoveAll(imagesDirectory)
+					io.DeleteFailed(ctx, storage, path)
 					return fmt.Errorf("failed to create tarball: %w", err)
 				}
 
 				log.Ctx(ctx).Debug().Str("path", path).Str("compression", compression).Msg("created tarball")
 
-				os.RemoveAll(imagesDirectory)
 				return nil
 			}
 
@@ -226,7 +226,9 @@ func DumpFilesystem(next types.Dump) types.Dump {
 			} else {
 				if req.GetCriu().GetLeaveRunning() {
 					defer func() {
-						err = errors.Join(err, compress(ctx))
+						if err == nil { // a failed dump is not stored
+							err = compress(ctx)
+						}
 					}()
 				} else {
 					callback := &criu_client.NotifyCallback{

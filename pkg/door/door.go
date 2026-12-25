@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/cedana/cedana/pkg/config"
-	"github.com/cedana/cedana/pkg/login"
 	"github.com/cedana/cedana/pkg/utils"
 	"golang.org/x/sys/unix"
 )
@@ -33,7 +32,7 @@ type NoLoginError struct{ why error }
 
 func (e *NoLoginError) Error() string {
 	if utils.IsRootUser() {
-		return "this machine is not logged in to Cedana: create a token in the Cedana UI (\"Add a cluster or machine\") and run sudo cedana login. (On a node of a cluster, its Cedana helper is not running.)"
+		return "this machine is not logged in to Cedana: run sudo cedana login. (On a node of a cluster, its Cedana helper is not running.)"
 	}
 	return "run with sudo: only root may use this machine's login to Cedana"
 }
@@ -76,21 +75,18 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil, err
 	}
-	if config.Token() == "" {
+	key := config.AccessKey()
+	if key == "" {
 		return fail(&NoLoginError{missing})
 	}
 	cloud, err := url.Parse(config.Global.CloudURL)
 	if err != nil {
 		return fail(err)
 	}
-	credential, err := login.Get(req.Context())
-	if err != nil {
-		return fail(err)
-	}
-	// On a copy: a redirect to where a file is must not take the credential with it
+	// On a copy: a redirect to where a file is must not take the access key with it
 	req = req.Clone(req.Context())
 	req.URL.Scheme, req.URL.Host, req.Host = cloud.Scheme, cloud.Host, ""
-	req.Header.Set("Authorization", "Bearer "+credential.Token)
+	req.Header.Set("Authorization", "Bearer "+key)
 	return t.Transport.RoundTrip(req)
 }
 
@@ -105,7 +101,7 @@ func fromCloud(path string) bool {
 // and waits for none.
 func Usable() bool {
 	err := unix.Access(config.Global.Door, unix.R_OK|unix.W_OK)
-	return err == nil || errors.Is(err, unix.ENOENT) && os.Geteuid() == 0 && config.Token() == ""
+	return err == nil || errors.Is(err, unix.ENOENT) && os.Geteuid() == 0 && config.AccessKey() == ""
 }
 
 // Listen makes a door at path that only this process's user can open, in place of one left there.

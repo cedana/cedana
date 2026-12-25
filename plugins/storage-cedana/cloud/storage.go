@@ -54,14 +54,25 @@ func (s *Storage) Create(ctx context.Context, path string) (io.WriteCloser, erro
 	return &upload{ctx: ctx, storage: s, path: path}, nil
 }
 
+// Delete deletes the file at path, and those under it: a streamed checkpoint is a directory.
 func (s *Storage) Delete(ctx context.Context, path string) error {
 	path, err := s.sanitizePath(path)
 	if err != nil {
 		return err
 	}
 
+	// First, as a caller who may not list may still delete a file
 	if err := s.post(ctx, "delete", map[string]any{"path": path}, nil); err != nil {
 		return fmt.Errorf("failed to delete: %v", err)
+	}
+	names, err := s.ReadDir(ctx, PATH_PREFIX+path)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err := s.Delete(ctx, PATH_PREFIX+strings.TrimRight(path, "/")+"/"+name); err != nil {
+			return err
+		}
 	}
 	return nil
 }

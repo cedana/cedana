@@ -26,10 +26,10 @@ import (
 	"github.com/cedana/cedana/pkg/logging"
 	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/metrics"
-	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/restorereport"
 	"github.com/cedana/cedana/pkg/version"
+	"github.com/jedib0t/go-pretty/v6/text"
 	"github.com/rs/zerolog/log"
 	"go.opentelemetry.io/otel/attribute"
 	"google.golang.org/grpc"
@@ -73,11 +73,6 @@ type Helper struct {
 	RestoreReports string
 	// How the helper proves who it is to the spoke: its platform's identity for a node.
 	Credentials credentials.PerRPCCredentials
-	// Upgrade installs a release the spoke gives the node; nil on a platform whose nodes upgrade
-	// only with their install. Release is the picked release the node runs, empty for its
-	// install's own.
-	Upgrade func(ctx context.Context, work *apiv1.ReleaseWork) error
-	Release func() string
 	// GPUs lists the node's GPUs, for its hello; none, without an error, on a node that has none.
 	// nil where they are not listed.
 	GPUs func(context.Context) ([]*apiv1.Gpu, error)
@@ -90,7 +85,6 @@ type Helper struct {
 	seq            uint64                // of the last report
 	unacked        map[uint64]*unacked
 	restoring      map[string]bool // the restore reports sent and not yet acknowledged, by file
-	upgrading      bool            // a release is being installed
 }
 
 // A report the spoke has not acknowledged yet.
@@ -242,14 +236,6 @@ func (h *Helper) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error,
 			h.mu.Unlock()
 		case work.HasStorage():
 			go h.storage(storageCtx, work.GetStorage(), send)
-		case work.HasRelease() && h.Upgrade != nil:
-			h.mu.Lock()
-			busy := h.upgrading
-			h.upgrading = true
-			h.mu.Unlock()
-			if !busy {
-				go h.upgrade(ctx, work.GetRelease())
-			}
 		case work.HasCheckpoint():
 			opCtx, cancel := context.WithCancelCause(ctx)
 			h.mu.Lock()
@@ -337,9 +323,8 @@ func (h *Helper) tellHealth(ctx context.Context, every time.Duration, known bool
 // DAEMON_CHECK is the part of a health check that says the daemon doesn't answer.
 const DAEMON_CHECK = "daemon"
 
-// HEALTH_TIMEOUT is how long a health check may take, starting a GPU controller included. A daemon that
-// is down has as long to come up.
-var HEALTH_TIMEOUT = 2 * time.Minute
+// HEALTH_TIMEOUT is how long a health check may take. A daemon that is down has as long to come up.
+var HEALTH_TIMEOUT = client.DEFAULT_HEALTH_TIMEOUT
 
 // health is the daemon's health check, of every plugin, as the spoke's API has it.
 func (h *Helper) health(ctx context.Context) *apiv1.NodeHealth {
@@ -348,7 +333,8 @@ func (h *Helper) health(ctx context.Context) *apiv1.NodeHealth {
 	health := apiv1.NodeHealth_builder{CheckedAt: timestamppb.Now()}.Build()
 	resp, err := h.Daemon.HealthCheck(ctx, &daemon.HealthCheckReq{Full: true}, grpc.WaitForReady(true))
 	if err != nil {
-		health.SetChecks([]*apiv1.HealthCheck{apiv1.HealthCheck_builder{Part: DAEMON_CHECK, Name: "answer", Errors: []string{err.Error()}}.Build()})
+		// The client colors its errors, for a terminal
+		health.SetChecks([]*apiv1.HealthCheck{apiv1.HealthCheck_builder{Part: DAEMON_CHECK, Name: "answer", Errors: []string{text.StripEscape(err.Error())}}.Build()})
 	}
 	for _, result := range resp.GetResults() {
 		for _, c := range result.GetComponents() {
@@ -362,40 +348,10 @@ func (h *Helper) health(ctx context.Context) *apiv1.NodeHealth {
 
 // hello is what the node says of itself to the spoke.
 func (h *Helper) hello(ctx context.Context) *apiv1.NodeHello {
-	hello := apiv1.NodeHello_builder{
+	return apiv1.NodeHello_builder{
 		Node: h.Node, Versions: map[string]string{"cedana": version.Version}, Parts: h.parts(ctx), RestoreReports: true,
-		Upgrades: h.Upgrade != nil, Gpus: h.gpus(ctx),
+		Gpus: h.gpus(ctx),
 	}.Build()
-	if h.Release != nil {
-		hello.SetRelease(h.Release())
-	}
-	return hello
-}
-
-// upgrade installs a release the spoke gave, says how it went, and once it worked, says hello
-// again with what the node runs now.
-func (h *Helper) upgrade(ctx context.Context, work *apiv1.ReleaseWork) {
-	defer func() {
-		h.mu.Lock()
-		h.upgrading = false
-		h.mu.Unlock()
-	}()
-	log.Info().Str("release", work.GetVersion()).Msg("installing the release the spoke gave")
-	result := apiv1.ReleaseResult_builder{Version: work.GetVersion()}.Build()
-	if err := h.Upgrade(ctx, work); err != nil {
-		log.Error().Err(err).Str("release", work.GetVersion()).Msg("the release was not installed")
-		result.SetError(err.Error())
-	} else {
-		log.Info().Str("release", work.GetVersion()).Msg("release installed")
-	}
-	if err := h.sendNow(apiv1.NodeMessage_builder{Release: result}.Build()); err != nil {
-		log.Warn().Err(err).Msg("the spoke was not told how the release install went")
-	}
-	if result.GetError() == "" {
-		if err := h.sendNow(apiv1.NodeMessage_builder{Hello: h.hello(ctx)}.Build()); err != nil {
-			log.Warn().Err(err).Msg("the spoke was not told the release the node runs; it hears it on the next stream")
-		}
-	}
 }
 
 // SetCheckpointable tells the spoke which workloads on this node it can checkpoint, where the node
@@ -521,21 +477,6 @@ func restoreOperation(r restorereport.Report) *apiv1.Operation {
 	return op
 }
 
-// PluginsLoaded is an error if the daemon could not load a plugin that is installed: every container
-// started on such a node could fail.
-func PluginsLoaded(health *daemon.HealthCheckResp) error {
-	var errs []error
-	for _, result := range health.GetResults() {
-		if result.GetName() != plugins.LOAD_CHECK {
-			continue
-		}
-		for _, c := range result.GetComponents() {
-			errs = append(errs, fmt.Errorf("plugin %s: %s", c.GetName(), strings.Join(c.GetErrors(), "; ")))
-		}
-	}
-	return errors.Join(errs...)
-}
-
 // parts are the components on this node, from the daemon's health check. Without them the node
 // still works: the spoke just cannot show them.
 func (h *Helper) parts(ctx context.Context) map[string]*apiv1.Part {
@@ -606,7 +547,7 @@ func (h *Helper) finish(ctx context.Context, op *apiv1.Operation, work *apiv1.Ch
 		if f := (*failure)(nil); errors.As(err, &f) {
 			report.SetFailureReason(f.reason)
 		}
-		report.SetMessage(err.Error())
+		report.SetMessage(text.StripEscape(err.Error()))
 		log.Error().Err(err).Msg("checkpoint failed")
 	}
 	if c := h.written(ctx, op, work, dumps, err != nil); c != nil {
@@ -654,6 +595,9 @@ func (h *Helper) written(ctx context.Context, op *apiv1.Operation, work *apiv1.C
 			unfinished = append(unfinished, d)
 			continue
 		}
+		// SECURITY: what it is of is what this node was asked for, not what the manifest says: a dump taken as
+		// the workload's own user is theirs to write in.
+		m.Labels = Labels(op, work, d.Task, h.Node)
 		manifests = append(manifests, m)
 	}
 	var c *apiv1.Checkpoint

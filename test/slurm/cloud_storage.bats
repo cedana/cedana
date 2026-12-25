@@ -14,21 +14,15 @@ SECOND_USER=mallory
 
 setup_file() {
     [ -n "${CEDANA_CLOUD_CLIENT_ID:-}" ] || return 0
-    local name
-    name="test-slurm-$(unix_nano)"
     cloud_forget_stale
     CEDANA_CLOUD_ENROLLMENT_TOKEN="$(cloud_enrollment_token)"
-    export CEDANA_CLOUD_ENROLLMENT_TOKEN LOCAL_STORAGE="$SLURM_SPOKE_STORAGE" SLURM_SPOKE_STORAGE="cedana://ci/$name"
-    run_slurm_spoke "$CEDANA_CLOUD_ENROLLMENT_TOKEN" "$name"
-    wait_for_slurm_helpers
+    export CEDANA_CLOUD_ENROLLMENT_TOKEN LOCAL_STORAGE="$SLURM_SPOKE_STORAGE"
+    move_slurm_storage "cedana://ci/test-slurm-$(unix_nano)"
 }
 
 teardown_file() {
     [ -n "${CEDANA_CLOUD_CLIENT_ID:-}" ] || return 0
-    cloud_deregister "$(docker exec "$(slurm_spoke_container)" cat /var/lib/cedana-spoke/cluster-id)"
-    # As the other tests expect it
-    SLURM_SPOKE_STORAGE="$LOCAL_STORAGE" run_slurm_spoke
-    wait_for_slurm_helpers
+    move_slurm_storage "$LOCAL_STORAGE" # as the other tests expect it
 }
 
 setup() {

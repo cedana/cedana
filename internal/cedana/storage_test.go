@@ -202,3 +202,27 @@ func TestDeletePathKeepsManifest(t *testing.T) {
 		t.Fatalf("manifest %v, %v", m, err)
 	}
 }
+
+// A checkpoint is deleted with its manifest, also when only that is left of it.
+func TestDeletePath(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"a.tar", "a.tar.manifest.json", "gone.tar.manifest.json", "notes.txt", "notes.txt.manifest.json"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Server{}
+	for _, c := range []struct {
+		name string
+		code codes.Code
+	}{
+		{"a.tar", codes.OK}, {"a.tar", codes.NotFound}, {"gone.tar", codes.NotFound}, {"notes.txt", codes.InvalidArgument},
+	} {
+		if _, err := s.DeletePath(t.Context(), &daemon.DeletePathReq{Path: filepath.Join(root, c.name)}); status.Code(err) != c.code {
+			t.Errorf("delete %s: %v, want %s", c.name, err, c.code)
+		}
+	}
+	if left, _ := os.ReadDir(root); len(left) != 2 {
+		t.Errorf("left: %v", left)
+	}
+}

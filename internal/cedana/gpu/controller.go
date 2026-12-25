@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -943,12 +944,24 @@ func (c *controller) Book(ctx context.Context) bool {
 	return true
 }
 
+// binary is what the controller runs, also once another version is installed in its place.
+func (c *controller) binary() string { return fmt.Sprintf("/proc/%d/exe", c.PID) }
+
+// replaced is whether another version of the plugin was installed since the controller started. Its workload
+// keeps it, but none gets it anew: a checkpoint may be of the version installed now.
+func (c *controller) replaced() bool {
+	exe, err := os.Readlink(c.binary())
+	return err == nil && strings.HasSuffix(exe, " (deleted)")
+}
+
 func (c *controller) Status() (status controllerStatus, reason string) {
 	if c.syncFails < MAX_SYNC_FAILURES && utils.PidRunning(c.PID) {
 		if c.AttachedPID == 0 {
 			shmSizeMatches := c.ShmSize == uint64(config.Global.GPU.ShmSize)
 			credentialsMatch := c.UID == uint32(os.Getuid()) && c.GID == uint32(os.Getgid())
-			if shmSizeMatches && credentialsMatch {
+			if c.replaced() {
+				reason = "controller of a GPU plugin that is not the installed one anymore"
+			} else if shmSizeMatches && credentialsMatch {
 				return CONTROLLER_FREE, "controller free and compatible"
 			} else if !shmSizeMatches {
 				reason = fmt.Sprintf("controller shm size mismatch (expected %d, got %d)", config.Global.GPU.ShmSize, c.ShmSize)

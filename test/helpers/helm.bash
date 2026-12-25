@@ -155,7 +155,7 @@ helm_uninstall_cedana() {
     wait_for_cmd_fail 120 "kubectl get pods -n $namespace --no-headers 2>/dev/null | grep -q ."
 
     # The chart's uninstaller deletes only its own objects, not the namespace it was installed in
-    delete_namespace "$namespace"
+    delete_namespace "$namespace" || return 1
 
     debug_log "Helm chart uninstalled successfully"
 }

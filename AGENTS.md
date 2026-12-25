@@ -50,5 +50,5 @@ Add a setting, not a subcommand, when a setting can do it: the daemon creates it
 
 ## Docs that change with the code
 
-- `docs/guides/` for behaviour, `docs/get-started/configuration.md` for settings. Its links into `pkg/config/types.go` are checked by a test.
-- `docs/references/cli/` is generated from the help texts by `cedana docs-gen`, which needs every plugin installed: without one, its pages are deleted. A page added or removed also changes `docs/SUMMARY.md`.
+- `docs/guides/` for behaviour.
+- `make docs-gen` writes what the code already says: `docs/references/cli/` and its entries in `docs/SUMMARY.md` from the help texts, the settings in `docs/get-started/configuration.md` from the comments and defaults in `pkg/config`, the matrix in `docs/get-started/features.md` from the plugins. Change the source, not these, then run it and commit the result: the unit tests' job in CI fails when they differ.

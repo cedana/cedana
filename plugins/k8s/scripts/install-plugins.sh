@@ -26,17 +26,6 @@ PLUGINS=" \
     containerd@$CEDANA_PLUGINS_NATIVE_VERSION \
     runc@$CEDANA_PLUGINS_NATIVE_VERSION"
 
-# A release picked in the cluster installs the k8s plugin from the registry too, at the release's
-# version (the native plugins' "latest" is the release of the cedana installed); otherwise the
-# helper image's is already on the host.
-# It is installed whole or not at all: cedana can't run with another release's plugins.
-EXACT=""
-if [ -n "${CEDANA_RELEASE:-}" ]; then
-    echo "Release $CEDANA_RELEASE picked in the cluster: installing the k8s plugin from the registry"
-    PLUGINS="$PLUGINS k8s@$CEDANA_PLUGINS_NATIVE_VERSION"
-    EXACT="--exact"
-fi
-
 # The old cedana shim (containerd/runtime-runc) stays installed: containers it started still need it
 # to be stopped and cleaned up, though the cedana runtime no longer starts it.
 PLUGINS_TO_REMOVE=""
@@ -155,9 +144,18 @@ fi
 echo "Plugin build mode: $CEDANA_PLUGINS_BUILDS"
 if [[ "$CEDANA_PLUGINS_BUILDS" != "local" ]]; then
     if [[ "$PLUGINS" != "" ]]; then
+        # The parts of a release go together. So on a node that moves to another, an older plugin does not
+        # stay in place of one that could not be installed: this fails, and says so. A node that only
+        # starts again goes on without the registry.
+        installed=/var/lib/cedana/plugins-installed
+        now="$("$APP_PATH" version) $CEDANA_PLUGINS_BUILDS $PLUGINS"
+        exact=""
+        [ "$(cat "$installed" 2>/dev/null)" = "$now" ] || exact="--exact"
         echo "Installing plugins:$PLUGINS"
         # shellcheck disable=SC2086
-        $APP_PATH plugin install $EXACT $PLUGINS
+        "$APP_PATH" plugin install $exact $PLUGINS
+        mkdir -p "${installed%/*}"
+        echo "$now" >"$installed"
         echo "Plugin installation complete"
     else
         echo "No plugins to install"

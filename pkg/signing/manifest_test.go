@@ -335,7 +335,16 @@ func TestCreateKey(t *testing.T) {
 		t.Errorf("left more than the pair: %v", entries)
 	}
 
+	// A daemon stopped between the two files
 	public, _ := os.ReadFile(path + ".pub")
+	os.Remove(path + ".pub")
+	if made, err := CreateKey(path); made || err != nil {
+		t.Errorf("made %v, %v", made, err)
+	}
+	if now, _ := os.ReadFile(path + ".pub"); string(now) != string(public) {
+		t.Errorf("the public key is not back: %q", now)
+	}
+
 	os.Remove(path)
 	if _, err := CreateKey(path); err == nil || !strings.Contains(err.Error(), "bring it back") {
 		t.Errorf("a new key in place of one that is lost: %v", err)

@@ -26,29 +26,30 @@ Cedana is supported on both linux/amd64 and linux/arm64 platforms.
 
 On Kubernetes the [Helm chart](https://github.com/cedana/cedana-helm-charts) installs the daemon on every node. For a machine of its own with the UI and an API, see [a single machine as a cluster](#a-single-machine-as-a-cluster).
 
-To use `cedana` by itself on a machine, get a token in the Cedana UI ("Add a cluster or machine") and run:
+To use `cedana` by itself on a machine:
 
 ```sh
-curl -fsSL https://cloud.cedana.ai/install/cedana | sudo CEDANA_ENROLLMENT_TOKEN=<token> bash
+curl -fsSL https://cloud.cedana.ai/install/cedana | sudo bash
 ```
 
-It puts `cedana` in `/usr/local/bin` and logs the machine in, as `sudo cedana login <token>` does. The binary is also in the [releases](https://github.com/cedana/cedana/releases). Then install the [plugins](plugins.md) you need:
+It puts `cedana` in `/usr/local/bin`. The binary is also in the [releases](https://github.com/cedana/cedana/releases). Then log the machine in, with the address of your organization's Cedana UI, and install the [plugins](plugins.md) you need:
 
 ```sh
+sudo cedana login acme.cedana.ai
 sudo cedana plugin install criu runc
 ```
 
-Once is enough: the login is kept in `/etc/cedana/config.json`, which only root can read from then on. The machine is listed in the Cedana UI, where an admin can remove it; it then keeps the plugins it has and can install no more. See [authentication](authentication.md#cedana-by-itself).
+You log in once. See [authentication](authentication.md#cedana-by-itself), also for machines where nobody can approve a login.
 
 ## A single machine as a cluster
 
-A single machine can be a Cedana cluster of one node, with the same API and UI as a Kubernetes or SLURM cluster. Get a token for it in the Cedana UI ("Add a cluster or machine"), then:
+A single machine can be a Cedana cluster of one node, with the same API and UI as a Kubernetes or SLURM cluster. Get a token for it in the Cedana UI ("Add a cluster"), then:
 
 ```sh
 curl -fsSL https://cloud.cedana.ai/install/machine | sudo CEDANA_ENROLLMENT_TOKEN=<token> bash
 ```
 
-The installer runs the machine's spoke (`cedana-spoke --platform=machine`), which enrolls the machine with Cedana Cloud (`https://cloud.cedana.ai`, or `CEDANA_CLOUD_URL`), then installs Cedana and its plugins (`CEDANA_PLUGINS`, `criu` by default) through it, the helper (`cedana machine helper`) and the daemon, each as a systemd service. Checkpoints go to the daemon's checkpoint directory (`/tmp` unless you [configure](configuration.md) another), or to `CEDANA_STORAGE`, whose plugin is installed with it. Run the command again, without the token, to upgrade: it keeps these settings and plugins. It restarts the daemon, which ends the jobs it runs, so checkpoint them first. Your organization reaches the machine through its gateway unless `CEDANA_REMOTE_CONTROL=false`.
+The installer runs the machine's spoke (`cedana-spoke --platform=machine`), which enrolls the machine with Cedana Cloud (`https://cloud.cedana.ai`, or `CEDANA_CLOUD_URL`), then installs Cedana and its plugins (`CEDANA_PLUGINS`, `criu` by default) through it, the helper (`cedana machine helper`) and the daemon, each as a systemd service. Checkpoints go to the daemon's checkpoint directory (`/tmp` unless you [configure](configuration.md) another), or to `CEDANA_CHECKPOINT_DIR`, whose plugin is installed with it. Run the command again, without the token, to upgrade: it keeps these settings and plugins. It restarts the daemon, which ends the jobs it runs, so checkpoint them first. Your organization reaches the machine through its gateway unless `CEDANA_REMOTE_CONTROL=false`.
 
 The machine's workloads are the daemon's jobs, started with `cedana run` or `cedana manage` (see [managed process/container](../guides/managed.md)); each belongs to the user its process runs as. The daemon takes commands from root only, and `sudo cedana run` runs the job as root: for a job of your own, start the program yourself and hand it over with `sudo cedana manage process <PID>`. Once restored, it writes its output to the job's log, which `sudo cedana ps` shows. Through the spoke you checkpoint a running job and restore a stopped one in place, and checkpoint policies act on them at an interval or in a maintenance window. A machine is never preempted, so a policy's preemption trigger does nothing on it.
 
@@ -86,7 +87,7 @@ Try `make help` to see all available targets.
 ## Install CRIU
 
 {% hint style="success" %}
-Log in first with `sudo cedana login <token>` (see [above](#download-latest-release)). In a cluster there is no need: a SLURM node reaches the registry through the spoke, and on Kubernetes the chart installs plugins itself. See [plugins](plugins.md) for more information.
+Log in first with `sudo cedana login` (see [above](#download-latest-release)). In a cluster there is no need: a SLURM node reaches the registry through the spoke, and on Kubernetes the chart installs plugins itself. See [plugins](plugins.md) for more information.
 {% endhint %}
 
 A modified version of CRIU is shipped as a plugin for Cedana, so you don't need to install it separately. You can simply do:

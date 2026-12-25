@@ -6,6 +6,8 @@ import (
 	"maps"
 	"sync"
 	"time"
+
+	"github.com/rs/zerolog/log"
 )
 
 type Storage interface {
@@ -20,6 +22,15 @@ type Storage interface {
 
 	CreatePath(ctx context.Context, dir, name string) (string, func(cancel bool) error, error)
 	ReadPath(ctx context.Context, path string) (string, func() error, error)
+}
+
+// DeleteFailed deletes what a dump that failed has at path, also when it failed as its caller went away.
+func DeleteFailed(ctx context.Context, storage Storage, path string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	if err := storage.Delete(ctx, path); err != nil {
+		log.Ctx(ctx).Warn().Err(err).Str("path", path).Msg("what is left of a failed dump could not be deleted")
+	}
 }
 
 // Tiers of checkpoint storage, lowest to highest. A storage plugin declares its own as its

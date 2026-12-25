@@ -45,8 +45,8 @@ type (
 	Stored struct {
 		Size int64 // bytes, before compression; 0 when not known
 		// The parts of the dump that plugins released on their own wrote, by plugin, each with
-		// what the plugin reports of it (see manifest.New)
-		Parts map[string]map[string]string
+		// what the plugin says of it (see manifest.New)
+		Parts map[string]*daemon.Part
 		// Set before the dump when storing outlives the request. Receives the result once.
 		Done chan error
 	}
