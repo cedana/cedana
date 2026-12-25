@@ -221,8 +221,7 @@ _preempt_alone() {
     _preempt_alone
     # As if the node were gone, with what it had to say
     local host
-    host="$(slurm_exec squeue -h -j "$job" -o %B)"
-    [[ "$host" == *[a-z]* ]] || host="$(_slurm_compute_containers | awk '{print $1}')"
+    host="$(_slurm_compute_containers | awk '{print $1}')" # the tests run one
     sleep 2
     docker exec "$host" bash -c 'systemctl stop cedana-slurm && rm -f /var/lib/cedana-slurm/*.report && systemctl start cedana-slurm'
     _spoke start
