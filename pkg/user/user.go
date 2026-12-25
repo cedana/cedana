@@ -113,12 +113,11 @@ func owns(user *syscall.Credential, thread string) error {
 	if err != nil {
 		return err
 	}
-	allowed := map[string][]uint32{
-		"Uid:":    {user.Uid},
-		"Gid:":    append([]uint32{user.Gid}, user.Groups...),
-		"Groups:": append([]uint32{user.Gid}, user.Groups...),
-		"CapPrm:": {0},
+	groups := []uint64{uint64(user.Gid)}
+	for _, gid := range user.Groups {
+		groups = append(groups, uint64(gid))
 	}
+	allowed := map[string][]uint64{"Uid:": {uint64(user.Uid)}, "Gid:": groups, "Groups:": groups, "CapPrm:": {0}}
 	for line := range bytes.Lines(status) {
 		fields := strings.Fields(string(line))
 		if len(fields) == 0 || allowed[fields[0]] == nil {
@@ -133,7 +132,7 @@ func owns(user *syscall.Credential, thread string) error {
 			if err != nil {
 				return err
 			}
-			if id != uint64(uint32(id)) || !slices.Contains(allowed[fields[0]], uint32(id)) {
+			if !slices.Contains(allowed[fields[0]], id) {
 				return fmt.Errorf("has more rights than its user (%s %s)", fields[0], strings.Join(fields[1:], " "))
 			}
 		}
