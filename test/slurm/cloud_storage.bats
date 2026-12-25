@@ -85,7 +85,8 @@ user_file() {
 
 # bats test_tags=dump,restore
 @test "cedana://: a requeued job waits for a spoke that is away, and goes on from its checkpoint" {
-    job=$(slurm_submit_job "$SLURM_SAMPLES_DIR/$SAMPLE")
+    printf '#!/bin/bash\nbash cpu_smr/counting.sh\n' >"$BATS_TEST_TMPDIR/count.sh" # its errors go to its output
+    job=$(slurm_submit_script "$BATS_TEST_TMPDIR/count.sh")
     wait_for_slurm_job_state "$job" RUNNING 90
     wait_for_slurm_operation "$(checkpoint_slurm_job "$job")" 180
 
