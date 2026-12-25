@@ -173,8 +173,8 @@ _job_operation_done() {
     return 1
 }
 
-# bats test_tags=dump,restore
-@test "Preemption: with the spoke away, a job is checkpointed and goes on, and the spoke hears of it later" {
+# Has a job preempted while the spoke is away: its node checkpoints it alone.
+_preempt_alone() {
     [ "${PREEMPT:-0}" = "1" ] || skip "preemptible partitions not configured (PREEMPT=1)"
     [[ "$SLURM_SPOKE_STORAGE" == /* ]] || skip "the nodes reach cedana:// storage only through the spoke"
 
@@ -188,6 +188,11 @@ _job_operation_done() {
         tail -1 | cut -d';' -f1 | tr -d '[:space:]')
     [ -n "$preemptor" ]
     _wait_monitor_logged "$job" 120 "checkpoint completed" attempt=0
+}
+
+# bats test_tags=dump,restore
+@test "Preemption: with the spoke away, a job is checkpointed and goes on, and the spoke hears of it later" {
+    _preempt_alone
     _wait_monitor_logged "$job" 480 "attempt started" attempt=1 start=restore
     wait_for_slurm_job_state "$job" RUNNING 60
     # Neither did the helper have to stay up for the spoke to hear of it
@@ -209,4 +214,21 @@ _job_operation_done() {
     copy="$(restore_slurm_checkpoint "$id" | jq -er .id)"
     wait_for_slurm_operation "$copy" 180
     job="$(slurm_operation "$copy" | jq -r '.workloadId // empty')" # for teardown
+}
+
+# bats test_tags=dump,restore
+@test "Preemption: a job goes on from a checkpoint whose node never told the spoke of it" {
+    _preempt_alone
+    # As if the node were gone, with what it had to say
+    local host
+    host="$(slurm_exec squeue -h -j "$job" -o %B)"
+    [[ "$host" == *[a-z]* ]] || host="$(_slurm_compute_containers | awk '{print $1}')"
+    sleep 2
+    docker exec "$host" bash -c 'systemctl stop cedana-slurm && rm -f /var/lib/cedana-slurm/*.report && systemctl start cedana-slurm'
+    _spoke start
+    away=""
+    wait_for_slurm_helpers
+
+    _wait_monitor_logged "$job" 480 "attempt started" attempt=1 start=restore
+    _job_operation_done RESTORE | jq -e '.message | test("by itself")'
 }
