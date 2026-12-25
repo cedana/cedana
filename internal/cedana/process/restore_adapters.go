@@ -13,6 +13,7 @@ import (
 	"github.com/cedana/cedana/pkg/utils"
 
 	"github.com/rs/zerolog/log"
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -26,24 +27,12 @@ func WritePIDFileForRestore(next types.Restore) types.Restore {
 			return code, err
 		}
 
-		pidFile := req.PidFile
-		if pidFile == "" {
-			return code, err
+		if req.PidFile != "" {
+			if err := writePIDFile(credentialOf(req), req.PidFile, resp.PID); err != nil {
+				log.Ctx(ctx).Warn().Err(err).Msg("failed to write the PID file")
+				resp.Messages = append(resp.Messages, fmt.Sprintf("Failed to write the PID file: %v", err))
+			}
 		}
-
-		file, err := os.Create(pidFile)
-		if err != nil {
-			log.Ctx(ctx).Warn().Err(err).Msgf("Failed to create PID file %s", pidFile)
-			resp.Messages = append(resp.Messages, fmt.Sprintf("Failed to create PID file %s: %s", pidFile, err.Error()))
-		}
-
-		_, err = fmt.Fprintf(file, "%d", resp.PID)
-		if err != nil {
-			log.Ctx(ctx).Warn().Err(err).Msgf("Failed to write PID to file %s", pidFile)
-			resp.Messages = append(resp.Messages, fmt.Sprintf("Failed to write PID to file %s: %s", pidFile, err.Error()))
-		}
-
-		log.Ctx(ctx).Debug().Msgf("Wrote PID %d to file %s", resp.PID, pidFile)
 
 		// Do not fail the request if we cannot write the PID file
 
@@ -201,20 +190,13 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 						return false
 					}
 
-					switch f.Fd {
-					case 0:
-						extraFile = os.Stdin
-						key = strings.TrimPrefix(f.Path, "/")
-						fd = int32(3 + len(opts.ExtraFiles))
-					case 1:
-						extraFile = os.Stdout
-						key = strings.TrimPrefix(f.Path, "/")
-						fd = int32(3 + len(opts.ExtraFiles))
-					case 2:
-						extraFile = os.Stderr
-						key = strings.TrimPrefix(f.Path, "/")
-						fd = int32(3 + len(opts.ExtraFiles))
+					extraFile = []*os.File{os.Stdin, os.Stdout, os.Stderr}[f.Fd]
+					if req.Type == "process" && isNull(extraFile) && !f.IsTTY && !isPipe && !isSocket {
+						extraFile = nil // we have none to give it, so it goes on with its own file
+						return true
 					}
+					key = strings.TrimPrefix(f.Path, "/")
+					fd = int32(3 + len(opts.ExtraFiles))
 				} else if f.Fd == 0 {
 					if req.Attachable {
 						key = strings.TrimPrefix(f.Path, "/")
@@ -262,6 +244,12 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 
 		return next(ctx, opts, resp, req)
 	}
+}
+
+func isNull(file *os.File) bool {
+	var ours, null unix.Stat_t
+	return unix.Fstat(int(file.Fd()), &ours) == nil && unix.Stat(os.DevNull, &null) == nil &&
+		ours.Mode&unix.S_IFMT == unix.S_IFCHR && ours.Rdev == null.Rdev
 }
 
 func AddExternalMountsForRestore(next types.Restore) types.Restore {

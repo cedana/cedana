@@ -32,6 +32,8 @@ type Report struct {
 	StartedAt  time.Time `json:"startedAt"`
 	DurationMs int64     `json:"durationMs"`
 	Bytes      int64     `json:"bytes,omitempty"` // read from the dump
+	// The operation (propagator.v1.Operation, JSON), of a restore this node started without the spoke
+	Started string `json:"started,omitempty"`
 	// What ran the restore, as its log's service
 	Service string          `json:"service,omitempty"`
 	Profile *profiling.Data `json:"profile,omitempty"` // cedana's of the restore (--profiling-path)

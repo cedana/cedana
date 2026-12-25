@@ -11,12 +11,15 @@ import (
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	"github.com/cedana/cedana/pkg/caps"
 	"github.com/cedana/cedana/pkg/channel"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
+	"github.com/cedana/cedana/pkg/utils"
 	"github.com/rs/zerolog/log"
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -112,6 +115,16 @@ func Restore(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req
 	}
 	code = channel.Broadcaster(exitCode)
 
+	// Without CAP_SYS_PTRACE the kernel may let CRIU trace only what it started itself (yama), not a
+	// sibling. We then become the process's parent when CRIU ends.
+	adopt := !utils.IsRootUser() && !caps.HasPermitted(unix.CAP_SYS_PTRACE)
+	if adopt {
+		if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {
+			return nil, status.Errorf(codes.Internal, "failed to become a subreaper: %v", err)
+		}
+		criuOpts.RstSibling = proto.Bool(false)
+	}
+
 	log.Info().Msg("CRIU restore starting")
 	log.Debug().Interface("opts", criuOpts).Msg("CRIU restore options")
 
@@ -146,17 +159,42 @@ func Restore(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req
 
 	if !reaper || req.Type == "process" {
 		opts.WG.Go(func() {
-			p, _ := os.FindProcess(int(resp.PID)) // always succeeds on linux
-			status, err := p.Wait()
-			if err != nil {
-				log.Trace().Err(err).Msg("process Wait()")
+			if adopt {
+				exitCode <- waitAdopted(int(resp.PID))
+				close(exitCode)
+				return
 			}
-			exitCode <- status.ExitCode()
-			close(exitCode)
+			p, _ := os.FindProcess(int(resp.PID)) // always succeeds on linux
+			defer close(exitCode)
+			state, err := p.Wait()
+			if err != nil {
+				log.Warn().Err(err).Msg("the restored process's exit code is not known")
+				exitCode <- -1
+				return
+			}
+			exitCode <- utils.ExitCode(state)
 		})
 	}
 
 	return code, err
+}
+
+// waitAdopted waits for the process, and meanwhile for its orphans, which come to us as well. It returns
+// the process's exit code.
+func waitAdopted(pid int) int {
+	for {
+		var status syscall.WaitStatus
+		done, err := syscall.Wait4(-1, &status, 0, nil)
+		switch {
+		case err == syscall.EINTR:
+		case err != nil:
+			return -1
+		case done == pid && status.Signaled():
+			return 128 + int(status.Signal())
+		case done == pid:
+			return status.ExitStatus()
+		}
+	}
 }
 
 // reap reaps the process that a failed restore may leave as a zombie, for up to a second. It doesn't wait

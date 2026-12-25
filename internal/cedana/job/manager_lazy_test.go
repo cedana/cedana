@@ -64,7 +64,7 @@ func TestManageIgnoresStaleJobWithSamePID(t *testing.T) {
 	m.jobs.Store(stale.JID, stale)
 
 	for _, jid := range []string{"fresh", "dup"} {
-		if _, err := m.New(jid, "process"); err != nil {
+		if _, err := m.New(jid, "process", 0); err != nil {
 			t.Fatalf("New(%s): %v", jid, err)
 		}
 	}
@@ -96,7 +96,7 @@ func TestManageConcurrentSamePID(t *testing.T) {
 	const n = 8
 	codes := make([]chan int, n)
 	for i := range n {
-		if _, err := m.New(strconv.Itoa(i), "process"); err != nil {
+		if _, err := m.New(strconv.Itoa(i), "process", 0); err != nil {
 			t.Fatalf("New: %v", err)
 		}
 		codes[i] = newCode()

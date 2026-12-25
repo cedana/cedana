@@ -19,7 +19,8 @@ var (
 	PathFlag         = Flag{Full: "path", Short: "p"}
 	PidFileFlag      = Flag{Full: "pid-file"}
 	ResultFileFlag   = Flag{Full: "result-file"}
-	LabelFlag        = Flag{Full: "label"}
+	ErrorFileFlag    = Flag{Full: "error-file"}
+	LabelsFileFlag   = Flag{Full: "labels-file"}
 	NoServerFlag     = Flag{Full: "no-server"}
 	StreamsFlag      = Flag{Full: "streams"}
 	JidFlag          = Flag{Full: "jid", Short: "j"}
@@ -62,7 +63,6 @@ var (
 	MergeConfig       = Flag{Full: "merge-config"}
 	ConfigFlag        = Flag{Full: "config"}
 	ConfigDirFlag     = Flag{Full: "config-dir"}
-	DBFlag            = Flag{Full: "db"}
 	ProfilingFlag     = Flag{Full: "profiling"}
 	ProfilingPathFlag = Flag{Full: "profiling-path"}
 )

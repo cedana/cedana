@@ -12,11 +12,14 @@ type (
 	// begins with its field's name.
 	Config struct {
 		// Address is where the daemon listens, and commands reach it: a socket's path for `unix`,
-		// `<host>:<port>` for `tcp`, `<cid>:<port>` for `vsock`. Empty is `/run/cedana.sock` for `unix` and
-		// `0.0.0.0:8080` for `tcp`
+		// `<cid>:<port>` for `vsock`. Empty is `/run/cedana.sock` for `unix`
 		Address string `json:"address" key:"address" yaml:"address" mapstructure:"address"`
-		// Protocol is `unix`, `tcp` or `vsock`
+		// Protocol is `unix`, or `vsock` in a virtual machine, whose host the daemon then takes as root
 		Protocol string `json:"protocol" key:"protocol" yaml:"protocol" mapstructure:"protocol"`
+		// AllowUsers lets every user of the machine run, checkpoint and restore processes of their own with
+		// the daemon, with no more rights than they have. Root may do everything either way. Off on the nodes
+		// of a cluster, where work goes through the scheduler
+		AllowUsers bool `json:"allow_users" key:"allow_users" yaml:"allow_users" mapstructure:"allow_users"`
 		// LogLevel is `trace`, `debug`, `info`, `warn` or `error`
 		LogLevel string `json:"log_level" key:"log_level" yaml:"log_level" mapstructure:"log_level"`
 		// LogLevelNoServer is the log level of a run or restore with `--no-server`, whose logs come between
@@ -24,14 +27,14 @@ type (
 		LogLevelNoServer string `json:"log_level_no_server" key:"log_level_no_server" yaml:"log_level_no_server" mapstructure:"log_level_no_server"`
 		// Metrics is whether to send the logs and traces of every checkpoint and restore to the spoke, which
 		// keeps them in the cluster
-		Metrics bool `json:"metrics" key:"metrics" yaml:"metrics" mapstructure:"metrics" env_aliases:"CEDANA_METRICS_ENABLED"`
+		Metrics bool `json:"metrics" key:"metrics" yaml:"metrics" mapstructure:"metrics"`
 
 		// Door is the Unix socket where the node's helper serves the cluster's spoke (plugins, Cedana Storage,
 		// logs and traces), which only root can open
 		Door string `json:"door" key:"door" yaml:"door" mapstructure:"door"`
 
-		// AccessKey is this machine's login to Cedana, which `cedana login` puts here on a machine that is in
-		// no cluster. The file is then root's alone
+		// AccessKey is this machine's login to Cedana, for one that is in no cluster. `cedana login` keeps it in
+		// `/etc/cedana/login.json`, which only root can read
 		AccessKey string `json:"access_key" key:"access_key" yaml:"access_key" mapstructure:"access_key"`
 		// CloudURL is where Cedana Cloud is
 		CloudURL string `json:"cloud_url" key:"cloud_url" yaml:"cloud_url" mapstructure:"cloud_url"`

@@ -4,20 +4,32 @@ This page describes what the daemon protects, what it expects from the host it r
 
 ## What the daemon trusts
 
-The daemon runs as root and has no authentication of its own. Whoever can reach it can run, checkpoint and restore processes as any user. It relies on the host for access control:
+The daemon runs as root. On its socket, the kernel tells it which user is calling. Root may do everything. Any other user may do only what they could do themselves (see [below](#users-who-are-not-root)).
 
 | | Who may use it |
 |---|---|
-| Daemon socket (`/run/cedana.sock`) | Root only (`0660 root:root`). Access to the socket is root access, as with `docker.sock`. |
-| TCP and VSOCK addresses | Anyone who can connect. Use them only on a network you trust. |
+| Daemon socket (`/run/cedana.sock`) | Every user of the machine, for processes of their own. With [`allow_users`](../get-started/configuration.md) `false`, root only (`0600`): the installers set that on the nodes of a cluster, where work goes through the scheduler. |
+| VSOCK address | The host of the virtual machine that the daemon runs in, as root. The daemon has no network address. |
 | Door socket (`/run/cedana/door.sock`, on a node of a cluster) | Root only (`0600`). Cedana reaches the cluster's spoke through it. |
-| Config (`/etc/cedana/config.json`) | Root writes it, every user can read it. Once `cedana login` has put the machine's login in it, only root can. If you put storage credentials in it, make it readable by root alone too. |
+| Config (`/etc/cedana/config.json`) | Root writes it, every user can read it. If you put storage credentials in it, make it readable by root alone. |
+| Login (`/etc/cedana/login.json`) | Root only (`0600`). `cedana login` keeps the machine's login in it. |
 
-A user who is not root runs `cedana` with `sudo`, or without the daemon (`--no-server`), where everything runs as that user with that user's privileges.
+## Users who are not root
+
+Without `sudo`, a user can run a process as a job (`cedana run process`), hand over one that already runs (`cedana manage process`), and list, attach to, checkpoint, restore, kill and delete their own jobs. The daemon does it with that user's rights:
+
+- A process runs as its user and in its user's groups, whatever the request says. The files a user names, such as a log, are opened with that user's rights.
+- A checkpoint holds everything its processes had in memory, so all of them must be the user's. The daemon checks that once they are stopped, and refuses a job in which, say, `sudo` is running. The checkpoint then belongs to the user, and nobody else can read it (`0700`). It goes to `checkpoint.dir`.
+- A restore runs in a process that has only the user's rights and the one capability CRIU needs, `CAP_CHECKPOINT_RESTORE`. It opens files by name, and those names are the user's to change, so it opens only what the user can. Open TCP connections come back closed.
+- Another user's jobs look as if they did not exist.
+
+Containers, processes with GPU support, open TCP connections that must survive, checkpoints in remote storage, `--dir`, `--name`, CRIU's other options, plugins and health checks need `sudo`.
+
+Root restores a process's checkpoint with the rights of the user it belongs to, for the same reason. To have it restored as root, give it to root first (`chown -R root:root <path>`).
 
 ## Credentials
 
-A node of a cluster holds no Cedana credential: it reaches the cluster's spoke through the door socket, and only the spoke has one. A machine in no cluster has its login in the config. The login, and AWS keys if you set them, stay in the daemon's config or environment. The config that the daemon hands on with a containerd or Podman container leaves them out, so nobody who can inspect the container sees them.
+A node of a cluster holds no Cedana credential: it reaches the cluster's spoke through the door socket, and only the spoke has one. A machine in no cluster has its login in `login.json`. The login, and AWS keys if you set them, stay in the daemon's config or environment. The config that the daemon hands on with a containerd or Podman container leaves them out, so nobody who can inspect the container sees them.
 
 ## Reading checkpoints through the daemon
 
@@ -86,7 +98,7 @@ Each setting has an environment variable, as every [configuration](../get-starte
 
 A signature is checked before the checkpoint is read, so nobody else may be able to change the files in between.
 
-- A signed checkpoint is left owned by root and writable by root only, whichever user the process ran as. That user can read it and cannot change or delete it.
+- A signed checkpoint is left owned by root, and only root can read or change it, whichever user the process ran as. Only root can restore it then.
 - With `warn` or `require`, a restore accepts a checkpoint only if root alone can change it: its directory, the directories above it and the files in it. Keep `checkpoint.dir` in a directory that root owns.
 - Without the daemon (`--no-server`) as a user that is not root, that user stands in for root: the checkpoint is left that user's, and a restore by that user accepts it.
 

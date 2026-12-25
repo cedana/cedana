@@ -24,6 +24,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
@@ -69,6 +70,8 @@ func init() {
 		String(flags.ChecksumFileFlag.Full, "", "write the GPU state checksum read by the restore to this file")
 	restoreCmd.PersistentFlags().
 		String(flags.ResultFileFlag.Full, "", "with --no-server, write the restore result (RestoreResp) as JSON to this file once restored, before the restored process exits")
+	restoreCmd.PersistentFlags().
+		String(flags.ErrorFileFlag.Full, "", "with --no-server, write why the restore failed to this file")
 	restoreCmd.MarkFlagsMutuallyExclusive(
 		flags.AttachFlag.Full,
 		flags.OutFlag.Full,
@@ -216,6 +219,9 @@ var restoreCmd = &cobra.Command{
 			code, resp, err := cedana.Restore(req)
 			if err != nil {
 				writeProfiling(cedana.Finalize())
+				if errorFile, _ := cmd.Flags().GetString(flags.ErrorFileFlag.Full); errorFile != "" {
+					os.WriteFile(errorFile, []byte(status.Convert(err).Message()), 0o644)
+				}
 				return utils.GRPCErrorColored(err)
 			}
 			// Before Finalize, which waits for the restored process to exit: a caller learns that

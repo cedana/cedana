@@ -62,7 +62,7 @@ helm_install_cedana() {
     helm_cmd="$helm_cmd --set aws.region=$AWS_REGION"
     helm_cmd="$helm_cmd --set host.containerdAddress=$CONTAINERD_ADDRESS"
     helm_cmd="$helm_cmd --set daemon.profiling=$CEDANA_PROFILING_ENABLED"
-    helm_cmd="$helm_cmd --set daemon.metrics=$CEDANA_METRICS_ENABLED"
+    helm_cmd="$helm_cmd --set daemon.metrics=$CEDANA_METRICS"
     if [ "$GPU" != "1" ]; then
         helm_cmd="$helm_cmd --set plugins.gpu=none"
     fi

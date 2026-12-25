@@ -2,7 +2,10 @@ package job
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"syscall"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/types"
@@ -13,6 +16,23 @@ import (
 
 const DEFAULT_LOG_PATH_FORMATTER string = "/var/log/cedana-output-%s.log"
 
+// createLog makes sure of the file where a job's output goes if nobody says where, for its user alone to
+// read. Only root can create files there.
+func createLog(jid string, uid, gid uint32) (string, error) {
+	path := fmt.Sprintf(DEFAULT_LOG_PATH_FORMATTER, jid)
+	// One of a job of another user, that had this JID before
+	if info, err := os.Lstat(path); err == nil && info.Sys().(*syscall.Stat_t).Uid != uid {
+		if err := os.Remove(path); err != nil {
+			return "", err
+		}
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return "", err
+	}
+	return path, errors.Join(file.Chown(int(uid), int(gid)), file.Close())
+}
+
 // Adapter that manages the job state.
 // Allows management of existing processes as well (not started by the daemon).
 func Manage(jobs Manager) types.Adapter[types.Run] {
@@ -22,14 +42,15 @@ func Manage(jobs Manager) types.Adapter[types.Run] {
 				req.JID = namegen.GetName(1)
 			}
 
-			job, err := jobs.New(req.JID, req.Type)
+			job, err := jobs.New(req.JID, req.Type, req.UID)
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to create new job: %v", err)
 			}
 
-			if !req.Attachable {
-				if req.Log == "" {
-					req.Log = fmt.Sprintf(DEFAULT_LOG_PATH_FORMATTER, job.JID)
+			if !req.Attachable && req.Log == "" {
+				if req.Log, err = createLog(job.JID, req.UID, req.GID); err != nil {
+					jobs.Delete(job.JID)
+					return nil, status.Errorf(codes.Internal, "failed to create the job's log: %v", err)
 				}
 			}
 

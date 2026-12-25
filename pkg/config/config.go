@@ -16,22 +16,17 @@ import (
 )
 
 const (
-	DIR_PATH   = "/etc/cedana"
-	FILE_NAME  = "config"
-	FILE_TYPE  = "json"
-	DIR_PERM   = 0o755
-	FILE_PERM  = 0o644
-	LOGIN_PERM = 0o600 // once it holds a login
-	ENV_PREFIX = "CEDANA"
+	DIR_PATH    = "/etc/cedana"
+	FILE_NAME   = "config"
+	FILE_TYPE   = "json"
+	LOGIN_NAME  = "login"
+	DIR_PERM    = 0o755
+	FILE_PERM   = 0o644
+	SECRET_PERM = 0o600
+	ENV_PREFIX  = "CEDANA"
 
-	// NOTE: `localhost` server inside kubernetes may or may not work
-	// based on firewall and network configuration, it would only work
-	// on local system, hence for serving on TCP default is 0.0.0.0
-	DEFAULT_TCP_ADDR  = "0.0.0.0:8080"
-	DEFAULT_SOCK_ADDR = "/run/cedana.sock"
-	// Root only: every RPC acts as root (Run takes the caller's chosen UID, Dump reads
-	// any process), so access to the socket is root access, as with docker.sock.
-	DEFAULT_SOCK_PERMS = 0o660
+	DEFAULT_SOCK_ADDR   = "/run/cedana.sock"
+	DEFAULT_ALLOW_USERS = true
 
 	DEFAULT_PROTOCOL            = "unix"
 	DEFAULT_LOG_LEVEL           = "info"
@@ -106,6 +101,7 @@ var Defaults = Config{
 	// NOTE: Don't specify default address here as it depends on default protocol.
 	// Use above constants for default address for each protocol.
 	Protocol:         DEFAULT_PROTOCOL,
+	AllowUsers:       DEFAULT_ALLOW_USERS,
 	LogLevel:         DEFAULT_LOG_LEVEL,
 	LogLevelNoServer: DEFAULT_LOG_LEVEL_NO_SERVER,
 	Metrics:          DEFAULT_METRICS,
@@ -265,11 +261,14 @@ func Load(args ...Args) (err error) {
 	err = viper.ReadInConfig()
 	if err != nil {
 		if errors.Is(err, fs.ErrPermission) {
-			// It holds a login (cedana login), which is root's
 			fmt.Fprintf(os.Stderr, "Warning: only root can read %s: going on with the defaults\n", viper.ConfigFileUsed())
 		} else if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
 			return fmt.Errorf("Config file %s is either outdated or invalid. Please delete or update it: %w", viper.ConfigFileUsed(), err)
 		}
+	}
+
+	if err := mergeLogin(); err != nil {
+		return err
 	}
 
 	if a.Config != "" {
@@ -293,8 +292,24 @@ func path() string {
 	return filepath.Join(Dir, FILE_NAME+"."+FILE_TYPE)
 }
 
-// AccessKey is the machine's login as it is now: `cedana login` or `cedana logout` may have written the
-// config file since this process read its config. The environment's takes precedence, as for every setting.
+// loginPath is the path of the file with the machine's login, which only root can read
+func loginPath() string {
+	return filepath.Join(Dir, LOGIN_NAME+"."+FILE_TYPE)
+}
+
+func mergeLogin() error {
+	login, err := os.ReadFile(loginPath())
+	if err != nil {
+		return nil // not logged in, or not for this user to read
+	}
+	if err := viper.MergeConfig(bytes.NewReader(login)); err != nil {
+		return fmt.Errorf("the login in %s is invalid. Please log in again: %w", loginPath(), err)
+	}
+	return nil
+}
+
+// AccessKey is the machine's login as it is now: `cedana login` or `cedana logout` may have run
+// since this process read its config. The environment's takes precedence, as for every setting.
 func AccessKey() string {
 	if key := os.Getenv(EnvVar("access_key")); key != "" {
 		return key
@@ -302,59 +317,51 @@ func AccessKey() string {
 	var saved struct {
 		AccessKey string `json:"access_key"`
 	}
-	data, err := os.ReadFile(path())
-	if err != nil || json.Unmarshal(data, &saved) != nil {
-		return Global.AccessKey
+	if data, err := os.ReadFile(loginPath()); err == nil {
+		json.Unmarshal(data, &saved)
 	}
 	return saved.AccessKey
 }
 
-// SaveAccessKey keeps the machine's login in the config file, with the Cedana Cloud it is for unless
-// that is the default one, and the rest of the file as it is; none takes it out. Only
-// root can read the file from then on.
+// SaveAccessKey keeps the machine's login, with the Cedana Cloud it is for unless that is the default
+// one. None logs out.
 func SaveAccessKey(key string) error {
-	fields := map[string]any{}
-	data, err := os.ReadFile(path())
-	if err == nil {
-		decoder := json.NewDecoder(bytes.NewReader(data))
-		decoder.UseNumber()
-		err = decoder.Decode(&fields)
-	}
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("failed to read %s: %w", path(), err)
-	}
-	if delete(fields, "access_key"); key != "" {
-		fields["access_key"] = key
+	if key == "" {
+		if err := os.Remove(loginPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	} else {
+		login := map[string]string{"access_key": key}
 		if Global.CloudURL != DEFAULT_CLOUD_URL {
-			fields["cloud_url"] = Global.CloudURL
+			login["cloud_url"] = Global.CloudURL
+		}
+		data, err := json.Marshal(login)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(Dir, DIR_PERM); err != nil {
+			return err
+		}
+		// Beside it first, so that nobody finds half a file, nor one they can read with the key in it
+		tmp := loginPath() + ".tmp"
+		os.Remove(tmp)
+		if err := os.WriteFile(tmp, append(data, '\n'), SECRET_PERM); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp, loginPath()); err != nil {
+			return errors.Join(err, os.Remove(tmp))
 		}
 	}
-	if data, err = json.MarshalIndent(fields, "", "  "); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(Dir, DIR_PERM); err != nil {
-		return err
-	}
-	// Beside it first, so that nobody finds half a file, nor one they can read with the key in it
-	tmp := path() + ".tmp"
-	os.Remove(tmp)
-	if err := os.WriteFile(tmp, append(data, '\n'), LOGIN_PERM); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path()); err != nil {
-		return errors.Join(err, os.Remove(tmp))
-	}
 	Global.AccessKey = key
-	viper.SetDefault("access_key", key)
 	return nil
 }
 
-// ForContainer is the config as JSON for the cedana a container's runtime runs, which goes in the
-// container's annotations: whoever inspects the container sees them. Credentials are left out (not
-// blanked: that cedana merges this over the host's config, so a missing key keeps the host's value).
-func ForContainer() ([]byte, error) {
+// WithoutCredentials is the config as JSON for a cedana that the daemon or a container's runtime starts,
+// which goes on its command line or in the container's annotations: others see it there. That cedana
+// merges it over the host's config, so what is left out keeps the host's value.
+func WithoutCredentials() ([]byte, error) {
 	cfg := Global
-	// NOTE: inner cedana shares the container's stdio, so would print profiling data into it, and
+	// NOTE: that cedana shares the stdio of what it runs, so would print profiling data into it, and
 	// would write the daemon's profiling JSON over the daemon's own
 	cfg.Profiling.Enabled, cfg.Profiling.Path = false, ""
 
@@ -374,8 +381,8 @@ func ForContainer() ([]byte, error) {
 	return json.Marshal(fields)
 }
 
-// Init initializes and writes the config file. Overwrites any existing config file but for its login,
-// and the values used are from the global defaults overridden by env vars.
+// Init initializes and writes the config file. Overwrites any existing config file, and the
+// values used are from the global defaults overridden by env vars.
 func Init(args ...Args) error {
 	var a Args
 	if len(args) > 0 {
@@ -389,7 +396,6 @@ func Init(args ...Args) error {
 	}
 
 	viper.AddConfigPath(Dir)
-	viper.SetConfigPermissions(FILE_PERM)
 	viper.SetConfigType(FILE_TYPE)
 	viper.SetConfigName(FILE_NAME)
 
@@ -398,19 +404,6 @@ func Init(args ...Args) error {
 	if os.IsNotExist(err) {
 		err = os.MkdirAll(Dir, DIR_PERM)
 		if err != nil {
-			return err
-		}
-	}
-
-	var login struct {
-		AccessKey string `json:"access_key"`
-	}
-	if data, err := os.ReadFile(path()); err == nil && json.Unmarshal(data, &login) == nil && login.AccessKey != "" {
-		viper.SetDefault("access_key", login.AccessKey)
-	}
-	if viper.GetString("access_key") != "" {
-		viper.SetConfigPermissions(LOGIN_PERM)
-		if err := os.Chmod(path(), LOGIN_PERM); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
@@ -432,12 +425,20 @@ func Init(args ...Args) error {
 		}
 	}
 
-	err = viper.SafeWriteConfig()
+	settings, perm := viper.AllSettings(), os.FileMode(FILE_PERM)
+	delete(settings, "access_key") // has a file of its own (SaveAccessKey)
+	if viper.GetString("aws.secret_access_key") != "" {
+		perm = SECRET_PERM
+	}
+	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
-		err = viper.WriteConfig()
-		if err != nil {
-			return fmt.Errorf("failed to write config file: %w", err)
-		}
+		return err
+	}
+	if err := errors.Join(os.WriteFile(path(), append(data, '\n'), perm), os.Chmod(path(), perm)); err != nil {
+		return fmt.Errorf("failed to write config file: %w", err)
+	}
+	if err := mergeLogin(); err != nil {
+		return err
 	}
 
 	err = viper.Unmarshal(&Global)

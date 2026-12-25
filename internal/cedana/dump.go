@@ -209,19 +209,19 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 			return nil, status.Error(codes.InvalidArgument, "A minimum of 2 streams are required for streaming. Specify 0 to disable streaming.")
 		}
 
-		filesystem := filesystem.DumpFilesystem
+		dumpFilesystem := filesystem.DumpFilesystem
 		if streams > 1 {
 			if config.Global.Checkpoint.SigningKey != "" {
 				log.Ctx(ctx).Warn().Msg("streamed checkpoints are not signed, checkpoint.signing_key is ignored for this dump")
 			}
-			filesystem = streamer.DumpFilesystem(streams)
+			dumpFilesystem = streamer.DumpFilesystem(streams)
 		}
 
 		stored := &types.Stored{Parts: map[string]*daemon.Part{}}
 		opts.Stored = stored
 		paths := len(resp.Paths)
 
-		code, err = next.With(filesystem)(ctx, opts, resp, req)
+		code, err = next.With(dumpFilesystem)(ctx, opts, resp, req)
 		if err != nil || req.Action != daemon.DumpAction_DUMP || len(resp.Paths) == paths {
 			return code, err
 		}
@@ -232,7 +232,13 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 			if err != nil {
 				return err
 			}
-			return manifest.Write(ctx, storage, manifest.New(req, resp, resp.Paths[paths], stored.Size, stored.Parts, installed))
+			path := resp.Paths[paths]
+			err = manifest.Write(ctx, storage, manifest.New(req, resp, path, stored.Size, stored.Parts, installed))
+			if err != nil || storage.IsRemote() || strings.Contains(path, "://") {
+				return err
+			}
+			filesystem.GiveAlong(ctx, manifest.Path(path), path)
+			return nil
 		}
 
 		// An async dump returns before storage is done, so it reports no storage metrics: the

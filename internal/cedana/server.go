@@ -31,7 +31,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/health/grpc_health_v1"
-	"google.golang.org/grpc/reflection"
 )
 
 // Server is the main server struct that holds all the components of the Cedana server.
@@ -117,18 +116,6 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 			wg:       wg,
 			lifetime: ctx,
 		},
-		grpcServer: grpc.NewServer(
-			grpc.ChainStreamInterceptor(
-				logging.StreamLogger(),
-			),
-			grpc.ChainUnaryInterceptor(
-				channel.UnaryLifetime(ctx.Done()),
-				metrics.UnaryOperation(),
-				logging.UnaryLogger(),
-				profiling.UnaryProfiler(),
-			),
-			grpc.MaxSendMsgSize(client.MAX_MSG_SIZE),
-		),
 		healthServer: health.NewServer(),
 		db:           database,
 		jobs:         jobManager,
@@ -136,9 +123,24 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 		version:      opts.Version,
 	}
 
+	server.grpcServer = grpc.NewServer(
+		grpc.Creds(peerCredentials{}),
+		grpc.ChainStreamInterceptor(
+			logging.StreamLogger(),
+			server.authorizeStream,
+		),
+		grpc.ChainUnaryInterceptor(
+			channel.UnaryLifetime(ctx.Done()),
+			metrics.UnaryOperation(),
+			logging.UnaryLogger(),
+			server.authorizeUnary,
+			profiling.UnaryProfiler(),
+		),
+		grpc.MaxSendMsgSize(client.MAX_MSG_SIZE),
+	)
+
 	daemongrpc.RegisterDaemonServer(server.grpcServer, server)
 	grpc_health_v1.RegisterHealthServer(server.grpcServer, server.healthServer)
-	reflection.Register(server.grpcServer)
 
 	var listener net.Listener
 
@@ -146,16 +148,15 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 	address := opts.Address
 
 	switch protocol {
-	case "tcp":
-		if address == "" {
-			address = config.DEFAULT_TCP_ADDR
-		}
-		listener, err = net.Listen("tcp", address)
 	case "unix":
 		if address == "" {
 			address = config.DEFAULT_SOCK_ADDR
 		}
-		listener, err = listenUnix(address)
+		perms := os.FileMode(0o600)
+		if config.Global.AllowUsers {
+			perms = 0o666 // see authorize.go for what they may do
+		}
+		listener, err = listenUnix(address, perms)
 	case "vsock":
 		if address == "" {
 			return nil, fmt.Errorf("vsock address is required")
@@ -186,7 +187,7 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 // Listens on a unix socket, creating its directory if needed. A daemon that was killed
 // leaves its socket file behind, which would fail the bind, so it is removed first,
 // unless another daemon is still serving on it.
-func listenUnix(address string) (net.Listener, error) {
+func listenUnix(address string, perms os.FileMode) (net.Listener, error) {
 	err := os.MkdirAll(filepath.Dir(address), 0o755)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create socket directory: %w", err)
@@ -224,7 +225,7 @@ func listenUnix(address string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = os.Chmod(address, config.DEFAULT_SOCK_PERMS)
+	err = os.Chmod(address, perms)
 	if err != nil {
 		listener.Close()
 		return nil, err

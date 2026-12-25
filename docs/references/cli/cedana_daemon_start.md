@@ -9,8 +9,7 @@ cedana daemon start [flags]
 ### Options
 
 ```
-      --db string   path to local database
-  -h, --help        help for start
+  -h, --help   help for start
 ```
 
 ### Options inherited from parent commands

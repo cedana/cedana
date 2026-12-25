@@ -6,15 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
+	cedana_io "github.com/cedana/cedana/pkg/io"
 	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/plugins"
 	"google.golang.org/grpc"
@@ -40,6 +43,7 @@ type stream struct {
 	mu     sync.Mutex
 	sent   []*apiv1.NodeMessage
 	health *apiv1.NodeHealth
+	told   bool // what the node's cluster is, which a spoke tells first
 	stop   chan struct{}
 	work   chan *apiv1.Work
 }
@@ -56,6 +60,10 @@ func (s *stream) send(m *apiv1.NodeMessage) error {
 }
 
 func (s *stream) recv() (*apiv1.Work, error) {
+	if !s.told {
+		s.told = true
+		return apiv1.Work_builder{About: apiv1.About_builder{CheckpointDir: "/ckpt"}.Build()}.Build(), nil
+	}
 	select {
 	case w := <-s.work:
 		return w, nil
@@ -142,8 +150,94 @@ func TestStoppedDaemonIsTold(t *testing.T) {
 	defer func() { HEALTH_TIMEOUT = saved }()
 	HEALTH_TIMEOUT = 20 * time.Millisecond
 	h := &Helper{Daemon: noDaemon{}, Node: "c1"}
-	if checks := h.health(t.Context()).GetChecks(); len(checks) != 1 || checks[0].GetPart() != DAEMON_CHECK || len(checks[0].GetErrors()) != 1 {
+	if checks := h.health(t.Context(), "").GetChecks(); len(checks) != 1 || checks[0].GetPart() != DAEMON_CHECK || len(checks[0].GetErrors()) != 1 {
 		t.Errorf("the health of a node whose daemon is down: %v", checks)
+	}
+}
+
+// storageDaemon answers storage's check with checks, and counts how often it is asked for.
+type storageDaemon struct {
+	Daemon
+	tried  atomic.Int32
+	down   atomic.Bool
+	checks []*daemon.HealthCheckComponent
+}
+
+func (d *storageDaemon) HealthCheck(_ context.Context, req *daemon.HealthCheckReq, _ ...grpc.CallOption) (*daemon.HealthCheckResp, error) {
+	if d.down.Load() {
+		return nil, errors.New("connection refused")
+	}
+	resp := &daemon.HealthCheckResp{Parts: map[string]*daemon.Part{"cedana": {}}}
+	if req.GetStorage() != "" {
+		d.tried.Add(1)
+		resp.Results = []*daemon.HealthCheckResult{{Name: cedana_io.STORAGE_CHECK, Components: d.checks}}
+	}
+	return resp, nil
+}
+
+// Storage is tried with the first health check, and again soon only while it fails; what it was found to
+// be is told with each.
+func TestStorageTried(t *testing.T) {
+	for _, c := range []struct {
+		errs  []string
+		again bool
+	}{{nil, false}, {[]string{"read-only file system"}, true}} {
+		d := &storageDaemon{checks: []*daemon.HealthCheckComponent{{Name: "write", Errors: c.errs}}}
+		h := &Helper{Daemon: d, Node: "c1", about: apiv1.About_builder{CheckpointDir: "/ckpt"}.Build()}
+		var told atomic.Int32
+		h.send = func(m *apiv1.NodeMessage) error {
+			if checks := m.GetHealth().GetChecks(); len(checks) != 1 || checks[0].GetPart() != cedana_io.STORAGE_CHECK {
+				t.Errorf("told: %v", m)
+			}
+			told.Add(1)
+			return nil
+		}
+		ctx, stop := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { h.tellHealth(ctx, 10*time.Millisecond, true); close(done) }()
+		for told.Load() < 3 {
+			time.Sleep(time.Millisecond)
+		}
+		stop()
+		<-done
+		if tried := d.tried.Load(); (tried > 1) != c.again {
+			t.Errorf("errors %v: storage tried %d times", c.errs, tried)
+		}
+	}
+}
+
+// A daemon that did not answer has not tried the storage: the next check does.
+func TestStorageTriedOnceDaemonAnswers(t *testing.T) {
+	d := &storageDaemon{checks: []*daemon.HealthCheckComponent{{Name: "write"}}}
+	d.down.Store(true)
+	h := &Helper{Daemon: d, Node: "c1", about: apiv1.About_builder{CheckpointDir: "/ckpt"}.Build()}
+	h.send = func(m *apiv1.NodeMessage) error { d.down.Store(false); return nil }
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	go h.tellHealth(ctx, 10*time.Millisecond, true)
+	for deadline := time.Now().Add(5 * time.Second); d.tried.Load() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("storage was never tried")
+		}
+	}
+}
+
+// Where the jobs' users write the checkpoints, what matters is what they can do.
+func TestUsersWrite(t *testing.T) {
+	dir := t.TempDir()
+	d := &storageDaemon{checks: []*daemon.HealthCheckComponent{{Name: "write", Errors: []string{"permission denied"}}}}
+	h := &Helper{Daemon: d, UsersWrite: true}
+	if err := os.Chmod(dir, 0o1777); err != nil {
+		t.Fatal(err)
+	}
+	if checks := h.health(t.Context(), dir).GetChecks(); slices.ContainsFunc(checks, failed) || len(checks[0].GetWarnings()) != 1 {
+		t.Errorf("root can't write, but users can: %v", checks)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if checks := h.health(t.Context(), dir).GetChecks(); !slices.ContainsFunc(checks, failed) {
+		t.Errorf("only root can write: %v", checks)
 	}
 }
 
@@ -197,6 +291,13 @@ func (d manyCheckpoints) ListPath(context.Context, *daemon.ListPathReq, ...grpc.
 func (manyCheckpoints) ReadPath(_ context.Context, req *daemon.ReadPathReq, _ ...grpc.CallOption) (io.ReadCloser, error) {
 	data, _ := protojson.Marshal(&daemon.Manifest{Name: strings.TrimSuffix(path.Base(req.GetPath()), manifest.Suffix), Path: req.GetPath()})
 	return io.NopCloser(bytes.NewReader(data)), nil
+}
+
+// unreadable is storage that lists its files and then fails.
+type unreadable struct{ manyCheckpoints }
+
+func (unreadable) ReadPath(context.Context, *daemon.ReadPathReq, ...grpc.CallOption) (io.ReadCloser, error) {
+	return nil, status.Error(codes.Unavailable, "stale file handle")
 }
 
 func TestScanPaged(t *testing.T) {
@@ -282,15 +383,14 @@ func TestScanForged(t *testing.T) {
 	}
 }
 
-// A storage that cannot be listed is answered unlisted, and still as an error for a spoke that
-// does not know unlisted, never as an empty directory.
+// A storage that cannot be listed is answered unlisted, never as an empty directory.
 func TestScanUnlisted(t *testing.T) {
 	h := &Helper{Daemon: unlistable{}, Node: "c1"}
 	s, done := serve(h)
 	s.wait(t, 1)
 	s.work <- apiv1.Work_builder{Storage: apiv1.StorageWork_builder{Id: "scan-1", Scan: proto.String("csx://")}.Build()}.Build()
 	r := s.wait(t, 2)[1].GetStorage()
-	if !r.GetUnlisted() || r.GetError() == "" || r.GetMore() {
+	if !r.GetUnlisted() || r.GetError() != "" || r.GetMore() {
 		t.Fatalf("unlisted %v, error %q, more %v", r.GetUnlisted(), r.GetError(), r.GetMore())
 	}
 	close(s.stop)

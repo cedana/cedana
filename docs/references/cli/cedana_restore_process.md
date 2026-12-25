@@ -23,6 +23,7 @@ cedana restore process [flags]
       --config string           one-time config JSON string (merge with existing config)
       --config-dir string       custom config directory
       --criu-opts string        CRIU options JSON (overrides individual CRIU flags)
+      --error-file string       with --no-server, write why the restore failed to this file
       --external strings        resources from external namespaces (can be multiple)
       --file-locks              restore file locks
       --gpu-id string           specify existing GPU controller ID to attach (internal use only)

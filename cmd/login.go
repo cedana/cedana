@@ -26,14 +26,14 @@ var loginCmd = &cobra.Command{
 	Short: "Log this machine in to Cedana, to install plugins and use Cedana Storage",
 	Long: "Log this machine in to Cedana, to install the plugins that your organization's agreement includes and to use " +
 		"Cedana Storage (cedana://). It shows a page of your organization's Cedana UI, where someone approves the login. The machine " +
-		"then has an access key of its own, kept as access_key in the config, until it is logged out or the key is removed in the UI.\n\n" +
+		"then has an access key of its own, kept in /etc/cedana/login.json, until it is logged out or the key is removed in the UI.\n\n" +
 		"Where nobody can approve it, create an access key for a machine in the UI and pass it with --with-key, or set " +
 		"CEDANA_ACCESS_KEY, which needs no login. The nodes of a cluster need neither.",
 	Example: "  sudo cedana login acme.cedana.ai\n  sudo cedana login --with-key < key.txt",
 	Args:    cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if !utils.IsRootUser() {
-			return errors.New("run with sudo: the login is kept in a config only root can read")
+			return errors.New("run with sudo: only root can read the login")
 		}
 		if _, err := os.Stat(config.Global.Door); err == nil {
 			return errors.New("this machine is a node of a Cedana cluster, which installs its plugins: it needs no login")
@@ -105,7 +105,7 @@ var logoutCmd = &cobra.Command{
 	Args:  cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if !utils.IsRootUser() {
-			return errors.New("run with sudo: the login is kept in a config only root can read")
+			return errors.New("run with sudo: only root can read the login")
 		}
 		if os.Getenv(config.EnvVar("access_key")) != "" {
 			return errors.New("the access key is set by CEDANA_ACCESS_KEY: unset it, and remove the key in the Cedana UI")

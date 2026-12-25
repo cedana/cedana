@@ -104,10 +104,7 @@ func (h *Helper) scan(ctx context.Context, result *apiv1.StorageResult, answer f
 	dir := result.GetDirectory()
 	list, err := h.Daemon.ListPath(ctx, &daemon.ListPathReq{Path: dir})
 	if status.Code(err) == codes.Unimplemented {
-		// Still an error too, for a spoke that does not know unlisted: an empty scan would
-		// read as every checkpoint there gone.
-		result.SetUnlisted(true)
-		result.SetError(text.StripEscape(err.Error()))
+		result.SetUnlisted(true) // an empty scan would read as every checkpoint there gone
 		return nil
 	}
 	if err != nil {

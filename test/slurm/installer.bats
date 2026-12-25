@@ -77,8 +77,23 @@ teardown() {
     # A machine without Cedana still runs jobs
     slurm_submit_exec srun -w "$one" true
 
+    if [[ "$SLURM_INSTALL_STORAGE" == /* ]]; then
+        # Without the cluster's directory nothing is changed; with one it can't write in, it says so
+        docker exec "$one" mv "$SLURM_INSTALL_STORAGE" "$SLURM_INSTALL_STORAGE.away"
+        run installer "$one" --spoke "$spoke"
+        assert_failure
+        assert_output --partial "it has no directory $SLURM_INSTALL_STORAGE"
+        assert_output --partial "Nothing was changed."
+        docker exec "$one" bash -c 'mv "$0.away" "$0" && mount --bind "$0" "$0" && mount -o remount,ro,bind "$0"' "$SLURM_INSTALL_STORAGE"
+        run installer "$one" --spoke "$spoke"
+        docker exec "$one" umount "$SLURM_INSTALL_STORAGE"
+        assert_failure
+        assert_output --partial "$one: doesn't work yet: storage write"
+        assert_output --partial "read-only file system"
+    fi
     run installer "$one" --spoke "$spoke"
     assert_success
+    assert_output --partial "$one: reaches the spoke and the checkpoint storage"
     slurm_submit_exec sbatch --help 2>&1 | grep -- --cedana-restore-job
 }
 
@@ -87,6 +102,9 @@ teardown() {
     run installer "$(slurm_spoke_container)" --all-nodes
     assert_success
     assert_output --partial "Cedana runs on this node and $(nodes | wc -w) of SLURM's $(nodes | wc -w) other nodes"
+    assert_output --partial ": reaches the spoke and the checkpoint storage"
+    # Each node of the test's has a directory of its own
+    [[ "$SLURM_INSTALL_STORAGE" != /* ]] || assert_output --partial "restores only on those that share its directory"
     wait_for_slurm_helpers
 
     # Only the spoke's node has a token of the organization's

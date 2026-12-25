@@ -18,16 +18,17 @@ func fresh(t *testing.T) {
 		bindEnvVars()
 	}
 	t.Cleanup(func() { Global, Dir = global, dir; reset() })
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "") // the shell's own
+	Global = Defaults
 	reset()
 	Dir = t.TempDir()
 }
 
 func TestSaveAccessKey(t *testing.T) {
 	fresh(t)
-	Global.CloudURL = DEFAULT_CLOUD_URL // CI sets its own
-	read := func() map[string]any {
+	read := func(path string, perm os.FileMode) map[string]any {
 		t.Helper()
-		data, err := os.ReadFile(path())
+		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -35,79 +36,80 @@ func TestSaveAccessKey(t *testing.T) {
 		if err := json.Unmarshal(data, &fields); err != nil {
 			t.Fatal(err)
 		}
-		info, _ := os.Stat(path())
-		if info.Mode().Perm() != LOGIN_PERM {
-			t.Errorf("a config with a login has mode %o", info.Mode().Perm())
+		if info, _ := os.Stat(path); info.Mode().Perm() != perm {
+			t.Errorf("%s has mode %o", path, info.Mode().Perm())
 		}
 		return fields
 	}
 
-	// No file yet: only the key is written, so the defaults stay the release's
+	Global.CloudURL = DEFAULT_CLOUD_URL // CI sets its own
 	if err := SaveAccessKey("one"); err != nil {
 		t.Fatal(err)
 	}
-	// A process that read its config before the login finds it too
-	if Global.AccessKey = ""; AccessKey() != "one" {
-		t.Errorf("the login of a process that started before it: %q", AccessKey())
+	if got := read(loginPath(), SECRET_PERM); len(got) != 1 || got["access_key"] != "one" {
+		t.Errorf("a login: %v", got)
 	}
-	if got := read(); len(got) != 1 || got["access_key"] != "one" {
-		t.Errorf("a new config: %v", got)
-	}
-
 	// Another Cedana Cloud than the default is what the login is for
 	Global.CloudURL = "https://cloud.test"
-	if err := SaveAccessKey("one"); err != nil {
-		t.Fatal(err)
-	}
-	if got := read(); len(got) != 2 || got["cloud_url"] != "https://cloud.test" {
-		t.Errorf("the login of another Cedana Cloud: %v", got)
-	}
-	Global.CloudURL = DEFAULT_CLOUD_URL
-
-	// The rest of the file stays as it is, and what the environment sets is not written to it
-	if err := os.WriteFile(path(), []byte(`{"log_level": "debug", "gpu": {"shm_size": 8589934592}, "mine": 1}`), FILE_PERM); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CEDANA_LOG_LEVEL", "trace")
 	if err := SaveAccessKey("two"); err != nil {
 		t.Fatal(err)
 	}
-	data, _ := os.ReadFile(path())
-	if got := read(); got["access_key"] != "two" || got["log_level"] != "debug" || got["mine"] != 1.0 || !strings.Contains(string(data), "8589934592") {
-		t.Error("the config's other settings did not stay as they were")
+	if got := read(loginPath(), SECRET_PERM); len(got) != 2 || got["cloud_url"] != "https://cloud.test" {
+		t.Errorf("the login of another Cedana Cloud: %v", got)
+	}
+	// A process that read its config before the login finds it too
+	if Global.AccessKey = ""; AccessKey() != "two" {
+		t.Errorf("the login of a process that started before it: %q", AccessKey())
 	}
 
-	// Writing the config again keeps the login
+	// The config, which every user reads, never has the login, and a command that writes it uses the login
 	for _, merge := range []bool{false, true} {
+		t.Setenv("CEDANA_CLOUD_URL", "") // CI sets its own
 		viper.Reset()
 		setDefaults()
 		bindEnvVars()
 		if err := Init(Args{ConfigDir: Dir, Merge: merge}); err != nil {
 			t.Fatal(err)
 		}
-		if got := read(); got["access_key"] != "two" || Global.AccessKey != "two" {
-			t.Errorf("merge %v: the login is %v, and %q in use", merge, got["access_key"], Global.AccessKey)
+		if got := read(path(), FILE_PERM); got["access_key"] != nil || got["log_level"] == nil {
+			t.Errorf("merge %v: the config is %v", merge, got)
+		}
+		if Global.AccessKey != "two" || Global.CloudURL != "https://cloud.test" {
+			t.Errorf("merge %v: %q is in use, for %s", merge, Global.AccessKey, Global.CloudURL)
 		}
 	}
 
-	// Logging out takes only the login out, also for a process that read its config before
 	if err := SaveAccessKey(""); err != nil {
 		t.Fatal(err)
 	}
-	Global.AccessKey = "two"
-	if got := read(); got["access_key"] != nil || got["log_level"] == nil || AccessKey() != "" {
-		t.Error("logging out left the login, or took more than it")
+	if Global.AccessKey = "two"; AccessKey() != "" {
+		t.Error("logged out, but the login is still there")
+	}
+	if got := read(path(), FILE_PERM); got["log_level"] == nil {
+		t.Error("logging out changed the config")
 	}
 }
 
-func TestForContainerOmitsCredentials(t *testing.T) {
+// Every user reads the config, but for one with storage's credentials
+func TestConfigWithCredentials(t *testing.T) {
+	fresh(t)
+	t.Setenv("CEDANA_AWS_SECRET_ACCESS_KEY", "aws-secret")
+	if err := Init(Args{ConfigDir: Dir}); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(path()); err != nil || info.Mode().Perm() != SECRET_PERM {
+		t.Errorf("mode %o, %v", info.Mode().Perm(), err)
+	}
+}
+
+func TestWithoutCredentials(t *testing.T) {
 	fresh(t)
 	Global.AccessKey = "cak-secret"
 	Global.AWS.AccessKeyID = "AKIA-secret"
 	Global.AWS.SecretAccessKey = "aws-secret"
 	Global.AWS.Region = "us-test-1"
 
-	out, err := ForContainer()
+	out, err := WithoutCredentials()
 	if err != nil {
 		t.Fatal(err)
 	}

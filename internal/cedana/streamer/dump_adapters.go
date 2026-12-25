@@ -231,6 +231,8 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 					opts.Stored.Size = streamed.written.Load()
 					if err != nil && storage.IsRemote() { // a local one goes with its directory
 						deleteFailed(ctx, storage, imgPaths(path, images))
+					} else if err == nil && !storage.IsRemote() {
+						filesystem.GiveToUser(ctx, imagesDirectory, resp)
 					}
 				}()
 			}

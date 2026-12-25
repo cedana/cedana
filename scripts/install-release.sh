@@ -98,8 +98,8 @@ fi
 CEDANA_CLOUD_URL=${CEDANA_CLOUD_URL:-"https://cloud.cedana.ai"}
 CEDANA_PROPAGATOR_VERSION=${CEDANA_PROPAGATOR_VERSION:-"latest"}
 CEDANA_UI_VERSION=${CEDANA_UI_VERSION:-"latest"}
-# The spoke keeps the logs and steps of every checkpoint and restore, for its UI
-export CEDANA_METRICS_ENABLED=${CEDANA_METRICS_ENABLED:-true}
+# The spoke keeps the logs and steps of every checkpoint and restore, for its UI. An upgrade leaves that as it is.
+[[ -e /etc/systemd/system/cedana-spoke.service ]] || export CEDANA_METRICS=${CEDANA_METRICS:-true}
 mkdir -p /etc/cedana
 if [[ -n "${CEDANA_ENROLLMENT_TOKEN:-}" ]]; then
     (umask 077 && printf '%s' "$CEDANA_ENROLLMENT_TOKEN" >/etc/cedana/enrollment-token)

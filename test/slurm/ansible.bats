@@ -243,10 +243,10 @@ LOGIN_01="slurm-login-01"
     done
 }
 
-@test "Ansible: cedana daemon socket exists on controller and compute" {
+@test "Ansible: only root can open the cedana daemon's socket" {
     for c in "$CONTROLLER" "$COMPUTE_01"; do
-        run docker exec "$c" test -S /run/cedana.sock
-        [ "$status" -eq 0 ]
+        run docker exec "$c" stat -c '%F %a %U' /run/cedana.sock
+        [ "$output" = "socket 600 root" ]
     done
 }
 
@@ -277,6 +277,13 @@ LOGIN_01="slurm-login-01"
     run docker exec "$COMPUTE_01" getcap /usr/libexec/cedana/cedana-slurm-task
     [ "$status" -eq 0 ]
     [[ "$output" == *cap_sys_ptrace* && "$output" == *cap_checkpoint_restore* ]]
+}
+
+# With them on criu, which every user can run, any user could read the memory of any process
+@test "Ansible: criu has no capabilities of its own on compute" {
+    run docker exec "$COMPUTE_01" sh -c 'getcap "$(command -v criu)"'
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
 }
 
 @test "Ansible: sbatch lists the --cedana options on login" {

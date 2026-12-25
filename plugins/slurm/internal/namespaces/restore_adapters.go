@@ -57,11 +57,10 @@ func InheritRecognizedNamespacesForRestore(next types.Restore) types.Restore {
 			name := configs.NsName(t)
 			nsPath := nsPathOf(t, pid)
 
-			if ns.Handling == HandlingInside || ns.Handling == HandlingEnter {
-				// Dumped from inside the job's mount namespace (or with CRIU put inside it, by
-				// an earlier dump), so the images have no mount namespace, and the restore has
-				// to be from inside the new job's: from anywhere else CRIU would restore into
-				// ours. There is nothing to tell it, only this to hold ourselves to.
+			if ns.Handling == HandlingInside {
+				// Dumped from inside the job's mount namespace, so the images have none, and the
+				// restore has to be from inside the new job's: from anywhere else CRIU would
+				// restore into ours. There is nothing to tell it, only this to hold ourselves to.
 				if t != configs.NEWNS {
 					return nil, status.Errorf(codes.FailedPrecondition, "dump has a %s namespace recorded as %s: only possible for mnt", name, ns.Handling)
 				}

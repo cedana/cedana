@@ -11,7 +11,7 @@ Dump a container/process
       --external strings     resources from external namespaces (can be multiple)
       --file-locks           dump file locks
   -h, --help                 help for dump
-      --label stringArray    label kept in the dump's manifest, as key=value; the value may hold commas (can be multiple)
+      --labels-file string   file with the labels to keep in the dump's manifest, as a JSON object of strings
       --leave-running        leave the process running after dump
       --link-remap           remap links to files in the dump
       --name string          name of the dump

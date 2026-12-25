@@ -44,7 +44,7 @@ func newCreateOpts(opts types.Opts, details *podman.Podman, runtime string) (*Cr
 	}
 	ociRuntime := plugin.BinaryPaths()[0]
 
-	configJson, err := config.ForContainer()
+	configJson, err := config.WithoutCredentials()
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to marshal config: %v", err)
 	}

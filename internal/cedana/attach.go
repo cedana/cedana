@@ -25,6 +25,11 @@ func (s *Server) Attach(stream daemongrpc.Daemon_AttachServer) error {
 
 	// Check if the given process has an available IO slave
 	slave := cedana_io.GetIOSlave(pid)
+	if u := callerOf(stream.Context()); u != nil {
+		if job := s.jobs.Find(pid); job == nil || !owns(u, job) {
+			slave = nil
+		}
+	}
 	if slave == nil {
 		return status.Errorf(codes.NotFound, "process %d has no IO slave", pid)
 	}

@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"math"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/internal/cedana"
@@ -12,6 +13,7 @@ import (
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 )
 
 func init() {
@@ -19,8 +21,6 @@ func init() {
 	daemonCmd.AddCommand(checkDaemonCmd)
 
 	// Add flags
-	startDaemonCmd.PersistentFlags().
-		StringP(flags.DBFlag.Full, flags.DBFlag.Short, "", "path to local database")
 	checkDaemonCmd.PersistentFlags().
 		BoolP(flags.FullFlag.Full, flags.FullFlag.Short, false, "perform a full check (including plugins)")
 	checkDaemonCmd.PersistentFlags().
@@ -39,6 +39,11 @@ var startDaemonCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if !utils.IsRootUser() {
 			return fmt.Errorf("daemon must be run as root")
+		}
+
+		// What the daemon was started with open is not for the processes it starts
+		if err := unix.CloseRange(3, math.MaxUint32, unix.CLOSE_RANGE_CLOEXEC); err != nil {
+			return fmt.Errorf("failed to keep open files from jobs: %w", err)
 		}
 
 		ctx, cancel := context.WithCancel(cmd.Context())

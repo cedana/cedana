@@ -21,14 +21,14 @@ import (
 const CRIU_EXPERIMENTAL_CHECKS = false
 
 func (s *Server) HealthCheck(ctx context.Context, req *daemon.HealthCheckReq) (*daemon.HealthCheckResp, error) {
-	return s.healthCheck(ctx, req.Full), nil
+	return s.healthCheck(ctx, req), nil
 }
 
 func (s *Cedana) HealthCheck(ctx context.Context, req *daemon.HealthCheckReq) (*daemon.HealthCheckResp, error) {
-	return s.healthCheck(s.lifetime, req.Full), nil
+	return s.healthCheck(s.lifetime, req), nil
 }
 
-func (s *Cedana) healthCheck(ctx context.Context, full bool) *daemon.HealthCheckResp {
+func (s *Cedana) healthCheck(ctx context.Context, req *daemon.HealthCheckReq) *daemon.HealthCheckResp {
 	checklist := types.Checklist{
 		{
 			Name: "criu",
@@ -42,8 +42,11 @@ func (s *Cedana) healthCheck(ctx context.Context, full bool) *daemon.HealthCheck
 	if broken := plugins.Broken(); len(broken) > 0 {
 		checklist = append(checklist, types.Checks{Name: plugins.LOAD_CHECK, List: []types.Check{checkLoaded(broken)}})
 	}
-	if full {
+	if req.Full {
 		checklist = append(checklist, s.pluginChecklist()...)
+	}
+	if req.Storage != "" {
+		checklist = append(checklist, checkStorage(req.Storage))
 	}
 
 	results := checklist.Run(ctx)

@@ -21,7 +21,7 @@ Who you are is your Unix user, which MUNGE proves, and SLURM's rules decide what
 
 A machine installed with an enrollment token (see [installation](installation.md#a-single-machine-as-a-cluster)) is a cluster of one node: it runs its own spoke, which enrolls it, and the daemon reaches Cedana through it.
 
-Who you are on the machine is your Unix user. `cedana machine session` asks the spoke, on its Unix socket `/run/cedana/spoke.sock`, for a session as the user the kernel says you are, and prints it: sign in to the UI with it, or send it as the bearer token to the spoke's API, `http://localhost:3000/v1` on the machine. It lasts 12 hours. root and the members of the groups `sudo` and `wheel` (the spoke's `--admin-groups`) are `cedana-admin`; everyone else may checkpoint, restore and set policies for their own jobs, and see the rest. No Cedana account is needed. These rules are the spoke's. The daemon's own socket, which the `cedana` command uses, is root's alone, since the daemon runs, checkpoints and restores as any user: use `sudo cedana`, or the UI and the API as yourself (see [security](../guides/security.md)).
+Who you are on the machine is your Unix user. `cedana machine session` asks the spoke, on its Unix socket `/run/cedana/spoke.sock`, for a session as the user the kernel says you are, and prints it: sign in to the UI with it, or send it as the bearer token to the spoke's API, `http://localhost:3000/v1` on the machine. It lasts 12 hours. root and the members of the groups `sudo` and `wheel` (the spoke's `--admin-groups`) are `cedana-admin`; everyone else may checkpoint, restore and set policies for their own jobs, and see the rest. No Cedana account is needed. The `cedana` command goes by your Unix user too: without `sudo` it is for processes of your own (see [security](../guides/security.md#users-who-are-not-root)).
 
 #### Cedana by itself
 
@@ -31,7 +31,7 @@ Who you are on the machine is your Unix user. `cedana machine session` asks the 
 sudo cedana login acme.cedana.ai
 ```
 
-It shows a link and a code. Open the link on any device, sign in, check that the code is the same, and approve it. The machine then has an **access key** of its own. The key is all that is kept, as `access_key` in `/etc/cedana/config.json`, which only root can read from then on, so use `sudo` for the `cedana plugin` commands. It works for as long as the machine uses it, and ends after 90 days without use.
+It shows a link and a code. Open the link on any device, sign in, check that the code is the same, and approve it. The machine then has an **access key** of its own. The key is all that is kept, in `/etc/cedana/login.json`, which only root can read, so use `sudo` for the `cedana plugin` commands. It works for as long as the machine uses it, and ends after 90 days without use.
 
 `sudo cedana logout` removes it. So does removing it in the UI, in Settings under **Access keys**. The machine keeps the plugins it has.
 

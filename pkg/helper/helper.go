@@ -23,6 +23,7 @@ import (
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	apiv1 "buf.build/gen/go/cedana/cedana/protocolbuffers/go/propagator/v1"
 	"github.com/cedana/cedana/pkg/client"
+	cedana_io "github.com/cedana/cedana/pkg/io"
 	"github.com/cedana/cedana/pkg/logging"
 	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/metrics"
@@ -71,11 +72,17 @@ type Helper struct {
 	Dumper Dumper
 	// Where the node's runtime leaves its restore reports, as the helper sees it.
 	RestoreReports string
+	// State is a directory of the helper's own where it keeps what it needs while it can't reach the
+	// spoke: its reports, and About. Empty keeps them in memory.
+	State string
 	// How the helper proves who it is to the spoke: its platform's identity for a node.
 	Credentials credentials.PerRPCCredentials
 	// GPUs lists the node's GPUs, for its hello; none, without an error, on a node that has none.
 	// nil where they are not listed.
 	GPUs func(context.Context) ([]*apiv1.Gpu, error)
+	// UsersWrite is set where the workloads' own users write the checkpoints, in the filesystem the
+	// helper has too. What root can't do in it is then no error, but what they can't is.
+	UsersWrite bool
 
 	send           func(*apiv1.NodeMessage) error // of the stream held now, one message at a time; nil between streams
 	mu             sync.Mutex                     // guards all below but telling; not held while sending
@@ -85,6 +92,7 @@ type Helper struct {
 	seq            uint64                // of the last report
 	unacked        map[uint64]*unacked
 	restoring      map[string]bool // the restore reports sent and not yet acknowledged, by file
+	about          *apiv1.About    // what the spoke last told
 }
 
 // A report the spoke has not acknowledged yet.
@@ -157,8 +165,8 @@ func (h *Helper) Supervise(ctx context.Context, address, caPath string) {
 	}
 }
 
-// How long the helper keeps a report the spoke has not acknowledged, across streams: about as long
-// as the spoke waits for a node before it gives the operation up.
+// How long the helper keeps in memory a report the spoke has not acknowledged, across streams: about as
+// long as the spoke waits for a node before it gives the operation up.
 const REPORT_FOR = 10 * time.Minute
 
 // How often a node without GPUs looks again, for a driver that was not loaded yet.
@@ -211,7 +219,6 @@ func (h *Helper) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error,
 	if h.GPUs != nil && len(hello.GetGpus()) == 0 {
 		go h.tellGPUs(storageCtx, GPUS_AGAIN)
 	}
-	go h.tellHealth(storageCtx, HEALTH_AGAIN, len(hello.GetParts()) > 0)
 	for _, msg := range again {
 		if err := send(msg); err != nil {
 			return err
@@ -224,6 +231,11 @@ func (h *Helper) Serve(ctx context.Context, send func(*apiv1.NodeMessage) error,
 		}
 		if seq := work.GetAck(); seq != 0 {
 			h.acked(seq)
+			continue
+		}
+		if work.HasAbout() { // comes once, first
+			h.keepAbout(work.GetAbout())
+			go h.tellHealth(storageCtx, HEALTH_AGAIN, len(hello.GetParts()) > 0)
 			continue
 		}
 		id := work.GetOperation().GetId()
@@ -289,17 +301,36 @@ func (h *Helper) tellGPUs(ctx context.Context, every time.Duration) {
 // that was mended soon shows as ready.
 const HEALTH_AGAIN = 5 * time.Minute
 
+// How often the checkpoint storage is tried along with it, unless it failed: each time writes a file.
+const STORAGE_AGAIN = time.Hour
+
 // tellHealth tells the spoke what the daemon's health check finds, of every plugin, until ctx is done.
 // known is whether the hello had the node's components, which it lacks when the daemon starts after
 // the helper: they are then told with another hello.
 func (h *Helper) tellHealth(ctx context.Context, every time.Duration, known bool) {
+	var storage []*apiv1.HealthCheck // as last tried
+	var tried time.Time
 	for {
-		health := h.health(ctx)
+		dir := h.About().GetCheckpointDir()
+		if time.Since(tried) < STORAGE_AGAIN && !slices.ContainsFunc(storage, failed) {
+			dir = ""
+		}
+		health := h.health(ctx, dir)
 		if ctx.Err() != nil {
 			return
 		}
+		if dir == "" {
+			health.SetChecks(append(health.GetChecks(), storage...))
+		} else {
+			storage = nil
+			for _, c := range health.GetChecks() {
+				if c.GetPart() == cedana_io.STORAGE_CHECK { // not there if the daemon did not answer
+					storage, tried = append(storage, c), time.Now()
+				}
+			}
+		}
 		again := every
-		if slices.ContainsFunc(health.GetChecks(), func(c *apiv1.HealthCheck) bool { return len(c.GetErrors()) > 0 }) {
+		if slices.ContainsFunc(health.GetChecks(), failed) {
 			again = every / 10
 		}
 		messages := []*apiv1.NodeMessage{apiv1.NodeMessage_builder{Health: health}.Build()}
@@ -320,18 +351,20 @@ func (h *Helper) tellHealth(ctx context.Context, every time.Duration, known bool
 	}
 }
 
+func failed(c *apiv1.HealthCheck) bool { return len(c.GetErrors()) > 0 }
+
 // DAEMON_CHECK is the part of a health check that says the daemon doesn't answer.
 const DAEMON_CHECK = "daemon"
 
 // HEALTH_TIMEOUT is how long a health check may take. A daemon that is down has as long to come up.
 var HEALTH_TIMEOUT = client.DEFAULT_HEALTH_TIMEOUT
 
-// health is the daemon's health check, of every plugin, as the spoke's API has it.
-func (h *Helper) health(ctx context.Context) *apiv1.NodeHealth {
+// health is the daemon's health check, of every plugin and of storage if given, as the spoke's API has it.
+func (h *Helper) health(ctx context.Context, storage string) *apiv1.NodeHealth {
 	ctx, cancel := context.WithTimeout(ctx, HEALTH_TIMEOUT)
 	defer cancel()
 	health := apiv1.NodeHealth_builder{CheckedAt: timestamppb.Now()}.Build()
-	resp, err := h.Daemon.HealthCheck(ctx, &daemon.HealthCheckReq{Full: true}, grpc.WaitForReady(true))
+	resp, err := h.Daemon.HealthCheck(ctx, &daemon.HealthCheckReq{Full: true, Storage: storage}, grpc.WaitForReady(true))
 	if err != nil {
 		// The client colors its errors, for a terminal
 		health.SetChecks([]*apiv1.HealthCheck{apiv1.HealthCheck_builder{Part: DAEMON_CHECK, Name: "answer", Errors: []string{text.StripEscape(err.Error())}}.Build()})
@@ -343,7 +376,29 @@ func (h *Helper) health(ctx context.Context) *apiv1.NodeHealth {
 			}.Build()))
 		}
 	}
+	if h.UsersWrite && storage != "" && !strings.Contains(storage, "://") {
+		health.SetChecks(usersWrite(storage, health.GetChecks()))
+	}
 	return health
+}
+
+// usersWrite makes the checks of a directory that root writes into those of one that users write.
+func usersWrite(dir string, checks []*apiv1.HealthCheck) []*apiv1.HealthCheck {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return checks // the daemon's check says so
+	}
+	for _, c := range checks {
+		if c.GetPart() == cedana_io.STORAGE_CHECK && c.GetName() == "write" && failed(c) {
+			c.SetWarnings(append(c.GetWarnings(), "root can't use it, so Cedana can't delete checkpoints here: "+c.GetErrors()[0]))
+			c.SetErrors(nil)
+		}
+	}
+	if info.Mode()&0o022 == 0 {
+		checks = append(checks, apiv1.HealthCheck_builder{Part: cedana_io.STORAGE_CHECK, Name: "users", Value: info.Mode().String(), Errors: []string{
+			"jobs are checkpointed as their own users, who can't write in " + dir + ": chmod 1777 it"}}.Build())
+	}
+	return checks
 }
 
 // hello is what the node says of itself to the spoke.
@@ -398,7 +453,11 @@ func (h *Helper) Restores(ctx context.Context) {
 			h.mu.Lock()
 			sent := h.restoring[f]
 			h.mu.Unlock()
-			if time.Since(r.StartedAt) > RESTORE_REPORTS_KEPT {
+			keep := RESTORE_REPORTS_KEPT
+			if r.Started != "" { // the spoke waits for none, but wants to know
+				keep = KEPT_REPORTS_FOR
+			}
+			if time.Since(r.StartedAt) > keep {
 				log.Warn().Str("operation_id", r.Operation).Msg("a restore report never reached the spoke; removed")
 				h.restored(f)
 				continue
@@ -413,7 +472,7 @@ func (h *Helper) Restores(ctx context.Context) {
 			h.restoring[f] = true
 			h.mu.Unlock()
 			logRestore(r)
-			h.deliver(apiv1.NodeMessage_builder{Operation: restoreOperation(r)}.Build(), r.StartedAt.Add(RESTORE_REPORTS_KEPT), func() {
+			h.deliver(apiv1.NodeMessage_builder{Operation: restoreOperation(r)}.Build(), r.StartedAt.Add(keep), func() {
 				log.Info().Str("operation_id", r.Operation).Str("task", r.Task).Str("outcome", r.Outcome).Msg("restore reported")
 				h.restored(f)
 			})
@@ -459,10 +518,17 @@ func restoreOperation(r restorereport.Report) *apiv1.Operation {
 	if r.Error != "" && !slices.ContainsFunc(stages, func(s *apiv1.Stage) bool { return s.GetError() != "" }) {
 		stages[len(stages)-1].SetError(r.Error)
 	}
-	op := apiv1.Operation_builder{
-		Id: r.Operation, Kind: apiv1.OperationKind_OPERATION_KIND_RESTORE, State: apiv1.OperationState_OPERATION_STATE_SUCCEEDED,
-		Stages: stages,
-	}.Build()
+	op := &apiv1.Operation{}
+	if r.Started != "" { // by this node, so the spoke has not heard of it
+		if err := protojson.Unmarshal([]byte(r.Started), op); err != nil {
+			log.Error().Err(err).Str("operation_id", r.Operation).Msg("what this node started can't be read")
+		}
+		op.SetFinishedAt(timestamppb.New(r.StartedAt.Add(time.Duration(r.DurationMs) * time.Millisecond)))
+	}
+	op.SetId(r.Operation)
+	op.SetKind(apiv1.OperationKind_OPERATION_KIND_RESTORE)
+	op.SetState(apiv1.OperationState_OPERATION_STATE_SUCCEEDED)
+	op.SetStages(stages)
 	container := r.Task[strings.LastIndex(r.Task, "/")+1:]
 	switch r.Outcome {
 	case restorereport.Restored:
@@ -533,6 +599,7 @@ func (h *Helper) finish(ctx context.Context, op *apiv1.Operation, work *apiv1.Ch
 	report.SetCheckpointId(work.GetCheckpointId())
 	report.SetStages(stages)
 	report.SetStorageMetrics(storageMetrics(dumps))
+	report.SetFinishedAt(timestamppb.Now())
 	switch {
 	case err == nil:
 		report.SetState(apiv1.OperationState_OPERATION_STATE_SUCCEEDED)
@@ -655,6 +722,10 @@ func (h *Helper) restored(f string) {
 // report delivers an operation or checkpoint report: an end the spoke never hears leaves the
 // operation open until its deadline.
 func (h *Helper) report(msg *apiv1.NodeMessage) {
+	if forget := h.keepReport(msg); forget != nil {
+		h.deliver(msg, time.Now().Add(KEPT_REPORTS_FOR), forget)
+		return
+	}
 	h.deliver(msg, time.Now().Add(REPORT_FOR), nil)
 }
 
@@ -690,6 +761,9 @@ func (h *Helper) keptReports() []*apiv1.NodeMessage {
 		if now.After(u.until) {
 			log.Error().Str("operation_id", u.msg.GetOperation().GetId()).Str("checkpoint_id", u.msg.GetCheckpoint().GetId()).Msg("a report never reached the spoke; dropped")
 			delete(h.unacked, seq)
+			if u.acked != nil {
+				go u.acked() // it may take mu
+			}
 			continue
 		}
 		msgs = append(msgs, u.msg)
