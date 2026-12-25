@@ -104,6 +104,7 @@ _submit_without_signal() {
 }
 
 teardown() {
+    [ -z "${away:-}" ] || _spoke start
     cancel_slurm_job "${job:-}"
     cancel_slurm_job "${preemptor:-}"
 }
@@ -152,4 +153,60 @@ teardown() {
         return 1
     fi
     _job_output_has "$job" "if it was preempted, --signal=B:USR1@0 lets it be checkpointed first"
+}
+
+##############################
+# With the spoke away        #
+##############################
+
+_spoke() { docker exec "$(slurm_spoke_container)" systemctl "$1" cedana-spoke; }
+
+# Waits for the spoke to have an operation of $job of a kind that ended well, and prints it.
+_job_operation_done() {
+    local op deadline=$((SECONDS + 120))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        op="$(slurm_job_operations "$job" 2>/dev/null | jq -c --arg k "OPERATION_KIND_$1" 'select(.kind == $k and .state == "OPERATION_STATE_SUCCEEDED")')" || true
+        [ -z "$op" ] || { echo "$op" && return 0; }
+        sleep 3
+    done
+    error_log "the spoke has no $1 of job $job that ended well: $(slurm_job_operations "$job")"
+    return 1
+}
+
+# bats test_tags=dump,restore
+@test "Preemption: with the spoke away, a job is checkpointed and goes on, and the spoke hears of it later" {
+    [ "${PREEMPT:-0}" = "1" ] || skip "preemptible partitions not configured (PREEMPT=1)"
+    [[ "$SLURM_SPOKE_STORAGE" == /* ]] || skip "the nodes reach cedana:// storage only through the spoke"
+
+    job=$(slurm_submit_job "$SLURM_SAMPLES_DIR/cpu/counting.sbatch")
+    wait_for_slurm_job_state "$job" RUNNING 90
+    _wait_monitor_logged "$job" 60 "attempt started" attempt=0
+
+    away=1
+    _spoke stop
+    preemptor=$(slurm_submit_exec sbatch --parsable -p high --exclusive --wrap 'sleep 20' -o /dev/null |
+        tail -1 | cut -d';' -f1 | tr -d '[:space:]')
+    [ -n "$preemptor" ]
+    _wait_monitor_logged "$job" 120 "checkpoint completed" attempt=0
+    _wait_monitor_logged "$job" 480 "attempt started" attempt=1 start=restore
+    wait_for_slurm_job_state "$job" RUNNING 60
+    # Neither did the helper have to stay up for the spoke to hear of it
+    docker exec "$(_get_batch_host "$job")" systemctl restart cedana-slurm
+
+    _spoke start
+    away=""
+    wait_for_slurm_helpers
+    local checkpoint restore
+    checkpoint="$(_job_operation_done CHECKPOINT)"
+    restore="$(_job_operation_done RESTORE)"
+    jq -e '.trigger == "TRIGGER_PREEMPTION" and (.message | test("by itself")) and .owner != "" and .workloadName != ""' <<<"$checkpoint"
+    [ "$(jq -r .checkpointId <<<"$checkpoint")" = "$(jq -r .checkpointId <<<"$restore")" ]
+    # It is a checkpoint as any other: the spoke can start a new job from it
+    local id copy
+    id="$(jq -r .checkpointId <<<"$checkpoint")"
+    slurm_spoke_api GET "/checkpoints/$id" | jq -e --arg j "$job" '.source.workload.id == $j and .source.workload.labels.partition != null'
+    cancel_slurm_job "$job"
+    copy="$(restore_slurm_checkpoint "$id" | jq -er .id)"
+    wait_for_slurm_operation "$copy" 180
+    job="$(slurm_operation "$copy" | jq -r '.workloadId // empty')" # for teardown
 }

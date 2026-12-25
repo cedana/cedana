@@ -31,6 +31,7 @@ setup() {
 }
 
 teardown() {
+    [ -z "${away:-}" ] || docker exec "$(slurm_spoke_container)" systemctl start cedana-spoke
     cancel_slurm_job "${job:-}"
 }
 
@@ -80,4 +81,21 @@ user_file() {
     [ "$(user_file "$SLURM_SUBMIT_USER" POST :delete "{\"path\": \"$file\"}")" = 403 ]
     [ "$(user_file "$SLURM_SUBMIT_USER" POST :download "{\"path\": \"$file/../other.tar\"}")" = 403 ]
     [ "$(user_file "$SLURM_SUBMIT_USER" GET "?path=$dir")" = 403 ]
+}
+
+# bats test_tags=dump,restore
+@test "cedana://: a requeued job waits for a spoke that is away, and goes on from its checkpoint" {
+    job=$(slurm_submit_job "$SLURM_SAMPLES_DIR/$SAMPLE")
+    wait_for_slurm_job_state "$job" RUNNING 90
+    wait_for_slurm_operation "$(checkpoint_slurm_job "$job")" 180
+
+    away=1
+    docker exec "$(slurm_spoke_container)" systemctl stop cedana-spoke
+    slurm_exec scontrol requeue "$job"
+    local deadline=$((SECONDS + 300))
+    until _job_output_has "$job" "waiting for Cedana's spoke"; do [ "$SECONDS" -lt "$deadline" ]; done
+    docker exec "$(slurm_spoke_container)" systemctl start cedana-spoke
+    away=""
+    _wait_monitor_logged "$job" 120 "attempt started" attempt=1 start=restore
+    wait_for_slurm_job_state "$job" RUNNING 60
 }
