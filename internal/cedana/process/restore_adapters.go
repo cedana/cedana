@@ -191,7 +191,7 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 					}
 
 					extraFile = []*os.File{os.Stdin, os.Stdout, os.Stderr}[f.Fd]
-					if isNull(extraFile) && !f.IsTTY && !isPipe && !isSocket {
+					if req.Type == "process" && isNull(extraFile) && !f.IsTTY && !isPipe && !isSocket {
 						extraFile = nil // we have none to give it, so it goes on with its own file
 						return true
 					}

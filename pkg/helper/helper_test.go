@@ -282,15 +282,14 @@ func TestScanForged(t *testing.T) {
 	}
 }
 
-// A storage that cannot be listed is answered unlisted, and still as an error for a spoke that
-// does not know unlisted, never as an empty directory.
+// A storage that cannot be listed is answered unlisted, never as an empty directory.
 func TestScanUnlisted(t *testing.T) {
 	h := &Helper{Daemon: unlistable{}, Node: "c1"}
 	s, done := serve(h)
 	s.wait(t, 1)
 	s.work <- apiv1.Work_builder{Storage: apiv1.StorageWork_builder{Id: "scan-1", Scan: proto.String("csx://")}.Build()}.Build()
 	r := s.wait(t, 2)[1].GetStorage()
-	if !r.GetUnlisted() || r.GetError() == "" || r.GetMore() {
+	if !r.GetUnlisted() || r.GetError() != "" || r.GetMore() {
 		t.Fatalf("unlisted %v, error %q, more %v", r.GetUnlisted(), r.GetError(), r.GetMore())
 	}
 	close(s.stop)

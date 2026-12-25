@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"os"
 	"path/filepath"
 	"syscall"
 
@@ -26,23 +27,33 @@ const (
 	CRIU_DUMP_LOG_FILE = "criu-dump.log"
 )
 
-// ownedBy fails a dump that a user asked for unless all of what it takes is that user's. It looks once the
-// processes are stopped, as they could start one with more rights until then. The checkpoint is root's
-// until then too.
-func ownedBy(caller *syscall.Credential, pid uint32) *criu.NotifyCallback {
+// ownedBy fails a dump unless all of what it takes is the user's, whose the checkpoint becomes. It looks
+// once the processes are stopped, as they could start one with more rights until then.
+func ownedBy(owner *syscall.Credential, pid uint32) *criu.NotifyCallback {
 	looked := false
 	return &criu.NotifyCallback{
 		QueryExtFilesFunc: func(context.Context) ([]string, error) {
 			looked = true
-			return nil, user.OwnsTree(caller, pid)
+			return nil, user.OwnsTree(owner, pid)
 		},
 		PostDumpFunc: func(context.Context, *criu_proto.CriuOpts) error {
 			if !looked {
-				return errors.New("only root can use this CRIU, which does not say when it stopped the processes")
+				return errors.New("this CRIU does not say when it stopped the processes, so whose they are is not known: install the plugin")
 			}
 			return nil
 		},
 	}
+}
+
+// canGive checks that files in the directory can be given to the user: storage that refuses it would be
+// found out only after the processes are gone.
+func canGive(dir string, uid, gid int) error {
+	file, err := os.CreateTemp(dir, ".owner-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	return errors.Join(file.Chown(uid, gid), file.Close())
 }
 
 // Returns a CRIU dump handler for the server
@@ -72,10 +83,15 @@ func Dump(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daem
 	if len(uids) == 0 || len(gids) == 0 {
 		return nil, status.Error(codes.Internal, "missing UIDs/GIDs in process state")
 	}
-	if caller := user.Caller(ctx); caller != nil {
-		opts.CRIUCallback.Include(ownedBy(caller, resp.GetState().GetPID()))
-	} else if err = utils.ChownAll(criuOpts.GetImagesDir(), int(uids[0]), int(gids[0])); err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to change ownership of dump directory: %v", err)
+	owner := user.Caller(ctx)
+	if owner == nil && req.Type == "process" && req.GetDetails().GetJID() != "" && uids[0] != 0 {
+		owner = &syscall.Credential{Uid: uids[0], Gid: gids[0], Groups: resp.GetState().GetGroups()} // root asks, but the job is a user's
+	}
+	if err := canGive(criuOpts.GetImagesDir(), int(uids[0]), int(gids[0])); err != nil {
+		return nil, status.Errorf(codes.FailedPrecondition, "cannot give the checkpoint to its user, which the storage must let root do: %v", err)
+	}
+	if owner != nil {
+		opts.CRIUCallback.Include(ownedBy(owner, resp.GetState().GetPID()))
 	}
 
 	log.Info().Msg("CRIU dump starting")
@@ -91,11 +107,6 @@ func Dump(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daem
 
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed CRIU dump: %v", err)
-	}
-
-	// A signed checkpoint was given to root when it was signed, and stays root's
-	if config.Global.Checkpoint.SigningKey == "" {
-		utils.ChownAll(criuOpts.GetImagesDir(), int(uids[0]), int(gids[0]))
 	}
 
 	return channel.Broadcaster(utils.WaitForPidCtx(opts.Lifetime, resp.State.PID)), nil

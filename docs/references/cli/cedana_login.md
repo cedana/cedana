@@ -4,7 +4,7 @@ Log this machine in to Cedana, to install plugins and use Cedana Storage
 
 ### Synopsis
 
-Log this machine in to Cedana, to install the plugins that your organization's agreement includes and to use Cedana Storage (cedana://). It shows a page of your organization's Cedana UI, where someone approves the login. The machine then has an access key of its own, kept as access_key in the config, until it is logged out or the key is removed in the UI.
+Log this machine in to Cedana, to install the plugins that your organization's agreement includes and to use Cedana Storage (cedana://). It shows a page of your organization's Cedana UI, where someone approves the login. The machine then has an access key of its own, kept in /etc/cedana/login.json, until it is logged out or the key is removed in the UI.
 
 Where nobody can approve it, create an access key for a machine in the UI and pass it with --with-key, or set CEDANA_ACCESS_KEY, which needs no login. The nodes of a cluster need neither.
 

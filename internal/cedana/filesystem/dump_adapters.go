@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -195,9 +196,9 @@ func DumpFilesystem(next types.Dump) types.Dump {
 					io.DeleteFailed(ctx, storage, path)
 					return fmt.Errorf("failed to create tarball: %w", err)
 				}
-				if uids, gids := resp.GetState().GetUIDs(), resp.GetState().GetGIDs(); local && key == nil && len(uids) > 0 && len(gids) > 0 {
-					if err := os.Chown(path, int(uids[0]), int(gids[0])); err != nil {
-						return fmt.Errorf("failed to give tarball to the process's user: %w", err)
+				if local && key == nil {
+					if err := GiveToUser(path, resp.GetState()); err != nil {
+						return err
 					}
 				}
 
@@ -263,6 +264,9 @@ func DumpFilesystem(next types.Dump) types.Dump {
 				size := utils.SizeFromPath(imagesDirectory)
 				profiling.AddIO(ctx, size)
 				opts.Stored.Size = size
+				if err == nil && key == nil {
+					err = GiveToUser(imagesDirectory, resp.GetState())
+				}
 			}()
 
 			// As with compression above: in the post-dump hook, so that a failure to sign still
@@ -309,6 +313,27 @@ func isFuseFS(path string, stat bool) (bool, error) {
 	}
 
 	return false, nil
+}
+
+// GiveToUser gives a checkpoint to the user of its processes, once it is complete: until then root writes
+// in it, where that user could put a link in the way. For the same reason a directory goes after what is in it.
+func GiveToUser(path string, state *daemon.ProcessState) error {
+	uids, gids := state.GetUIDs(), state.GetGIDs()
+	if len(uids) == 0 || len(gids) == 0 {
+		return nil
+	}
+	var paths []string
+	err := filepath.WalkDir(path, func(path string, _ fs.DirEntry, err error) error {
+		paths = append(paths, path)
+		return err
+	})
+	for _, path := range slices.Backward(paths) {
+		err = errors.Join(err, os.Lchown(path, int(uids[0]), int(gids[0])))
+	}
+	if err != nil {
+		return fmt.Errorf("failed to give the checkpoint to its user: %w", err)
+	}
+	return nil
 }
 
 // makeRootOnly gives the checkpoint in dir, and everything in it, to root, writable by root

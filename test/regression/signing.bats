@@ -163,7 +163,7 @@ teardown_file() {
     run find "/tmp/$name" ! -user root
     assert_output ""
 
-    chown nobody "/tmp/$name"
+    chmod o+w "/tmp/$name"
 
     run cedana restore process --path "/tmp/$name"
     assert_failure

@@ -218,6 +218,9 @@ EOF
     run as "$ALICE" cedana dump job "$JID"
     assert_failure
     assert_output --partial "belongs to another user"
+    run cedana dump job "$JID" # what root takes of it would be the user's too
+    assert_failure
+    assert_output --partial "belongs to another user"
     run bash -c "ls -d /tmp/dump-process-$JID-*"
     assert_failure # nothing of it was kept
     pid_exists "$(pid_for_jid "$JID")"

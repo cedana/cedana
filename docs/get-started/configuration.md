@@ -12,13 +12,14 @@ Every setting has an environment variable, listed with it below: `CEDANA_`, then
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `address`<br>`CEDANA_ADDRESS` |  | Where the daemon listens, and commands reach it: a socket's path for `unix`, `<host>:<port>` for `tcp`, `<cid>:<port>` for `vsock`. Empty is `/run/cedana.sock` for `unix` and `0.0.0.0:8080` for `tcp`. |
-| `protocol`<br>`CEDANA_PROTOCOL` | `unix` | `unix`, `tcp` or `vsock` |
+| `address`<br>`CEDANA_ADDRESS` |  | Where the daemon listens, and commands reach it: a socket's path for `unix`, `<cid>:<port>` for `vsock`. Empty is `/run/cedana.sock` for `unix`. |
+| `protocol`<br>`CEDANA_PROTOCOL` | `unix` | `unix`, or `vsock` in a virtual machine, whose host the daemon then takes as root |
+| `allow_users`<br>`CEDANA_ALLOW_USERS` | `true` | Lets every user of the machine run, checkpoint and restore processes of their own with the daemon, with no more rights than they have. Root may do everything either way. Off on the nodes of a cluster, where work goes through the scheduler. |
 | `log_level`<br>`CEDANA_LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn` or `error` |
 | `log_level_no_server`<br>`CEDANA_LOG_LEVEL_NO_SERVER` | `warn` | The log level of a run or restore with `--no-server`, whose logs come between the process's own output |
 | `metrics`<br>`CEDANA_METRICS`<br>`CEDANA_METRICS_ENABLED` | `false` | Whether to send the logs and traces of every checkpoint and restore to the spoke, which keeps them in the cluster |
 | `door`<br>`CEDANA_DOOR` | `/run/cedana/door.sock` | The Unix socket where the node's helper serves the cluster's spoke (plugins, Cedana Storage, logs and traces), which only root can open |
-| `access_key`<br>`CEDANA_ACCESS_KEY` |  | This machine's login to Cedana, which `cedana login` puts here on a machine that is in no cluster. The file is then root's alone. |
+| `access_key`<br>`CEDANA_ACCESS_KEY` |  | This machine's login to Cedana, for one that is in no cluster. `cedana login` keeps it in `/etc/cedana/login.json`, which only root can read. |
 | `cloud_url`<br>`CEDANA_CLOUD_URL` | `https://cloud.cedana.ai` | Where Cedana Cloud is |
 
 ## checkpoint
