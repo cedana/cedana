@@ -187,8 +187,11 @@ func TestDeletePathKeepsManifest(t *testing.T) {
 	if _, err := s.DeletePath(ctx, &daemon.DeletePathReq{Path: dump, KeepManifest: true}); err != nil {
 		t.Fatal(err)
 	}
-	// Asked again, it is gone, which the node takes as done.
-	if _, err := s.DeletePath(ctx, &daemon.DeletePathReq{Path: dump, KeepManifest: true}); status.Code(err) != codes.NotFound {
+	// Asked again, it is done; and an empty directory a restore left behind goes with it.
+	if err := os.MkdirAll(dump, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DeletePath(ctx, &daemon.DeletePathReq{Path: dump, KeepManifest: true}); err != nil {
 		t.Fatalf("deleting it again = %v", err)
 	}
 	if _, err := os.Stat(dump); !os.IsNotExist(err) {

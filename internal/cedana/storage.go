@@ -31,6 +31,11 @@ func (s *Server) DeletePath(ctx context.Context, req *daemon.DeletePathReq) (*da
 		return nil, status.Errorf(codes.InvalidArgument, "Path must be provided")
 	}
 	if !strings.Contains(checkpointPath, "://") {
+		if req.GetKeepManifest() {
+			if done, err := deletedBefore(ctx, checkpointPath); done {
+				return &daemon.DeletePathResp{}, err
+			}
+		}
 		var err error
 		if checkpointPath, err = checkLocalCheckpoint(checkpointPath); err != nil {
 			return nil, err
@@ -84,6 +89,26 @@ func (s *Server) DeletePath(ctx context.Context, req *daemon.DeletePathReq) (*da
 //
 // It returns the path that was checked, which is the one to use from then on: the kernel
 // resolves "link/.." through the link, to somewhere else than the cleaned path.
+// deletedBefore is whether a local dump was marked deleted already, which a second delete finishes: a
+// restore writing into it as it went can leave its directory behind, empty.
+func deletedBefore(ctx context.Context, path string) (bool, error) {
+	cleaned := filepath.Clean(path)
+	if !filepath.IsAbs(cleaned) || cleaned == "/" {
+		return false, nil
+	}
+	storage, err := storageForPath(ctx, cleaned)
+	if err != nil {
+		return false, nil
+	}
+	if m, err := manifest.Read(ctx, storage, cleaned); err != nil || m.GetDeletedAt() == 0 {
+		return false, nil
+	}
+	if err := os.Remove(cleaned); err != nil && !os.IsNotExist(err) {
+		return true, status.Errorf(codes.Internal, "%s was deleted, but not all of it: %v", path, err)
+	}
+	return true, nil
+}
+
 func checkLocalCheckpoint(path string) (string, error) {
 	cleaned := filepath.Clean(path)
 	return cleaned, checkCleanCheckpoint(path, cleaned)
