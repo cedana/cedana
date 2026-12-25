@@ -444,3 +444,14 @@ func Getenv(env []string, key string, defaultValue ...string) string {
 	}
 	return ""
 }
+
+// ExitCode returns the exit code to report for a process that has been
+// waited for. ProcessState.ExitCode() is -1 for a process that a signal
+// ended, and os.Exit(-1) becomes 255 in the kernel, which hides the signal.
+// A shell reports 128 plus the signal number, and so does this.
+func ExitCode(state *os.ProcessState) int {
+	if ws, ok := state.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return 128 + int(ws.Signal())
+	}
+	return state.ExitCode()
+}

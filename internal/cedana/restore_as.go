@@ -26,6 +26,7 @@ import (
 	"github.com/cedana/cedana/pkg/flags"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/user"
+	"github.com/cedana/cedana/pkg/utils"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -145,7 +146,7 @@ func restoreAs(as *syscall.Credential) types.Restore {
 		exited := make(chan int, 1)
 		opts.WG.Go(func() {
 			cmd.Wait()
-			exited <- process.ExitCode(cmd.ProcessState)
+			exited <- utils.ExitCode(cmd.ProcessState)
 			close(exited)
 		})
 

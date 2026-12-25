@@ -32,16 +32,15 @@ var checkingStorage = make(chan struct{}, 1)
 func checkStorage(dir string) types.Checks {
 	return types.Checks{Name: cedana_io.STORAGE_CHECK, List: []types.Check{func(ctx context.Context) []*daemon.HealthCheckComponent {
 		ctx, cancel := context.WithTimeout(ctx, STORAGE_ANSWERS_IN)
+		defer cancel()
 		hangs := []*daemon.HealthCheckComponent{{Name: "write", Data: dir, Errors: []string{fmt.Sprintf("it doesn't answer within %s", STORAGE_ANSWERS_IN)}}}
 		select {
 		case checkingStorage <- struct{}{}:
 		case <-ctx.Done():
-			cancel()
 			return hangs
 		}
 		found := make(chan []*daemon.HealthCheckComponent, 1)
 		go func() {
-			defer cancel()
 			defer func() { <-checkingStorage }()
 			var components []*daemon.HealthCheckComponent
 			if !strings.Contains(dir, "://") {

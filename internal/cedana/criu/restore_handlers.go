@@ -165,12 +165,14 @@ func Restore(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req
 				return
 			}
 			p, _ := os.FindProcess(int(resp.PID)) // always succeeds on linux
-			status, err := p.Wait()
+			defer close(exitCode)
+			state, err := p.Wait()
 			if err != nil {
-				log.Trace().Err(err).Msg("process Wait()")
+				log.Warn().Err(err).Msg("the restored process's exit code is not known")
+				exitCode <- -1
+				return
 			}
-			exitCode <- status.ExitCode()
-			close(exitCode)
+			exitCode <- utils.ExitCode(state)
 		})
 	}
 
