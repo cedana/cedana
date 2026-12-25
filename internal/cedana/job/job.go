@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
+	"github.com/cedana/cedana/pkg/user"
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/shirou/gopsutil/v4/host"
 	"github.com/shirou/gopsutil/v4/process"
@@ -28,6 +29,7 @@ type Job struct {
 func newJob(
 	jid string,
 	jobType string,
+	owner uint32,
 	host *daemon.Host,
 ) *Job {
 	return &Job{
@@ -36,6 +38,7 @@ func newJob(
 			JID: jid,
 			State: &daemon.ProcessState{
 				Host: proto.CloneOf(host),
+				UIDs: []uint32{owner},
 			},
 			Type: jobType,
 		},
@@ -160,6 +163,20 @@ func (j *Job) SetLog(log string) {
 	j.Lock()
 	defer j.Unlock()
 	j.proto.Log = log
+}
+
+// Owner is the user whose job it is: who started its process, or whoever has its PID by now
+func (j *Job) Owner() (uid uint32, known bool) {
+	state := j.GetState()
+	if state.GetIsRunning() {
+		if uid, err := user.RealUID(state.GetPID()); err == nil {
+			return uid, true
+		}
+	}
+	if len(state.GetUIDs()) == 0 {
+		return 0, false
+	}
+	return state.GetUIDs()[0], true
 }
 
 func (j *Job) IsRunning() bool {

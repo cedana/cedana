@@ -47,7 +47,7 @@ login_answered() {
     run login_answered true
     assert_success
     assert_output --partial "Logged in to"
-    [ "$(stat -c %a "$CEDANA_CONFIG_DIR/config.json")" = 600 ]
+    [ "$(stat -c %a "$CEDANA_CONFIG_DIR/login.json")" = 600 ]
 
     cedana plugin install criu@criu-dev
     [ -x "$CEDANA_PLUGINS_BIN_DIR/criu" ]

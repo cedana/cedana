@@ -39,8 +39,8 @@ func DetectNetworkOptionsForRestore(next types.Restore) types.Restore {
 			req.Criu = &criu_proto.CriuOpts{}
 		}
 
-		// Only set unless already set
-		req.Criu.TcpEstablished = proto.Bool(hasTCP || req.GetCriu().GetTcpEstablished())
+		// Only set unless already set, or asked to restore connections closed
+		req.Criu.TcpEstablished = proto.Bool(hasTCP && !req.GetCriu().GetTcpClose() || req.GetCriu().GetTcpEstablished())
 		req.Criu.ExtUnixSk = proto.Bool(hasExtUnixSocket || req.GetCriu().GetExtUnixSk())
 
 		return next(ctx, opts, resp, req)

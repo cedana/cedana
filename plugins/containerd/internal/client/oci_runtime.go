@@ -31,7 +31,7 @@ func withOCIRuntime(opts types.Opts, runtime string, annotations map[string]stri
 	}
 	ociRuntime := plugin.BinaryPaths()[0]
 
-	configJson, err := config.ForContainer()
+	configJson, err := config.WithoutCredentials()
 	if err != nil {
 		return nil, nil, status.Errorf(codes.Internal, "failed to marshal config: %v", err)
 	}

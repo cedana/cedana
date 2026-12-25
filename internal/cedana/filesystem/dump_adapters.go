@@ -27,7 +27,12 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const DUMP_DIR_PERMS = 0o755
+// A checkpoint holds the memory of its processes: only its owner may read it, who is root while it is
+// written and then the user of the processes, or root if it is signed.
+const (
+	DUMP_DIR_PERMS  = 0o700
+	DUMP_FILE_PERMS = 0o600
+)
 
 // This adapter uses the provided storage to setup the dump.
 // Compresses the dump directory post-dump, based on a compression format:
@@ -175,6 +180,13 @@ func DumpFilesystem(next types.Dump) types.Dump {
 
 				log.Ctx(ctx).Debug().Str("path", path).Str("compression", compression).Msg("creating tarball")
 
+				local := !storage.IsRemote() && !strings.Contains(req.Dir, "://")
+				if local {
+					if err := os.Chmod(path, DUMP_FILE_PERMS); err != nil {
+						return errors.Join(err, tarball.Close())
+					}
+				}
+
 				tarball = profiling.IOCategory(ctx, tarball, "storage", io.Tar, compression)
 
 				// Remote storage finishes the upload on Close, so what is there of a tarball that failed is deleted after
@@ -182,6 +194,11 @@ func DumpFilesystem(next types.Dump) types.Dump {
 				if err != nil {
 					io.DeleteFailed(ctx, storage, path)
 					return fmt.Errorf("failed to create tarball: %w", err)
+				}
+				if uids, gids := resp.GetState().GetUIDs(), resp.GetState().GetGIDs(); local && key == nil && len(uids) > 0 && len(gids) > 0 {
+					if err := os.Chown(path, int(uids[0]), int(gids[0])); err != nil {
+						return fmt.Errorf("failed to give tarball to the process's user: %w", err)
+					}
 				}
 
 				log.Ctx(ctx).Debug().Str("path", path).Str("compression", compression).Msg("created tarball")

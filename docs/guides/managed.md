@@ -8,6 +8,8 @@ Managed processes/containers are those that are spawned using `cedana run` ([CLI
 
 By default, jobs are stored in a local DB (`/tmp/cedana.db`), which many systems empty when they reboot. Set `db.path` in [configuration](../get-started/configuration.md) to keep it elsewhere.
 
+You need no `sudo` for processes of your own. Containers and processes with GPU support need it, since the daemon runs those as root (see [security](security.md#users-who-are-not-root)).
+
 ## Create a new job
 
 To run a new managed job:

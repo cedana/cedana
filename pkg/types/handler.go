@@ -153,6 +153,17 @@ func GID[REQ any](req *REQ) uint32 {
 	}
 }
 
+func Groups[REQ any](req *REQ) []uint32 {
+	switch r := any(req).(type) {
+	case *daemon.RunReq:
+		return r.Groups
+	case *daemon.RestoreReq:
+		return r.Groups
+	default:
+		panic("unsupported type for Groups extraction")
+	}
+}
+
 func Type[REQ any](req *REQ) string {
 	switch r := any(req).(type) {
 	case *daemon.RunReq:

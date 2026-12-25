@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -142,16 +143,19 @@ func NewManagerLazy(
 //// Methods ////
 /////////////////
 
-func (m *ManagerLazy) New(jid string, jobType string) (*Job, error) {
+func (m *ManagerLazy) New(jid string, jobType string, owner uint32) (*Job, error) {
 	if jid == "" {
 		return nil, fmt.Errorf("missing JID")
+	}
+	if strings.Contains(jid, "/") {
+		return nil, fmt.Errorf("a JID cannot have a / in it: checkpoints and logs are named by it")
 	}
 
 	if m.Exists(jid) {
 		return nil, fmt.Errorf("job %s already exists", jid)
 	}
 
-	job := newJob(jid, jobType, m.host)
+	job := newJob(jid, jobType, owner, m.host)
 	m.jobs.Store(jid, job)
 
 	return job, nil

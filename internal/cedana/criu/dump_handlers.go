@@ -2,14 +2,19 @@ package criu
 
 import (
 	"context"
+	"errors"
 	"math"
 	"path/filepath"
+	"syscall"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
+	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/pkg/channel"
 	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/pkg/criu"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
+	"github.com/cedana/cedana/pkg/user"
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc/codes"
@@ -20,6 +25,25 @@ import (
 const (
 	CRIU_DUMP_LOG_FILE = "criu-dump.log"
 )
+
+// ownedBy fails a dump that a user asked for unless all of what it takes is that user's. It looks once the
+// processes are stopped, as they could start one with more rights until then. The checkpoint is root's
+// until then too.
+func ownedBy(caller *syscall.Credential, pid uint32) *criu.NotifyCallback {
+	looked := false
+	return &criu.NotifyCallback{
+		QueryExtFilesFunc: func(context.Context) ([]string, error) {
+			looked = true
+			return nil, user.OwnsTree(caller, pid)
+		},
+		PostDumpFunc: func(context.Context, *criu_proto.CriuOpts) error {
+			if !looked {
+				return errors.New("only root can use this CRIU, which does not say when it stopped the processes")
+			}
+			return nil
+		},
+	}
+}
 
 // Returns a CRIU dump handler for the server
 func Dump(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (code func() <-chan int, err error) {
@@ -43,14 +67,14 @@ func Dump(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daem
 	criuOpts.GhostLimit = proto.Uint64(math.MaxUint64)
 	criuOpts.Pid = proto.Int32(int32(resp.GetState().GetPID()))
 
-	// Change ownership of the dump directory
 	uids := resp.GetState().GetUIDs()
 	gids := resp.GetState().GetGIDs()
 	if len(uids) == 0 || len(gids) == 0 {
 		return nil, status.Error(codes.Internal, "missing UIDs/GIDs in process state")
 	}
-	err = utils.ChownAll(criuOpts.GetImagesDir(), int(uids[0]), int(gids[0]))
-	if err != nil {
+	if caller := user.Caller(ctx); caller != nil {
+		opts.CRIUCallback.Include(ownedBy(caller, resp.GetState().GetPID()))
+	} else if err = utils.ChownAll(criuOpts.GetImagesDir(), int(uids[0]), int(gids[0])); err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to change ownership of dump directory: %v", err)
 	}
 

@@ -52,7 +52,7 @@ func (s *Server) Restore(ctx context.Context, req *daemon.RestoreReq) (*daemon.R
 		criu.CheckOptsForRestore,
 	}
 
-	restore := pluginRestoreHandler().With(middleware...)
+	restore := pluginRestoreHandler().With(middleware...).With(restoreAsOwner)
 
 	// If using job restore, or restoring as attachable. If restoring as attachable, its necessary
 	// that we manage the restore job, as the IO is managed by the daemon.

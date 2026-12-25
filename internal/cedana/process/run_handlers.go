@@ -62,18 +62,18 @@ func Run(ctx context.Context, opts types.Opts, resp *daemon.RunResp, req *daemon
 		if err != nil {
 			log.Ctx(ctx).Trace().Err(err).Uint32("PID", resp.PID).Msg("process Wait()")
 		}
-		exitCode <- exitCodeOf(cmd.ProcessState)
+		exitCode <- ExitCode(cmd.ProcessState)
 		close(exitCode)
 	})
 
 	return code, nil
 }
 
-// exitCodeOf returns the exit code to report for a process that has been
+// ExitCode returns the exit code to report for a process that has been
 // waited for. ProcessState.ExitCode() is -1 for a process that a signal
 // ended, and os.Exit(-1) becomes 255 in the kernel, which hides the signal.
 // A shell reports 128 plus the signal number, and so does this.
-func exitCodeOf(state *os.ProcessState) int {
+func ExitCode(state *os.ProcessState) int {
 	if ws, ok := state.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 		return 128 + int(ws.Signal())
 	}

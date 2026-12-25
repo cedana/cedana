@@ -68,11 +68,6 @@ func New(address, protocol string) (*Client, error) {
 	protocol = strings.ToLower(protocol)
 
 	switch protocol {
-	case "tcp":
-		if address == "" {
-			address = config.DEFAULT_TCP_ADDR
-		}
-		conn, err = grpc.NewClient(address, opts...)
 	case "unix":
 		if address == "" {
 			address = config.DEFAULT_SOCK_ADDR

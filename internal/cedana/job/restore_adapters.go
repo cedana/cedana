@@ -2,7 +2,6 @@ package job
 
 import (
 	"context"
-	"fmt"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
@@ -30,7 +29,7 @@ func ManageRestore(jobs Manager) types.Adapter[types.Restore] {
 					jid = namegen.GetName(1)
 					req.Details.JID = proto.String(jid)
 
-					if _, err = jobs.New(jid, req.Type); err != nil {
+					if _, err = jobs.New(jid, req.Type, req.UID); err != nil {
 						return nil, status.Errorf(codes.Internal, "failed to create new job: %v", err)
 					}
 				} else {
@@ -56,7 +55,9 @@ func ManageRestore(jobs Manager) types.Adapter[types.Restore] {
 					req.Log = job.GetLog() // Use the same log file as it was before dump
 				}
 				if req.Log == "" {
-					req.Log = fmt.Sprintf(DEFAULT_LOG_PATH_FORMATTER, job.JID)
+					if req.Log, err = createLog(job.JID, req.UID, req.GID); err != nil {
+						return nil, status.Errorf(codes.Internal, "failed to create the job's log: %v", err)
+					}
 				}
 			}
 
