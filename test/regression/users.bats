@@ -16,6 +16,7 @@ load_lib file
 setup_file() {
     export BATS_NO_PARALLELIZE_WITHIN_FILE=true # the tests share the users, and end what runs as them
     export ALICE=cedana-alice-$$ BOB=cedana-bob-$$
+    export CRIU=${CEDANA_PLUGINS_BIN_DIR:-/usr/local/bin}/criu # as installed: another may come first in PATH
     useradd -m "$ALICE"
     useradd -m "$BOB"
     setup_file_daemon
@@ -196,7 +197,7 @@ EOF
         run as "$ALICE" cedana dump process --no-server "$1" --dir "$DIR/checkpoints"
         assert_failure
         assert_output --partial "ermission denied"
-        run as "$ALICE" criu dump --unprivileged --tree "$1" --images-dir "$DIR/images" --leave-running
+        run as "$ALICE" "$CRIU" dump --unprivileged --tree "$1" --images-dir "$DIR/images" --leave-running
         assert_failure
         assert_output --partial "only root may dump it"
         run find "$DIR" -name 'pages*'
@@ -234,7 +235,7 @@ EOF
 
     start_as "$ALICE" sleep 600
     sleep 0.5
-    criu=(criu dump --unprivileged --tree "$(pgrep -u "$ALICE" -x sleep)" --images-dir "$DIR/images" --leave-running)
+    criu=("$CRIU" dump --unprivileged --tree "$(pgrep -u "$ALICE" -x sleep)" --images-dir "$DIR/images" --leave-running)
     for with in "CRIU_LIBS_DIR=$DIR/lib" "LD_PRELOAD=$DIR/lib/code.so"; do
         run as "$ALICE" sh -c "$with ${criu[*]}"
         assert_success
