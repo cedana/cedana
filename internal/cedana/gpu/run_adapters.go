@@ -83,7 +83,8 @@ func Attach(gpus Manager) types.Adapter[types.Run] {
 }
 
 // detachOnExit ends the process's GPU controller after it. A daemon does that for all of them
-// (ManagerPool): this is for when there is none.
+// (ManagerPool): this is for when there is none. The command may be done before the process is, as a
+// runtime's is that detaches from its container: then nobody is here to do it.
 func detachOnExit(ctx context.Context, opts types.Opts, gpus Manager, pid uint32, code func() <-chan int) {
 	if !opts.Serverless {
 		return
@@ -92,7 +93,9 @@ func detachOnExit(ctx context.Context, opts types.Opts, gpus Manager, pid uint32
 	exited := code()
 	opts.WG.Go(func() {
 		<-exited
-		detachGone(ctx, gpus, pid)
+		if !utils.PidRunning(pid) {
+			detachGone(ctx, gpus, pid)
+		}
 	})
 }
 
