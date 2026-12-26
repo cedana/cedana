@@ -13,7 +13,7 @@ cedana dump-vm kata [flags]
 ### Options
 
 ```
-  -d, --dir string      socket path for full vm snapshot
+  -d, --dir string      directory to dump into
   -h, --help            help for kata
       --id string       vm id for full vm snapshot
   -p, --port uint32     port for cedana daemon (default 8080)
@@ -30,7 +30,7 @@ cedana dump-vm kata [flags]
       --init-config             initialize config file with defaults and env var overrides
       --merge-config            same as --init-config but does not overwrite existing config file, only merges new values into it
       --profiling               enable profiling/show profiling data
-      --profiling-path string   path to write profiling JSON to (if enabled)
+      --profiling-path string   path to write profiling JSON to
       --protocol string         protocol to use (TCP, UNIX, VSOCK)
 ```
 

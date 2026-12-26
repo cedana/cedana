@@ -24,12 +24,6 @@ type FdInfo struct {
 	Inode uint64
 }
 
-func GetProcessState(ctx context.Context, pid uint32, tree ...bool) (*daemon.ProcessState, error) {
-	state := &daemon.ProcessState{}
-	err := FillProcessState(ctx, pid, state, tree...)
-	return state, err
-}
-
 // Tries to fill as much as possible of the process state.
 // Only returns early if the process does not exist at all.
 //
@@ -93,7 +87,7 @@ func FillProcessState(ctx context.Context, pid uint32, state *daemon.ProcessStat
 		childState := &daemon.ProcessState{Host: state.Host}
 		if err := fillProcessNode(ctx, cur.pid, childState); err != nil {
 			// Process may have exited mid-walk; just skip it.
-			log.Warn().Err(err).Msgf("failed to get process state for child %d", cur.pid)
+			log.Ctx(ctx).Warn().Err(err).Msgf("failed to get process state for child %d", cur.pid)
 			continue
 		}
 		childState.Children = []*daemon.ProcessState{}
@@ -308,42 +302,6 @@ func parseStatPIDPPID(contents []byte) (pid, ppid uint32, ok bool) {
 	return uint32(pid64), uint32(ppid64), true
 }
 
-// CloseCommonFdscloses any common FDs between the parent and child process
-func CloseCommonFds(ctx context.Context, parentPID, childPID int32) error {
-	parent, err := process.NewProcessWithContext(ctx, parentPID)
-	if err != nil {
-		return err
-	}
-
-	child, err := process.NewProcessWithContext(ctx, childPID)
-	if err != nil {
-		return err
-	}
-
-	parentFds, err := parent.OpenFilesWithContext(ctx)
-	if err != nil {
-		return err
-	}
-
-	childFds, err := child.OpenFilesWithContext(ctx)
-	if err != nil {
-		return err
-	}
-
-	for _, pfd := range parentFds {
-		for _, cfd := range childFds {
-			if pfd.Path == cfd.Path && strings.Contains(pfd.Path, ".pid") {
-				// we have a match, close the FD
-				err := syscall.Close(int(cfd.Fd))
-				if err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
-}
-
 // Returns a channel that will be closed when a non-child process exits
 // Since, we cannot use the process.Wait() method to wait for a non-child process to exit
 // It waits until the process is a zombie process
@@ -410,10 +368,7 @@ func PidExists(pid uint32) bool {
 		return false
 	}
 	_, err = p.Status()
-	if err != nil {
-		return false
-	}
-	return true
+	return err == nil
 }
 
 // PidRunning checks if a process with the given PID is running
@@ -434,7 +389,7 @@ func GetFdInfo(pid uint32, fd int) (*FdInfo, error) {
 	path := fmt.Sprintf("/proc/%d/fdinfo/%d", pid, fd)
 	contents, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("Could not read fdinfo file: %s", err)
+		return nil, fmt.Errorf("could not read fdinfo file: %s", err)
 	}
 
 	// Parse the fdinfo file
@@ -466,22 +421,6 @@ func GetSID(pid uint32) (uint32, error) {
 	return uint32(sid), nil
 }
 
-func GetCmd(ctx context.Context, pid uint32) (string, []string, error) {
-	p, err := process.NewProcess(int32(pid))
-	if err != nil {
-		return "", nil, err
-	}
-	name, err := p.NameWithContext(ctx)
-	if err != nil {
-		return "", nil, err
-	}
-	args, err := p.CmdlineSliceWithContext(ctx)
-	if err != nil {
-		return "", nil, err
-	}
-	return name, args, nil
-}
-
 func IsTTY(path string) (bool, error) {
 	// Don't block on a FIFO with no writer, or take a controlling terminal.
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
@@ -504,4 +443,15 @@ func Getenv(env []string, key string, defaultValue ...string) string {
 		return defaultValue[0]
 	}
 	return ""
+}
+
+// ExitCode returns the exit code to report for a process that has been
+// waited for. ProcessState.ExitCode() is -1 for a process that a signal
+// ended, and os.Exit(-1) becomes 255 in the kernel, which hides the signal.
+// A shell reports 128 plus the signal number, and so does this.
+func ExitCode(state *os.ProcessState) int {
+	if ws, ok := state.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return 128 + int(ws.Signal())
+	}
+	return state.ExitCode()
 }

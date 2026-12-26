@@ -2,10 +2,9 @@ package client
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
-	"os"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/types"
@@ -13,7 +12,6 @@ import (
 	containerd_keys "github.com/cedana/cedana/plugins/containerd/pkg/keys"
 	containerd_utils "github.com/cedana/cedana/plugins/containerd/pkg/utils"
 	"github.com/containerd/containerd"
-	"github.com/containerd/containerd/api/types/runc/options"
 	"github.com/containerd/containerd/contrib/nvidia"
 	"github.com/containerd/containerd/oci"
 	"github.com/opencontainers/runtime-spec/specs-go"
@@ -56,30 +54,12 @@ func CreateContainerForRestore(next types.Restore) types.Restore {
 			)
 		}
 
-		req.Criu.InheritFd = nil // NOTE: Ignore previously set values as they will be added again by shim
+		req.Criu.InheritFd = nil // NOTE: Ignore previously set values as they will be added again by the inner restore
 
 		criuOptsJson, err := json.Marshal(req.Criu)
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to marshal CRIU options: %v", err)
 		}
-
-		configJson, err := shimConfig()
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to marshal config: %v", err)
-		}
-
-		executablePath, err := os.Executable()
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to get executable path: %v", err)
-		}
-
-		envVars := []string{
-			"CEDANA_CONFIG=" + string(configJson),      // For the shim to call cedana with the current config
-			"CEDANA_CHECKPOINT_PATH=" + req.Path,       // For the shim to know this is a restore and not a run
-			"CEDANA_CRIU_OPTS=" + string(criuOptsJson), // For the shim to pass to `cedana restore <low-level runtime> ...`
-			"CEDANA_EXECUTABLE_PATH=" + executablePath, // For the shim to call cedana
-		}
-		specOpts = append(specOpts, oci.WithEnv(envVars))
 
 		// Read runtime from dump
 
@@ -87,14 +67,14 @@ func CreateContainerForRestore(next types.Restore) types.Restore {
 
 		file, err := opts.DumpFs.Open(containerd_keys.DUMP_RUNTIME_KEY)
 		if err != nil {
-			log.Warn().Err(err).Msgf("could not open runtime file from dump, will use %s", runtime)
+			log.Ctx(ctx).Warn().Err(err).Msgf("could not open runtime file from dump, will use %s", runtime)
 		} else {
 			defer file.Close()
 			bytes, err := io.ReadAll(file)
 			if err != nil {
-				log.Warn().Err(err).Msgf("could not read runtime from dump, will use %s", runtime)
+				log.Ctx(ctx).Warn().Err(err).Msgf("could not read runtime from dump, will use %s", runtime)
 			} else {
-				log.Debug().Str("runtime", string(bytes)).Msg("read runtime from dump")
+				log.Ctx(ctx).Debug().Str("runtime", string(bytes)).Msg("read runtime from dump")
 				runtime = string(bytes)
 			}
 		}
@@ -109,9 +89,9 @@ func CreateContainerForRestore(next types.Restore) types.Restore {
 			defer file.Close()
 			bytes, err := io.ReadAll(file)
 			if err != nil {
-				log.Warn().Err(err).Msg("could not read runtime binary from dump, will use the runtime's default")
+				log.Ctx(ctx).Warn().Err(err).Msg("could not read runtime binary from dump, will use the runtime's default")
 			} else {
-				log.Debug().Str("binary", string(bytes)).Msg("read runtime binary from dump")
+				log.Ctx(ctx).Debug().Str("binary", string(bytes)).Msg("read runtime binary from dump")
 				runtimeBinary = string(bytes)
 			}
 		}
@@ -120,15 +100,15 @@ func CreateContainerForRestore(next types.Restore) types.Restore {
 
 		file, err = opts.DumpFs.Open(containerd_keys.DUMP_SNAPSHOT_KEY)
 		if err != nil {
-			log.Warn().Err(err).Msgf("could not open snapshot key file from dump, will use %s", snapshotKey)
+			log.Ctx(ctx).Warn().Err(err).Msgf("could not open snapshot key file from dump, will use %s", snapshotKey)
 		} else {
 			defer file.Close()
 			bytes, err := io.ReadAll(file)
 			if err != nil {
-				log.Warn().Err(err).Msgf("could not read snapshot key from dump, will use %s", snapshotKey)
+				log.Ctx(ctx).Warn().Err(err).Msgf("could not read snapshot key from dump, will use %s", snapshotKey)
 			} else {
 				snapshotKey = string(bytes)
-				log.Debug().Str("snapshot_key", snapshotKey).Msg("read snapshot key from dump")
+				log.Ctx(ctx).Debug().Str("snapshot_key", snapshotKey).Msg("read snapshot key from dump")
 			}
 		}
 
@@ -136,29 +116,26 @@ func CreateContainerForRestore(next types.Restore) types.Restore {
 
 		file, err = opts.DumpFs.Open(containerd_keys.DUMP_SNAPSHOTTER_KEY)
 		if err != nil {
-			log.Warn().Err(err).Msgf("could not open snapshotter file from dump, will use %s", snapshotter)
+			log.Ctx(ctx).Warn().Err(err).Msgf("could not open snapshotter file from dump, will use %s", snapshotter)
 		} else {
 			defer file.Close()
 			bytes, err := io.ReadAll(file)
 			if err != nil {
-				log.Warn().Err(err).Msgf("could not read snapshotter from dump, will use %s", snapshotter)
+				log.Ctx(ctx).Warn().Err(err).Msgf("could not read snapshotter from dump, will use %s", snapshotter)
 			} else {
-				log.Debug().Str("snapshotter", string(bytes)).Msg("read snapshotter from dump")
+				log.Ctx(ctx).Debug().Str("snapshotter", string(bytes)).Msg("read snapshotter from dump")
 				snapshotter = string(bytes)
 			}
 		}
 
-		pluginName := fmt.Sprintf("containerd/runtime-%s", containerd_utils.PluginForRuntime(runtime))
-
-		// Check if the appropriate containerd runtime is installed
-
-		plugin := opts.Plugins.Getf(pluginName)
-		if !plugin.IsInstalled() {
-			return nil, status.Errorf(codes.FailedPrecondition, "please install the %s plugin to restore this container", pluginName)
+		annotations, withRuntime, err := withOCIRuntime(opts, containerd_utils.PluginForRuntimeBinary(runtime, runtimeBinary), map[string]string{
+			containerd_keys.CHECKPOINT_PATH_ANNOTATION: req.Path,                                        // For cedana-oci-runtime to know this is a restore and not a run
+			containerd_keys.CRIU_OPTS_ANNOTATION:       base64.StdEncoding.EncodeToString(criuOptsJson), // For cedana-oci-runtime to pass to `cedana restore <runtime>`
+		})
+		if err != nil {
+			return nil, err
 		}
-		newRuntime := plugin.BinaryPaths()[0]
-
-		log.Debug().Str("current_runtime", runtime).Str("plugin", pluginName).Str("new_runtime", newRuntime).Str("runtime_binary", runtimeBinary).Msg("using cedana containerd runtime for restore")
+		specOpts = append(specOpts, annotations)
 
 		// Ensure the image is unpacked for the snapshotter in use
 		unpacked, err := image.IsUnpacked(ctx, snapshotter)
@@ -180,7 +157,7 @@ func CreateContainerForRestore(next types.Restore) types.Restore {
 			containerd.WithSnapshotter(snapshotter),
 			containerd.WithNewSnapshot(snapshotKey, image),
 			containerd.WithNewSpec(specOpts...),
-			containerd.WithRuntime(newRuntime, &options.Options{BinaryName: runtimeBinary}),
+			withRuntime,
 		)
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to create container for restore: %v", err)
@@ -191,7 +168,7 @@ func CreateContainerForRestore(next types.Restore) types.Restore {
 			}
 		}()
 
-		log.Debug().Str("id", container.ID()).Msg("created container for restore")
+		log.Ctx(ctx).Debug().Str("id", container.ID()).Msg("created container for restore")
 
 		ctx = context.WithValue(ctx, containerd_keys.CONTAINER_CONTEXT_KEY, container)
 

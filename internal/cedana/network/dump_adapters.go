@@ -38,21 +38,26 @@ func DetectNetworkOptionsForDump(next types.Dump) types.Dump {
 				var err error
 				activeTCP, err = utils.HasActiveTCPConnections(pid)
 				if err != nil {
-					log.Warn().Err(err).Msgf("Failed to check active TCP connections for PID %d", pid)
+					log.Ctx(ctx).Warn().Err(err).Msgf("Failed to check active TCP connections for PID %d", pid)
 				}
 				return !activeTCP
 			})
 
 			hasTCP = hasTCP || activeTCP
 		} else {
-			log.Warn().Msg("No process info found. it should have been filled by an adapter")
+			log.Ctx(ctx).Warn().Msg("No process info found. it should have been filled by an adapter")
 		}
 
 		if req.GetCriu() == nil {
 			req.Criu = &criu_proto.CriuOpts{}
 		}
 
-		req.Criu.TcpEstablished = proto.Bool(hasTCP || req.GetCriu().GetTcpEstablished())
+		if hasTCP && !utils.IsRootUser() {
+			// Only root can hold open connections still, and take them on again in a restore
+			log.Ctx(ctx).Warn().Msg("open TCP connections, if there are any, are closed after a restore: only root can keep them")
+			req.Criu.TcpClose = proto.Bool(true)
+		}
+		req.Criu.TcpEstablished = proto.Bool(hasTCP && !req.GetCriu().GetTcpClose() || req.GetCriu().GetTcpEstablished())
 		req.Criu.ExtUnixSk = proto.Bool(hasExtUnixSocket || req.GetCriu().GetExtUnixSk())
 
 		return next(ctx, opts, resp, req)

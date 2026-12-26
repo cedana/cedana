@@ -47,7 +47,7 @@ func keepWarm(ctx context.Context, retry time.Duration, binary func() string) {
 			if ctx.Err() != nil {
 				return
 			}
-			log.Warn().Err(err).Msg("GPU keep-warm process exited, restarting it")
+			log.Ctx(ctx).Warn().Err(err).Msg("GPU keep-warm process exited, restarting it")
 		}
 		select {
 		case <-ctx.Done():

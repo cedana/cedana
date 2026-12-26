@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
@@ -14,6 +15,7 @@ import (
 	"github.com/cedana/cedana/internal/cedana/filesystem"
 	"github.com/cedana/cedana/pkg/config"
 	cedana_io "github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
@@ -117,38 +119,42 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 				storagePath = path
 			}
 
-			var waitForIO func() error
-			opts.DumpFs, waitForIO, err = NewStreamingFs(
+			images, err := imgNames(streams, compression)
+			if err != nil {
+				return nil, err
+			}
+
+			streamed, waitForIO, err := NewStreamingFs(
 				ctx,
 				imgStreamer.BinaryPaths()[0],
-				imagesDirectory,
+				socketDir(f),
 				streamStorage,
-				storagePath,
-				streams,
+				imgPaths(storagePath, images),
 				WRITE_ONLY,
-				compression,
 			)
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to create streaming fs: %v", err)
 			}
+			opts.DumpFs = streamed
 
 			// XXX: We do not differentiate between leave-running or not, because unfortunately CRIU
 			// does not close the streaming file descriptors on its side when the PostDumpFunc is triggered.
 			// This is why the logic here is not the same as that in `filesystem/dump_adapters.go`
 			if async {
-				ext, _ := cedana_io.ExtForCompression(compression)
+				opts.Stored.Done = make(chan error, 1)
 
 				upload := func(ctx context.Context) error {
 					var wg sync.WaitGroup
 					errCh := make(chan error, streams)
 
-					for i := range streams {
+					remotePaths := imgPaths(path, images)
+					for i, name := range images {
 						wg.Add(1)
-						go func(i int32) {
+						go func(i int) {
 							defer wg.Done()
 
-							localPath := filepath.Join(imagesDirectory, fmt.Sprintf(IMG_FILE_FORMATTER, i)+ext)
-							remotePath := path + string(os.PathSeparator) + fmt.Sprintf(IMG_FILE_FORMATTER, i) + ext // do not use filepath.Join as it removes a slash
+							localPath := filepath.Join(imagesDirectory, name)
+							remotePath := remotePaths[i]
 
 							src, err := streamStorage.Open(ctx, localPath)
 							if err != nil {
@@ -185,12 +191,20 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 						uploadErr = errors.Join(uploadErr, e)
 					}
 
+					if uploadErr != nil {
+						deleteFailed(ctx, storage, remotePaths)
+						// The dump has returned by now: if its process is gone, the images are all that is left of it
+						if !req.GetCriu().GetLeaveRunning() {
+							return fmt.Errorf("%w (the images are kept in %s)", uploadErr, imagesDirectory)
+						}
+					}
 					os.RemoveAll(imagesDirectory)
 					return uploadErr
 				}
 
 				defer func() {
 					err = errors.Join(err, waitForIO())
+					opts.Stored.Size = streamed.written.Load()
 					if err != nil {
 						return
 					}
@@ -200,10 +214,12 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 					uploadCtx := context.WithoutCancel(ctx)
 
 					opts.WG.Go(func() {
-						log.Info().Msg("async dump upload started")
-						if uploadErr := upload(uploadCtx); uploadErr != nil {
-							log.Error().Err(uploadErr).Msg("async upload failed")
+						log.Ctx(ctx).Info().Msg("async dump upload started")
+						uploadErr := upload(uploadCtx)
+						if uploadErr != nil {
+							log.Ctx(ctx).Error().Err(uploadErr).Msg("async upload failed")
 						}
+						opts.Stored.Done <- uploadErr
 					})
 				}()
 			} else {
@@ -212,12 +228,30 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 					_, end := profiling.StartTimingCategory(ctx, "storage", waitForIO)
 					err = errors.Join(err, waitForIO())
 					end()
+					opts.Stored.Size = streamed.written.Load()
+					if err != nil && storage.IsRemote() { // a local one goes with its directory
+						deleteFailed(ctx, storage, imgPaths(path, images))
+					} else if err == nil {
+						filesystem.GiveToUser(ctx, imagesDirectory, opts.Stored, resp)
+					}
 				}()
 			}
 
 			resp.Paths = append(resp.Paths, path)
+			if req.Labels == nil {
+				req.Labels = map[string]string{}
+			}
+			req.Labels[manifest.LabelStreams] = strings.Join(images, ",")
+			opts.Stored.Parts["streamer"] = nil
 
 			return next(ctx, opts, resp, req)
 		}
+	}
+}
+
+// deleteFailed deletes what a dump that failed has stored of its images.
+func deleteFailed(ctx context.Context, storage cedana_io.Storage, paths []string) {
+	for _, path := range paths {
+		cedana_io.DeleteFailed(ctx, storage, path)
 	}
 }

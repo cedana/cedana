@@ -4,6 +4,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,9 +15,12 @@ import (
 	"buf.build/gen/go/cedana/cedana/grpc/go/daemon/daemongrpc"
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/pkg/flags"
 	cedana_io "github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/metrics"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/utils"
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health/grpc_health_v1"
@@ -32,7 +36,7 @@ const (
 	DEFAULT_RUN_TIMEOUT      = 1 * time.Minute
 	DEFAULT_MANAGE_TIMEOUT   = 1 * time.Minute
 	DEFAULT_DB_TIMEOUT       = 20 * time.Second
-	DEFAULT_HEALTH_TIMEOUT   = 1 * time.Minute
+	DEFAULT_HEALTH_TIMEOUT   = 2 * time.Minute // it may start a GPU controller
 )
 
 type Client struct {
@@ -51,17 +55,27 @@ func New(address, protocol string) (*Client, error) {
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(MAX_MSG_SIZE)),
 	)
 
+	// A process run for an operation (the runtime's `cedana restore`) names it on every call.
+	if op := os.Getenv(metrics.OPERATION_ENV); op != "" {
+		opts = append(opts,
+			grpc.WithChainUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+				return invoker(metrics.WithOperation(ctx, op), method, req, reply, cc, opts...)
+			}),
+			grpc.WithChainStreamInterceptor(func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+				return streamer(metrics.WithOperation(ctx, op), desc, cc, method, opts...)
+			}),
+		)
+	}
+
 	protocol = strings.ToLower(protocol)
 
 	switch protocol {
-	case "tcp":
-		if address == "" {
-			address = config.DEFAULT_TCP_ADDR
-		}
-		conn, err = grpc.NewClient(address, opts...)
 	case "unix":
 		if address == "" {
 			address = config.DEFAULT_SOCK_ADDR
+		}
+		if err := unix.Access(address, unix.W_OK); err == unix.EACCES {
+			return nil, fmt.Errorf("the daemon is for root only: use sudo, or --%s for a process of your own", flags.NoServerFlag.Full)
 		}
 		conn, err = grpc.NewClient(fmt.Sprintf("unix://%s", address), opts...)
 	case "vsock":
@@ -72,9 +86,9 @@ func New(address, protocol string) (*Client, error) {
 			return nil, fmt.Errorf("address must be in the format 'contextId:port'")
 		}
 		parts := strings.Split(address, ":")
-		contextId, err := strconv.ParseUint(parts[0], 10, 32)
-		port, err := strconv.ParseUint(parts[1], 10, 32)
-		if err != nil {
+		contextId, cidErr := strconv.ParseUint(parts[0], 10, 32)
+		port, portErr := strconv.ParseUint(parts[1], 10, 32)
+		if err := errors.Join(cidErr, portErr); err != nil {
 			return nil, fmt.Errorf("failed to parse vsock address: %w", err)
 		}
 		opts = append(opts, grpc.WithContextDialer(utils.VSOCKDialer(uint32(contextId), uint32(port))))
@@ -131,7 +145,8 @@ func (c *Client) Dump(ctx context.Context, args *daemon.DumpReq, opts ...grpc.Ca
 	args.Action = daemon.DumpAction_DUMP
 	resp, err := c.daemonClient.Dump(ctx, args, opts...)
 	if err != nil {
-		return resp, nil, utils.GRPCErrorColored(err)
+		data, _ := profiling.FromTrailer(trailer) // how far it got
+		return resp, data, utils.GRPCErrorColored(err)
 	}
 
 	data, err := profiling.FromTrailer(trailer)
@@ -156,7 +171,8 @@ func (c *Client) Restore(
 
 	resp, err := c.daemonClient.Restore(ctx, args, opts...)
 	if err != nil {
-		return resp, nil, utils.GRPCErrorColored(err)
+		data, _ := profiling.FromTrailer(trailer) // how far it got
+		return resp, data, utils.GRPCErrorColored(err)
 	}
 
 	data, err := profiling.FromTrailer(trailer)
@@ -315,23 +331,6 @@ func (c *Client) Attach(ctx context.Context, args *daemon.AttachReq, opts ...grp
 	return nil
 }
 
-// Just like attach but returns the streams instead of attaching to stdin/stdout/stderr
-func (c *Client) AttachIO(ctx context.Context, args *daemon.AttachReq, opts ...grpc.CallOption) (io.Writer, io.Reader, io.Reader, chan int, chan error, error) {
-	opts = addDefaultOptions(opts)
-	stream, err := c.daemonClient.Attach(ctx, opts...)
-	if err != nil {
-		return nil, nil, nil, nil, nil, utils.GRPCErrorColored(err)
-	}
-	// Send the first request
-	if err := stream.Send(args); err != nil {
-		return nil, nil, nil, nil, nil, utils.GRPCErrorColored(err)
-	}
-
-	stdIn, stdOut, stdErr, exitCode, errors := cedana_io.NewStreamIOMaster(stream)
-
-	return stdIn, stdOut, stdErr, exitCode, errors, nil
-}
-
 func (c *Client) GetCheckpoint(ctx context.Context, args *daemon.GetCheckpointReq, opts ...grpc.CallOption) (*daemon.GetCheckpointResp, error) {
 	ctx, cancel := context.WithTimeout(ctx, DEFAULT_DB_TIMEOUT)
 	defer cancel()
@@ -362,8 +361,20 @@ func (c *Client) DeletePath(ctx context.Context, args *daemon.DeletePathReq, opt
 	return c.daemonClient.DeletePath(ctx, args, opts...)
 }
 
+// Compatibility asks whether the daemon's machine can restore a dump. Errors are gRPC statuses as for ListPath.
+func (c *Client) Compatibility(ctx context.Context, args *daemon.CompatibilityReq, opts ...grpc.CallOption) (*daemon.CompatibilityResp, error) {
+	opts = addDefaultOptions(opts)
+	return c.daemonClient.Compatibility(ctx, args, opts...)
+}
+
+// Deprecate marks a dump as deprecated. Errors are gRPC statuses as for ListPath.
+func (c *Client) Deprecate(ctx context.Context, args *daemon.DeprecateReq, opts ...grpc.CallOption) (*daemon.DeprecateResp, error) {
+	opts = addDefaultOptions(opts)
+	return c.daemonClient.Deprecate(ctx, args, opts...)
+}
+
 // ListPath lists the entries of a path. The error is the daemon's gRPC status, not
-// colored for a terminal, since the callers relay its message to the propagator.
+// colored for a terminal, since the callers relay its message to the spoke.
 func (c *Client) ListPath(ctx context.Context, args *daemon.ListPathReq, opts ...grpc.CallOption) (*daemon.ListPathResp, error) {
 	opts = addDefaultOptions(opts)
 	return c.daemonClient.ListPath(ctx, args, opts...)

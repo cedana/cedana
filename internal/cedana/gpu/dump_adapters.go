@@ -3,11 +3,12 @@ package gpu
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"regexp"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/criu"
-	"github.com/cedana/cedana/pkg/keys"
+	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/rs/zerolog/log"
@@ -55,6 +56,7 @@ func Dump(gpus Manager) types.Adapter[types.Dump] {
 			}
 
 			id := gpus.GetID(pid)
+			version, format := gpus.Release(pid)
 
 			state.GPUID = id
 			state.GPUEnabled = true
@@ -63,7 +65,7 @@ func Dump(gpus Manager) types.Adapter[types.Dump] {
 			opts.CRIUCallback.Include(gpus.CRIUCallback(id))
 
 			var checksum string
-			ctx = context.WithValue(ctx, keys.GPU_CHECKSUM_CONTEXT_KEY, &checksum)
+			ctx = context.WithValue(ctx, checksumKey, &checksum)
 
 			// We mount CheckpointDir in the namespace of the container to dump
 			// GPU state. This gets unmounted after dump is complete and is not
@@ -77,8 +79,18 @@ func Dump(gpus Manager) types.Adapter[types.Dump] {
 				return nil, err
 			}
 
+			// It would find its process again once that is restored, which has the same PID, and a controller
+			// of its own. A daemon sees to it (ManagerPool).
+			if opts.Serverless && !req.GetCriu().GetLeaveRunning() {
+				detachGone(ctx, gpus, pid)
+			}
+
 			// The GPU dump is done by now: CRIU's finalize waited for it
 			resp.Checksum = checksum
+			if parent := hasherOf(ctx).parent; parent != "" {
+				resp.GPUParent = filepath.Base(parent)
+			}
+			opts.Stored.Parts["gpu"] = manifest.NewPart(version, format, map[string]string{manifest.FactChecksum: resp.Checksum, manifest.FactParent: resp.GPUParent})
 
 			return code, nil
 		}

@@ -9,12 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
-	"github.com/cedana/cedana/internal/cedana/gpu"
 	"github.com/cedana/cedana/internal/db"
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/plugins"
@@ -29,6 +29,15 @@ const (
 	DB_SYNC_CHECKPOINT_BATCH = 100
 )
 
+// Follower is told of the jobs, for what a plugin holds for a job outside its processes.
+type Follower interface {
+	// Synced is given a job's state each time it was read, and returns whether it changed it.
+	Synced(state *daemon.ProcessState) bool
+
+	// Exited is called once a job's process has exited.
+	Exited(ctx context.Context, pid uint32)
+}
+
 type ManagerLazy struct {
 	jobs               sync.Map
 	checkpoints        sync.Map
@@ -36,12 +45,12 @@ type ManagerLazy struct {
 	deletedCheckpoints sync.Map // to keep track of deleted checkpoints
 	managed            sync.Map // PID -> JID of the job this daemon is watching it under
 
-	host    *daemon.Host
-	plugins plugins.Manager
-	gpus    gpu.Manager
-	db      db.DB
-	pending chan action
-	sync    sync.Mutex // to protect syncWithDB from concurrent access
+	host     *daemon.Host
+	plugins  plugins.Manager
+	follower Follower
+	db       db.DB
+	pending  chan action
+	sync     sync.Mutex // to protect syncWithDB from concurrent access
 
 	wg *sync.WaitGroup // for all manger background routines
 }
@@ -66,22 +75,17 @@ func NewManagerLazy(
 	serverWg *sync.WaitGroup,
 	host *daemon.Host,
 	plugins plugins.Manager,
-	gpus gpu.Manager,
+	follower Follower,
 	db db.DB,
 ) (*ManagerLazy, error) {
-	gpuManager := gpus
-	if gpuManager == nil {
-		gpuManager = gpu.ManagerMissing{}
-	}
-
 	manager := &ManagerLazy{
-		jobs:    sync.Map{},
-		pending: make(chan action, 64),
-		wg:      &sync.WaitGroup{},
-		host:    host,
-		plugins: plugins,
-		gpus:    gpuManager,
-		db:      db,
+		jobs:     sync.Map{},
+		pending:  make(chan action, 64),
+		wg:       &sync.WaitGroup{},
+		host:     host,
+		plugins:  plugins,
+		follower: follower,
+		db:       db,
 	}
 
 	err := manager.Sync(lifetime)
@@ -143,6 +147,9 @@ func (m *ManagerLazy) New(jid string, jobType string) (*Job, error) {
 	if jid == "" {
 		return nil, fmt.Errorf("missing JID")
 	}
+	if strings.Contains(jid, "/") {
+		return nil, fmt.Errorf("a JID cannot have a / in it: checkpoints and logs are named by it")
+	}
 
 	if m.Exists(jid) {
 		return nil, fmt.Errorf("job %s already exists", jid)
@@ -166,8 +173,7 @@ func (m *ManagerLazy) Get(ctx context.Context, jid string) *Job {
 	// trees the request will return on deadline rather than hang the daemon.
 	job.SyncDeep(ctx)
 
-	if !job.GPUEnabled() && m.gpus.IsAttached(job.GetPID()) {
-		job.SetGPUEnabled(true)
+	if job.follow(m.follower) {
 		m.pending <- action{putJob, jid}
 	}
 
@@ -216,8 +222,7 @@ func (m *ManagerLazy) List(ctx context.Context, jids ...string) []*Job {
 			return true
 		}
 		job.Sync(ctx)
-		if !job.GPUEnabled() && m.gpus.IsAttached(job.GetPID()) {
-			job.SetGPUEnabled(true)
+		if job.follow(m.follower) {
 			m.pending <- action{putJob, jid}
 		}
 		jobs = append(jobs, job)
@@ -243,8 +248,7 @@ func (m *ManagerLazy) ListByHostIDs(ctx context.Context, hostIDs ...string) []*J
 			return true
 		}
 		job.Sync(ctx)
-		if !job.GPUEnabled() && m.gpus.IsAttached(job.GetPID()) {
-			job.SetGPUEnabled(true)
+		if job.follow(m.follower) {
 			m.pending <- action{putJob, jid}
 		}
 		jobs = append(jobs, job)
@@ -308,7 +312,7 @@ func (m *ManagerLazy) Manage(lifetime context.Context, jid string, pid uint32, c
 
 		log.Info().Int("code", exitCode).Msg("job exited")
 
-		m.gpus.Detach(lifetime, pid)
+		m.follower.Exited(lifetime, pid)
 
 		// Check if a clean up handler is available for the job type
 
@@ -317,7 +321,7 @@ func (m *ManagerLazy) Manage(lifetime context.Context, jid string, pid uint32, c
 			err := cleanup(context.WithoutCancel(lifetime), job.GetDetails())
 			if err != nil {
 				log.Debug().Err(err).Msg("custom cleanup from plugin failed")
-				job.done <- fmt.Errorf("Failed %s cleanup: %v", job.GetType(), err)
+				job.done <- fmt.Errorf("failed %s cleanup: %v", job.GetType(), err)
 			}
 			return err
 		}, job.GetType())
@@ -346,7 +350,7 @@ func (m *ManagerLazy) Kill(ctx context.Context, jid string, signal ...syscall.Si
 
 	// Check if the plugin for the job type exports a custom signal
 	features.KillSignal.IfAvailable(func(plugin string, pluginSignal syscall.Signal) error {
-		log.Debug().
+		log.Ctx(ctx).Debug().
 			Str("JID", job.JID).
 			Str("type", job.GetType()).
 			Str("signal", pluginSignal.String()).

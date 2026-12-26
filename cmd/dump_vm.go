@@ -10,7 +10,6 @@ import (
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/flags"
 	"github.com/cedana/cedana/pkg/keys"
-	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/spf13/cobra"
 )
 
@@ -27,18 +26,6 @@ func init() {
 	features.DumpVMCmd.IfAvailable(
 		func(name string, pluginCmd *cobra.Command) error {
 			dumpVMCmd.AddCommand(pluginCmd)
-
-			// TODO: Uncomment below once jobDumpVMCmd is defined
-
-			// Apply all the flags from the plugin command to job subcommand (as optional flags),
-			// since the job subcommand can be used to dump any managed entity (even from plugins, like runc),
-			// thus it could have specific CLI overrides from plugins.
-
-			// (*pluginCmd).Flags().VisitAll(func(f *pflag.Flag) {
-			// 	newFlag := *f
-			// 	jobDumpVMCmd.Flags().AddFlag(&newFlag)
-			// 	newFlag.Usage = fmt.Sprintf("(%s) %s", name, f.Usage) // Add plugin name to usage
-			// })
 			return nil
 		},
 	)
@@ -59,7 +46,7 @@ var dumpVMCmd = &cobra.Command{
 
 		client, err := client.New(config.Global.Address, config.Global.Protocol)
 		if err != nil {
-			return fmt.Errorf("Error creating client: %v", err)
+			return fmt.Errorf("failed to create client: %v", err)
 		}
 
 		ctx = context.WithValue(ctx, keys.CLIENT_CONTEXT_KEY, client)
@@ -92,12 +79,7 @@ var dumpVMCmd = &cobra.Command{
 			return err
 		}
 
-		if config.Global.Profiling.Enabled && data != nil {
-			profiling.Print(data, features.Theme())
-			if config.Global.Profiling.Path != "" {
-				profiling.WriteJSON(config.Global.Profiling.Path, data)
-			}
-		}
+		showProfiling(data)
 
 		return nil
 	},

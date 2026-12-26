@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"syscall"
 	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
@@ -15,6 +16,7 @@ import (
 	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
+	"github.com/cedana/cedana/pkg/utils"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -87,7 +89,7 @@ func Restore(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req
 		return nil, status.Errorf(codes.Internal, "failed to get CRIU version: %v", err)
 	}
 
-	log := log.With().Str("plugin", "CRIU").Int("version", version).Str("operation", "restore").Logger()
+	log := log.Ctx(ctx).With().Str("plugin", "CRIU").Int("version", version).Str("operation", "restore").Logger()
 
 	criuOpts := req.GetCriu()
 
@@ -102,10 +104,9 @@ func Restore(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req
 	var exitCode chan int
 	var reaper bool
 
-	// Use existing exit code channel if available. For e.g. the runc plugin handles
-	// reaping restored containers on it's own, to correctly handle signal forwarding etc.
-	// so it creates an exit code handler earlier in the chain. So, the runc plugin
-	// is considered a reaper and we don't try to reap here.
+	// Use existing exit code channel if available. A plugin that reaps
+	// what it restores itself, to forward signals correctly etc., creates one earlier in the
+	// chain: we don't try to reap here then.
 	exitCode, reaper = ctx.Value(keys.EXIT_CODE_CHANNEL_CONTEXT_KEY).(chan int)
 	if !reaper {
 		exitCode = make(chan int, 1)
@@ -136,12 +137,8 @@ func Restore(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req
 	logFromFile(log, filepath.Join(criuOpts.GetImagesDir(), CRIU_RESTORE_LOG_FILE))
 
 	if err != nil {
-		// NOTE: It's possible that after the restore failed, the process
-		// exists as a zombie process. We need to reap it.
 		if pid := resp.GetState().GetPID(); pid != 0 {
-			if p, err := os.FindProcess(int(pid)); err == nil {
-				p.Wait()
-			}
+			reap(int(pid))
 		}
 
 		return nil, status.Errorf(codes.Internal, "failed CRIU restore: %v", err)
@@ -151,16 +148,28 @@ func Restore(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req
 	if !reaper || req.Type == "process" {
 		opts.WG.Go(func() {
 			p, _ := os.FindProcess(int(resp.PID)) // always succeeds on linux
-			status, err := p.Wait()
+			defer close(exitCode)
+			state, err := p.Wait()
 			if err != nil {
-				log.Trace().Err(err).Msg("process Wait()")
+				log.Warn().Err(err).Msg("the restored process's exit code is not known")
+				exitCode <- -1
+				return
 			}
-			exitCode <- status.ExitCode()
-			close(exitCode)
+			exitCode <- utils.ExitCode(state)
 		})
 	}
 
-	log.Info().Uint32("PID", resp.PID).Msg("CRIU restore complete")
-
 	return code, err
+}
+
+// reap reaps the process that a failed restore may leave as a zombie, for up to a second. It doesn't wait
+// for one that goes on running: when the restore failed because its PID is taken, that may be by another
+// child of the daemon.
+func reap(pid int) {
+	for range 100 {
+		if done, err := syscall.Wait4(pid, nil, syscall.WNOHANG, nil); done != 0 || (err != nil && err != syscall.EINTR) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }

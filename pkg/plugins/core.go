@@ -4,7 +4,8 @@ package plugins
 // that the plugins are installed in the system by a manager.
 
 // Functions here never error out, they just return empty values. If a plugin
-// cannot be accessed, the feature that depends on it is just disabled.
+// cannot be accessed, the feature that depends on it is just disabled, and Broken
+// has the reason for the health check.
 
 import (
 	"fmt"
@@ -18,6 +19,17 @@ import (
 )
 
 var Load = sync.OnceValue(loadPlugins)
+
+var broken = map[string]error{} // written once, by Load
+
+// LOAD_CHECK is the health check's result for Broken plugins; there is none without them.
+const LOAD_CHECK = "plugins"
+
+// Broken are the installed plugins that could not be loaded, with why.
+func Broken() map[string]error {
+	Load()
+	return broken
+}
 
 var LibDir, BinDir string
 
@@ -56,6 +68,7 @@ func loadPlugins() (loadedPlugins map[string]*plugin.Plugin) {
 			p, err := plugin.Open(path)
 			if err != nil {
 				fmt.Printf("%s: %v\n", t.Name, err)
+				broken[t.Name] = err
 				continue
 			}
 

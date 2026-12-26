@@ -39,7 +39,7 @@ func (s *Server) Attach(stream daemongrpc.Daemon_AttachServer) error {
 		}
 		return err
 	}
-	log.Debug().Uint32("PID", pid).Msgf("master IO detached from process")
+	log.Ctx(ctx).Debug().Uint32("PID", pid).Msgf("master IO detached from process")
 
 	return nil
 }

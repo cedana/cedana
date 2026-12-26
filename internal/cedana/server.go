@@ -23,6 +23,7 @@ import (
 	"github.com/cedana/cedana/pkg/metrics"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/profiling"
+	"github.com/cedana/cedana/pkg/signing"
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/cedana/cedana/pkg/version"
 	"github.com/mdlayher/vsock"
@@ -30,7 +31,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/health/grpc_health_v1"
-	"google.golang.org/grpc/reflection"
 )
 
 // Server is the main server struct that holds all the components of the Cedana server.
@@ -76,14 +76,9 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 		return nil, fmt.Errorf("failed to get host info: %w", err)
 	}
 
-	var database db.DB
-	database, err = db.NewSqliteDB(ctx, config.Global.DB.Path)
+	database, err := db.NewSqliteDB(ctx, config.Global.DB.Path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create local sqlite db: %w", err)
-	}
-
-	if config.Global.DB.Remote {
-		database = db.NewPropagatorDB(ctx, config.Global.Connection, database)
 	}
 
 	err = database.PutHost(ctx, host)
@@ -100,9 +95,18 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 		gpu.KeepWarm(ctx, wg, pluginManager)
 	}
 
-	jobManager, err := job.NewManagerLazy(ctx, wg, host, pluginManager, gpuManager, database)
+	jobManager, err := job.NewManagerLazy(ctx, wg, host, pluginManager, gpu.Jobs{Manager: gpuManager}, database)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create job manager: %w", err)
+	}
+
+	if path := config.Global.Checkpoint.SigningKey; path != "" {
+		// Not fatal: restores go on, and a dump loads the key itself and fails without it
+		if created, err := signing.CreateKey(path); err != nil {
+			log.Ctx(ctx).Error().Err(err).Str("path", path).Msg("cannot sign checkpoints: every dump will fail")
+		} else if created {
+			log.Ctx(ctx).Info().Str("path", path).Str("public_key", path+".pub").Msg("created the checkpoint signing key; copy the public key to the nodes that restore, to where their checkpoint.trusted_keys says")
+		}
 	}
 
 	server = &Server{
@@ -112,17 +116,6 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 			wg:       wg,
 			lifetime: ctx,
 		},
-		grpcServer: grpc.NewServer(
-			grpc.ChainStreamInterceptor(
-				logging.StreamLogger(),
-			),
-			grpc.ChainUnaryInterceptor(
-				channel.UnaryLifetime(ctx.Done()),
-				logging.UnaryLogger(),
-				profiling.UnaryProfiler(),
-			),
-			grpc.MaxSendMsgSize(client.MAX_MSG_SIZE),
-		),
 		healthServer: health.NewServer(),
 		db:           database,
 		jobs:         jobManager,
@@ -130,9 +123,21 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 		version:      opts.Version,
 	}
 
+	server.grpcServer = grpc.NewServer(
+		grpc.ChainStreamInterceptor(
+			logging.StreamLogger(),
+		),
+		grpc.ChainUnaryInterceptor(
+			channel.UnaryLifetime(ctx.Done()),
+			metrics.UnaryOperation(),
+			logging.UnaryLogger(),
+			profiling.UnaryProfiler(),
+		),
+		grpc.MaxSendMsgSize(client.MAX_MSG_SIZE),
+	)
+
 	daemongrpc.RegisterDaemonServer(server.grpcServer, server)
 	grpc_health_v1.RegisterHealthServer(server.grpcServer, server.healthServer)
-	reflection.Register(server.grpcServer)
 
 	var listener net.Listener
 
@@ -140,11 +145,6 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 	address := opts.Address
 
 	switch protocol {
-	case "tcp":
-		if address == "" {
-			address = config.DEFAULT_TCP_ADDR
-		}
-		listener, err = net.Listen("tcp", address)
 	case "unix":
 		if address == "" {
 			address = config.DEFAULT_SOCK_ADDR
@@ -158,9 +158,9 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 			return nil, fmt.Errorf("vsock address must be in the format cid:port")
 		}
 		portStr := strings.Split(address, ":")[1]
-		port, err := strconv.Atoi(portStr)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse vsock port: %w", err)
+		port, parseErr := strconv.ParseUint(portStr, 10, 32)
+		if parseErr != nil {
+			return nil, fmt.Errorf("failed to parse vsock port: %w", parseErr)
 		}
 		listener, err = vsock.Listen(uint32(port), nil)
 	default:
@@ -172,7 +172,7 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 
 	server.listener = listener
 
-	log.Info().Str("mac", host.MAC).Str("id", host.ID).Str("hostname", host.Hostname).Msg("host")
+	log.Ctx(ctx).Info().Str("mac", host.MAC).Str("id", host.ID).Str("hostname", host.Hostname).Msg("host")
 
 	return server, err
 }
@@ -180,6 +180,9 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 // Listens on a unix socket, creating its directory if needed. A daemon that was killed
 // leaves its socket file behind, which would fail the bind, so it is removed first,
 // unless another daemon is still serving on it.
+//
+// SECURITY: the socket is for root alone, as whoever can call the daemon has root's rights. A user does
+// what is theirs without it (--no-server).
 func listenUnix(address string) (net.Listener, error) {
 	err := os.MkdirAll(filepath.Dir(address), 0o755)
 	if err != nil {
@@ -218,7 +221,7 @@ func listenUnix(address string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = os.Chmod(address, config.DEFAULT_SOCK_PERMS)
+	err = os.Chmod(address, 0o600)
 	if err != nil {
 		listener.Close()
 		return nil, err
@@ -242,7 +245,7 @@ func (s *Server) Launch(ctx context.Context) (err error) {
 	}()
 
 	s.healthServer.Resume()
-	log.Info().Str("address", s.listener.Addr().String()).Msg("server listening")
+	log.Ctx(ctx).Info().Str("address", s.listener.Addr().String()).Msg("server listening")
 
 	<-lifetime.Done()
 	err = lifetime.Err()

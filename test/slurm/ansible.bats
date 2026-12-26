@@ -170,7 +170,7 @@ LOGIN_01="slurm-login-01"
 @test "Roles: cedana-slurm setup --node-role bogus is rejected" {
     run docker exec "$LOGIN_01" cedana-slurm setup --node-role bogus
     [ "$status" -ne 0 ]
-    [[ "$output" == *invalid* ]] || [[ "$output" == *"controller"* ]]
+    [[ "$output" == *invalid* ]]
 }
 
 @test "Roles: cedana-slurm setup with no --node-role is rejected" {
@@ -189,7 +189,7 @@ LOGIN_01="slurm-login-01"
     [ "$status" -eq 0 ]
     [[ "$output" == *"set up (login)"* ]]
     # cedana-slurm-task's local copy is for workers only
-    run docker exec "$LOGIN_01" test -e /usr/libexec/cedana
+    run docker exec "$LOGIN_01" test -e /usr/libexec/cedana/cedana-slurm-task
     [ "$status" -ne 0 ]
 }
 
@@ -211,9 +211,9 @@ LOGIN_01="slurm-login-01"
     done
 }
 
-@test "Ansible: cedana-slurm installed in /usr/bin on controller and compute" {
+@test "Ansible: cedana-slurm binary present on controller and compute" {
     for c in "$CONTROLLER" "$COMPUTE_01"; do
-        run docker exec "$c" test -x /usr/bin/cedana-slurm
+        run docker exec "$c" test -x /usr/local/bin/cedana-slurm
         [ "$status" -eq 0 ]
     done
 }
@@ -232,11 +232,6 @@ LOGIN_01="slurm-login-01"
     done
 }
 
-@test "Ansible: login has no cedana-slurm in /usr/bin" {
-    run docker exec "$LOGIN_01" test -x /usr/bin/cedana-slurm
-    [ "$status" -ne 0 ]
-}
-
 ##############################
 # Cedana daemon
 ##############################
@@ -248,10 +243,10 @@ LOGIN_01="slurm-login-01"
     done
 }
 
-@test "Ansible: cedana daemon socket exists on controller and compute" {
+@test "Ansible: only root can open the cedana daemon's socket" {
     for c in "$CONTROLLER" "$COMPUTE_01"; do
-        run docker exec "$c" test -S /run/cedana.sock
-        [ "$status" -eq 0 ]
+        run docker exec "$c" stat -c '%F %a %U' /run/cedana.sock
+        [ "$output" = "socket 600 root" ]
     done
 }
 
@@ -271,9 +266,9 @@ LOGIN_01="slurm-login-01"
     done
 }
 
-@test "Ansible: spank_cedana.so in the SLURM plugin dir on controller and compute" {
-    for c in "$CONTROLLER" "$COMPUTE_01"; do
-        run docker exec "$c" test -f /usr/lib/slurm/spank_cedana.so
+@test "Ansible: spank_cedana.so on every node's own disk" {
+    for c in "$CONTROLLER" "$COMPUTE_01" "$LOGIN_01"; do
+        run docker exec "$c" test -f /usr/libexec/cedana/spank_cedana.so
         [ "$status" -eq 0 ]
     done
 }

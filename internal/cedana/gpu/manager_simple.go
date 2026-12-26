@@ -2,14 +2,16 @@ package gpu
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"sync"
+	"time"
 
 	"buf.build/gen/go/cedana/cedana-gpu/protocolbuffers/go/gpu"
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/criu"
-	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/rs/zerolog/log"
@@ -75,7 +77,7 @@ func (m *ManagerSimple) Attach(ctx context.Context, pid <-chan uint32) (id strin
 	// Check if GPU plugin is installed
 	var gpuPlugin *plugins.Plugin
 	if gpuPlugin = m.plugins.Get("gpu"); !gpuPlugin.IsInstalled() {
-		return "", fmt.Errorf("Please install the GPU plugin to use GPU support")
+		return "", fmt.Errorf("please install the GPU plugin to use GPU support")
 	}
 	binary := gpuPlugin.BinaryPaths()[0]
 
@@ -83,6 +85,7 @@ func (m *ManagerSimple) Attach(ctx context.Context, pid <-chan uint32) (id strin
 		return "", err
 	}
 
+	start := time.Now()
 	controller := m.controllers.Book()
 
 	if controller == nil {
@@ -91,6 +94,7 @@ func (m *ManagerSimple) Attach(ctx context.Context, pid <-chan uint32) (id strin
 			return "", err
 		}
 	}
+	beginOperation(ctx, controller.ID, start)
 
 	m.wg.Go(func() {
 		ok := false
@@ -101,21 +105,21 @@ func (m *ManagerSimple) Attach(ctx context.Context, pid <-chan uint32) (id strin
 
 		if ok {
 			var minors []int
-			if allocated, set := ctx.Value(keys.GPU_RUN_DEVICE_MINORS_CONTEXT_KEY).(*[]int); set {
+			if allocated, set := ctx.Value(RUN_DEVICE_MINORS_CONTEXT_KEY).(*[]int); set {
 				minors = *allocated
 			}
 			err = controller.Attach(context.WithoutCancel(ctx), controller.AttachedPID, minors...)
 			if err != nil {
-				log.Debug().Err(err).Str("ID", controller.ID).Uint32("PID", controller.AttachedPID).Msg("failed to forcefully attach GPU controller (FORCE_ATTACH is true)")
+				log.Ctx(ctx).Debug().Err(err).Str("ID", controller.ID).Uint32("PID", controller.AttachedPID).Msg("failed to forcefully attach GPU controller (FORCE_ATTACH is true)")
 				ok = false
 			}
 		}
 
 		if !ok {
-			log.Debug().Str("ID", controller.ID).Msg("GPU attach cancelled")
+			log.Ctx(ctx).Debug().Str("ID", controller.ID).Msg("GPU attach cancelled")
 			m.controllers.Terminate(context.WithoutCancel(ctx), controller.ID)
 		} else {
-			log.Debug().Str("ID", controller.ID).Uint32("PID", controller.AttachedPID).Msg("attached GPU controller to process")
+			log.Ctx(ctx).Debug().Str("ID", controller.ID).Uint32("PID", controller.AttachedPID).Msg("attached GPU controller to process")
 			controller.Booking.Unlock()
 		}
 	})
@@ -128,8 +132,16 @@ func (m *ManagerSimple) Detach(ctx context.Context, pid uint32) error {
 	if controller == nil {
 		return fmt.Errorf("no GPU controller found attached to PID %d", pid)
 	}
-	if acquired, _ := controller.Booking.TryLock(); !acquired {
-		return fmt.Errorf("GPU controller attached to PID %d is busy", pid)
+	// The one who started the controller and the one who dumped its process may both do this. A daemon also
+	// does it as it stops, when its context is over.
+	waitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), TERMINATE_TIMEOUT)
+	defer cancel()
+	_, err := controller.Booking.TryLockContext(waitCtx, 100*time.Millisecond)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // the other did
+	}
+	if err != nil {
+		return fmt.Errorf("GPU controller attached to PID %d is busy: %w", pid, err)
 	}
 	m.controllers.Terminate(ctx, controller.ID)
 	return nil
@@ -147,6 +159,15 @@ func (m *ManagerSimple) GetID(pid uint32) string {
 	return controller.ID
 }
 
+func (m *ManagerSimple) Release(pid uint32) (version string, format uint32) {
+	controller := m.controllers.Find(pid)
+	if controller == nil || !controller.replaced() {
+		return "", 0
+	}
+	format, _ = plugins.BinaryFormat(controller.binary())
+	return plugins.BinaryVersion(controller.binary()), format
+}
+
 func (m *ManagerSimple) Sync(ctx context.Context) error {
 	done, err := m.waitOrStartSync(ctx)
 	if err != nil || done == nil {
@@ -157,7 +178,10 @@ func (m *ManagerSimple) Sync(ctx context.Context) error {
 	return m.controllers.Sync(ctx)
 }
 
-func (m *ManagerSimple) Checks() types.Checks {
+// Where the NVIDIA driver lists the node's GPUs, one entry each
+var NVIDIA_GPUS = "/proc/driver/nvidia/gpus"
+
+func (m *ManagerSimple) Checks() []types.Check {
 	check := func(ctx context.Context) []*daemon.HealthCheckComponent {
 		statusComponent := &daemon.HealthCheckComponent{Name: "status"}
 
@@ -166,6 +190,11 @@ func (m *ManagerSimple) Checks() types.Checks {
 		if gpuPlugin = m.plugins.Get("gpu"); !gpuPlugin.IsInstalled() {
 			statusComponent.Data = "missing"
 			statusComponent.Errors = append(statusComponent.Errors, "Please install the GPU plugin to use GPU support.")
+			return []*daemon.HealthCheckComponent{statusComponent}
+		}
+		// The helper installs the plugin on every node, GPU or not
+		if gpus, _ := os.ReadDir(NVIDIA_GPUS); len(gpus) == 0 {
+			statusComponent.Data = "no NVIDIA GPU on this node"
 			return []*daemon.HealthCheckComponent{statusComponent}
 		}
 		binary := gpuPlugin.BinaryPaths()[0]
@@ -178,10 +207,7 @@ func (m *ManagerSimple) Checks() types.Checks {
 		return m.controllers.Check(binary)(ctx)
 	}
 
-	return types.Checks{
-		Name: "gpu",
-		List: []types.Check{check},
-	}
+	return []types.Check{check}
 }
 
 func (m *ManagerSimple) CRIUCallback(id string) *criu.NotifyCallback {

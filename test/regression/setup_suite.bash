@@ -5,16 +5,20 @@
 source "${BATS_TEST_DIRNAME}"/../helpers/utils.bash
 source "${BATS_TEST_DIRNAME}"/../helpers/daemon.bash
 source "${BATS_TEST_DIRNAME}"/../helpers/containerd.bash
-source "${BATS_TEST_DIRNAME}"/../helpers/metrics.bash
+source "${BATS_TEST_DIRNAME}"/../helpers/cloud.bash
+
+# The daemons here talk to Cedana Cloud themselves (plugins, cedana:// checkpoints), as a cluster
+# the suite enrolls and deregisters when done
+REGRESSION_CLUSTER="ci-regression-$(unix_nano)"
+export REGRESSION_CLUSTER
 
 setup_suite() {
-    check_env CEDANA_URL
-    check_env CEDANA_AUTH_TOKEN
-
-    info_log "====================================="
-    info_log "Logs for this host can be viewed at:"
-    info log_url_host "$CEDANA_URL"
-    info_log "====================================="
+    check_env CEDANA_CLOUD_URL
+    check_env CEDANA_CLOUD_TOKEN_URL
+    check_env CEDANA_CLOUD_CLIENT_ID
+    check_env CEDANA_CLOUD_CLIENT_SECRET
+    cloud_forget_stale
+    cloud_enroll "$REGRESSION_CLUSTER" || return 1
 
     if command -v nvidia-ctk &>/dev/null && [ -f /.dockerenv  ]; then
         nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml
@@ -29,7 +33,22 @@ setup_suite() {
 teardown_suite() {
     stop_containerd
 
-    check_gpu_shm_leaks
+    cloud_deregister "$REGRESSION_CLUSTER"
+
+    local status=0
+    check_daemon_crashes || status=1
+    check_gpu_shm_leaks || status=1
+    return "$status"
+}
+
+# A daemon that crashed fails the suite, also when the test that saw it passed as it was tried again
+check_daemon_crashes() {
+    local log crashed=0
+    for log in $(grep -lE '^(panic: |fatal error: )' /tmp/cedana-daemon-*.log 2>/dev/null); do
+        report_warning "A daemon crashed ($log)" "$(show_daemon_crash "$log" | head -n 40)"
+        crashed=1
+    done
+    return "$crashed"
 }
 
 # GPU controllers' shared memory (/dev/shm/cedana-gpu.*), sized in GiBs. Each must be gone
@@ -54,6 +73,7 @@ check_gpu_shm_leaks() {
         detail+="/dev/shm/$segment ($(du -h --apparent-size "/dev/shm/$segment" 2>/dev/null | cut -f1)), held by: $(fuser "/dev/shm/$segment" 2>/dev/null || echo none)"$'\n'
         # Which daemon (so test) spawned its controller, and the controller's last words
         id=${segment#cedana-gpu.}
+        id=${id%%.*} # the controller's id, also for its .booking and .misc files
         for log in $(grep -l "ID=$id" /tmp/cedana-daemon-*.log 2>/dev/null); do
             detail+="  spawned by the daemon logging to $log:"$'\n'
             detail+=$(grep -E "ID=$id|JID=" "$log" | grep -E "ID=$id|managing job|job exited" | tail -n 8 | sed 's/^/    /')$'\n'

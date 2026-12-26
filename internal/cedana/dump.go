@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"google.golang.org/grpc/codes"
@@ -21,6 +22,7 @@ import (
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
 
@@ -36,6 +38,7 @@ func (s *Server) Dump(ctx context.Context, req *daemon.DumpReq) (*daemon.DumpRes
 		validation.ValidateDumpRequest,
 		criu.SeizeTogetherForDump,
 
+		gpu.HashFiles[daemon.DumpReq, daemon.DumpResp],
 		pluginDumpStorage,    // detects and plugs in the storage to use
 		pluginDumpMiddleware, // middleware from plugins
 
@@ -68,11 +71,10 @@ func (s *Server) Dump(ctx context.Context, req *daemon.DumpReq) (*daemon.DumpRes
 
 	_, err := dump(ctx, opts, resp, req)
 	if err != nil {
-		log.Error().Err(err).Str("type", req.Type).Msg("dump failed")
-		return nil, err
+		return nil, err // the gRPC logger logs it
 	}
 
-	log.Info().Strs("paths", resp.Paths).Str("type", req.Type).Msg("dump successful")
+	log.Ctx(ctx).Info().Strs("paths", resp.Paths).Str("type", req.Type).Msg("dump successful")
 	for _, path := range resp.Paths {
 		resp.Messages = append(resp.Messages, "Dumped to "+path)
 	}
@@ -88,6 +90,7 @@ func (s *Cedana) Dump(req *daemon.DumpReq) (*daemon.DumpResp, error) {
 		defaults.FillMissingDumpDefaults,
 		validation.ValidateDumpRequest,
 
+		gpu.HashFiles[daemon.DumpReq, daemon.DumpResp],
 		pluginDumpStorage,    // detects and plugs in the storage to use
 		pluginDumpMiddleware, // middleware from plugins
 
@@ -143,6 +146,7 @@ func pluginDumpMiddleware(next types.Dump) types.Dump {
 				middleware,
 				process.SetPIDForDump,
 				process.DetectShellJobForDump,
+				filesystem.DumpForUser,
 			)
 		default:
 			// Insert plugin-specific middleware
@@ -169,6 +173,7 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 		dir := req.GetDir()
 
 		var storage io.Storage = &filesystem.Storage{}
+		tier := filesystem.Tier(dir)
 
 		if strings.Contains(dir, "://") {
 			pluginName := fmt.Sprintf("storage/%s", strings.Split(dir, "://")[0])
@@ -182,9 +187,19 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 			if err != nil {
 				return nil, status.Error(codes.Unavailable, err.Error())
 			}
+			// A plugin that does not declare its tier is taken to be on this machine alone.
+			tier = ""
+			if err := features.StorageTier.IfAvailable(func(_ string, declared string) error {
+				tier = declared
+				return nil
+			}, pluginName); err != nil {
+				log.Ctx(ctx).Debug().Err(err).Str("plugin", pluginName).Msg("storage plugin declares no tier")
+			}
 		}
+		resp.StorageTier = tier
 
-		opts.Storage = storage
+		measured := io.Measure(storage)
+		opts.Storage = measured
 
 		streams := req.Streams
 		if streams == 0 {
@@ -195,15 +210,64 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 			return nil, status.Error(codes.InvalidArgument, "A minimum of 2 streams are required for streaming. Specify 0 to disable streaming.")
 		}
 
-		filesystem := filesystem.DumpFilesystem
+		dumpFilesystem := filesystem.DumpFilesystem
 		if streams > 1 {
 			if config.Global.Checkpoint.SigningKey != "" {
-				log.Warn().Msg("streamed checkpoints are not signed, checkpoint.signing_key is ignored for this dump")
+				log.Ctx(ctx).Warn().Msg("streamed checkpoints are not signed, checkpoint.signing_key is ignored for this dump")
 			}
-			filesystem = streamer.DumpFilesystem(streams)
+			dumpFilesystem = streamer.DumpFilesystem(streams)
 		}
 
-		return next.With(filesystem)(ctx, opts, resp, req)
+		stored := &types.Stored{Parts: map[string]*daemon.Part{}}
+		opts.Stored = stored
+		paths := len(resp.Paths)
+
+		code, err = next.With(dumpFilesystem)(ctx, opts, resp, req)
+		if err != nil || req.Action != daemon.DumpAction_DUMP || len(resp.Paths) == paths {
+			return code, err
+		}
+
+		// The manifest goes in last, so that a dump with one is known to be complete.
+		writeManifest := func(ctx context.Context) error {
+			installed, err := opts.Plugins.List(false)
+			if err != nil {
+				return err
+			}
+			path := resp.Paths[paths]
+			err = manifest.Write(ctx, storage, manifest.New(req, resp, path, stored.Size, stored.Parts, installed))
+			if err != nil {
+				return err
+			}
+			filesystem.GiveToUser(ctx, manifest.Path(path), stored, resp)
+			return nil
+		}
+
+		// An async dump returns before storage is done, so it reports no storage metrics: the
+		// operation has ended by then, and the scan that later finds the manifest updates only
+		// the checkpoint.
+		if stored.Done != nil {
+			manifestCtx := context.WithoutCancel(ctx)
+			opts.WG.Go(func() {
+				if <-stored.Done != nil {
+					return // already logged; the dump stays without a manifest
+				}
+				if err := writeManifest(manifestCtx); err != nil {
+					log.Ctx(ctx).Error().Err(err).Str("path", resp.Paths[paths]).Msg("failed to write dump manifest")
+				}
+			})
+			return code, nil
+		}
+
+		resp.StorageMetrics = measured.Report(ctx, stored.Size)
+
+		start := time.Now()
+		err = writeManifest(ctx)
+		profiling.AddStep(ctx, "manifest write", start, 0, err)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "failed to write dump manifest: %v", err)
+		}
+
+		return code, nil
 	}
 }
 

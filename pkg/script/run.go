@@ -36,7 +36,7 @@ func runScript(ctx context.Context, script string) error {
 
 	logger := log.Ctx(ctx)
 
-	if logger.GetLevel() == zerolog.Disabled {
+	if logger == zerolog.DefaultContextLogger || logger.GetLevel() == zerolog.Disabled { // none given
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 	} else {

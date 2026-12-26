@@ -3,7 +3,6 @@ package client
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -45,10 +44,7 @@ func newCreateOpts(opts types.Opts, details *podman.Podman, runtime string) (*Cr
 	}
 	ociRuntime := plugin.BinaryPaths()[0]
 
-	cfg := config.Global
-	cfg.Profiling.Enabled = false // NOTE: inner cedana shares the container's stdio, so would print profiling data into it
-
-	configJson, err := json.Marshal(cfg)
+	configJson, err := config.WithoutCredentials()
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to marshal config: %v", err)
 	}

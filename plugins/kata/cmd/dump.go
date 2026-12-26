@@ -12,7 +12,7 @@ import (
 )
 
 func init() {
-	DumpCmd.Flags().StringP(kata_flags.DirFlag.Full, kata_flags.DirFlag.Short, "", "socket path for full vm snapshot")
+	DumpCmd.Flags().StringP(kata_flags.DirFlag.Full, kata_flags.DirFlag.Short, "", "directory to dump into")
 	DumpCmd.MarkFlagRequired(kata_flags.DirFlag.Full)
 
 	DumpCmd.Flags().StringP(kata_flags.VmTypeFlag.Full, kata_flags.VmTypeFlag.Short, "cloud-hypervisor", "vm type for full vm snapshot")

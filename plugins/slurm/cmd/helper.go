@@ -20,10 +20,9 @@ import (
 )
 
 const (
-	slurmNodeRoleEnv        = "CEDANA_SLURM_NODE_ROLE"
-	slurmNodeRoleController = "controller"
-	slurmNodeRoleWorker     = "worker"
-	slurmNodeRoleLogin      = "login"
+	slurmNodeRoleEnv    = "CEDANA_SLURM_NODE_ROLE"
+	slurmNodeRoleWorker = "worker"
+	slurmNodeRoleLogin  = "login"
 )
 
 var (
@@ -33,9 +32,9 @@ var (
 
 func init() {
 	setupCmd.Flags().StringVar(&setupNodeRole, "node-role", "",
-		"SLURM node role: controller, worker or login")
+		"SLURM node role: worker or login")
 	destroyCmd.Flags().StringVar(&destroyNodeRole, "node-role", "",
-		"SLURM node role: controller, worker or login")
+		"SLURM node role: worker or login")
 
 	HelperCmd.AddCommand(setupCmd)
 	HelperCmd.AddCommand(destroyCmd)
@@ -101,20 +100,8 @@ var destroyCmd = &cobra.Command{
 	Use:   "destroy",
 	Short: "Destroy and cleanup cedana on host",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		ctx, cancel := context.WithCancel(cmd.Context())
-		wg := &sync.WaitGroup{}
-
-		defer func() {
-			cancel()
-			wg.Wait()
-		}()
-
-		if config.Global.Metrics {
-			metrics.Init(ctx, wg, "cedana-helper", version.Version)
-		}
-
 		err := script.Run(
-			log.With().Str("operation", "destroy").Logger().Level(zerolog.DebugLevel).WithContext(ctx),
+			log.With().Str("operation", "destroy").Logger().Level(zerolog.DebugLevel).WithContext(cmd.Context()),
 			scripts.ResetService,
 			slurmscripts.Uninstall,
 		)
@@ -135,21 +122,19 @@ func resolveSlurmNodeRole(flagValue string) (string, error) {
 	}
 	if role == "" {
 		return "", fmt.Errorf(
-			"SLURM node role is required: pass --node-role %q, %q or %q, or set %s",
-			slurmNodeRoleController, slurmNodeRoleWorker, slurmNodeRoleLogin, slurmNodeRoleEnv,
+			"SLURM node role is required: pass --node-role %q or %q, or set %s",
+			slurmNodeRoleWorker, slurmNodeRoleLogin, slurmNodeRoleEnv,
 		)
 	}
 	switch strings.ToLower(role) {
-	case slurmNodeRoleController:
-		return slurmNodeRoleController, nil
 	case slurmNodeRoleWorker, "compute":
 		return slurmNodeRoleWorker, nil
 	case slurmNodeRoleLogin:
 		return slurmNodeRoleLogin, nil
 	default:
 		return "", fmt.Errorf(
-			"invalid --node-role %q: must be one of %q, %q or %q",
-			role, slurmNodeRoleController, slurmNodeRoleWorker, slurmNodeRoleLogin,
+			"invalid --node-role %q: must be %q or %q",
+			role, slurmNodeRoleWorker, slurmNodeRoleLogin,
 		)
 	}
 }

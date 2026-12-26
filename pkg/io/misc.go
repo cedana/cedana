@@ -2,8 +2,10 @@ package io
 
 import (
 	"archive/tar"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,10 +30,11 @@ func Tar(src string, dst io.Writer, compression string, isFuse bool) (err error)
 	if err != nil {
 		return err
 	}
-	defer writer.Close()
+	// Closing writes what is still buffered, so its error is the write's
+	defer func() { err = errors.Join(err, writer.Close()) }()
 
 	tarWriter := tar.NewWriter(writer)
-	defer tarWriter.Close()
+	defer func() { err = errors.Join(err, tarWriter.Close()) }()
 
 	err = filepath.Walk(src, func(file string, fi os.FileInfo, err error) error {
 		if err != nil {
@@ -189,7 +192,7 @@ func OpenTarEntry(src io.Reader, compression string, name string) (io.Reader, er
 	for {
 		header, err := tarReader.Next()
 		if err == io.EOF {
-			return nil, fmt.Errorf("entry %q not found in tarball", name)
+			return nil, fmt.Errorf("entry %q in tarball: %w", name, fs.ErrNotExist)
 		}
 		if err != nil {
 			return nil, err
@@ -207,9 +210,8 @@ func WriteTo(src *os.File, dst io.Writer, compression string) (n int64, err erro
 	if err != nil {
 		return 0, err
 	}
-	defer writer.Close()
-
-	return src.WriteTo(writer)
+	n, err = src.WriteTo(writer)
+	return n, errors.Join(err, writer.Close()) // writes what is left to compress
 }
 
 // ReadFrom reads the contents of the src and writes it to the provided target.

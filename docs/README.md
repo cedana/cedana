@@ -64,7 +64,7 @@ personal_hopper9  process  32646  halted  no   2 seconds ago  644 KiB
 cedana restore job --attach personal_hopper9
 ```
 
-For specific usage, check out the [guides](./#guides). For information on architecture or to get started with contributing, check out the [developer guides](./#developer-guides).
+For specific usage, check out the [guides](guides/basics.md). For information on architecture or to get started with contributing, check out the [developer guides](./#developer-guides).
 
 {% hint style="info" %}
 For all available CLI options, see [CLI reference](references/cli/cedana.md). Directly interacting with daemon is also possible through gRPC, see [API reference](references/api.md).
@@ -95,7 +95,6 @@ For all available CLI options, see [CLI reference](references/cli/cedana.md). Di
 ### Storage
 
 - [Amazon S3](guides/storage/s3.md)
-- [Google Cloud Storage](guides/storage/gcs.md)
 - [Cedana Storage](guides/storage/cedana.md)
 - [Cedana Storage Express](guides/storage/csx.md)
 

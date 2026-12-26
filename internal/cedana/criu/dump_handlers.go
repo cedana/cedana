@@ -32,7 +32,7 @@ func Dump(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daem
 		return nil, status.Errorf(codes.Internal, "failed to get CRIU version: %v", err)
 	}
 
-	log := log.With().Str("plugin", "CRIU").Int("version", version).Str("operation", "dump").Uint32("PID", resp.State.PID).Logger()
+	log := log.Ctx(ctx).With().Str("plugin", "CRIU").Int("version", version).Str("operation", "dump").Uint32("PID", resp.State.PID).Logger()
 
 	criuOpts := req.GetCriu()
 
@@ -42,17 +42,6 @@ func Dump(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daem
 	criuOpts.LogToStderr = proto.Bool(false)
 	criuOpts.GhostLimit = proto.Uint64(math.MaxUint64)
 	criuOpts.Pid = proto.Int32(int32(resp.GetState().GetPID()))
-
-	// Change ownership of the dump directory
-	uids := resp.GetState().GetUIDs()
-	gids := resp.GetState().GetGIDs()
-	if len(uids) == 0 || len(gids) == 0 {
-		return nil, status.Error(codes.Internal, "missing UIDs/GIDs in process state")
-	}
-	err = utils.ChownAll(criuOpts.GetImagesDir(), int(uids[0]), int(gids[0]))
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to change ownership of dump directory: %v", err)
-	}
 
 	log.Info().Msg("CRIU dump starting")
 	log.Debug().Interface("opts", criuOpts).Msg("CRIU dump options")
@@ -68,13 +57,6 @@ func Dump(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daem
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed CRIU dump: %v", err)
 	}
-
-	// A signed checkpoint was given to root when it was signed, and stays root's
-	if config.Global.Checkpoint.SigningKey == "" {
-		utils.ChownAll(criuOpts.GetImagesDir(), int(uids[0]), int(gids[0]))
-	}
-
-	log.Info().Msg("CRIU dump complete")
 
 	return channel.Broadcaster(utils.WaitForPidCtx(opts.Lifetime, resp.State.PID)), nil
 }

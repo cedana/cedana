@@ -75,7 +75,7 @@ var DumpCmd = &cobra.Command{
 		if noServer, _ := cmd.Flags().GetBool(flags.NoServerFlag.Full); noServer {
 			removeTempDir, err := slurm_utils.UseOwnTempDir(0o711)
 			if err != nil {
-				return fmt.Errorf("Error creating working directory: %v", err)
+				return fmt.Errorf("failed to create working directory: %v", err)
 			}
 			cobra.OnFinalize(removeTempDir)
 		}

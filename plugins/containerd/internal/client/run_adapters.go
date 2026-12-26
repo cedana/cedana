@@ -2,8 +2,6 @@ package client
 
 import (
 	"context"
-	"fmt"
-	"os"
 	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
@@ -12,7 +10,6 @@ import (
 	containerd_keys "github.com/cedana/cedana/plugins/containerd/pkg/keys"
 	containerd_utils "github.com/cedana/cedana/plugins/containerd/pkg/utils"
 	"github.com/containerd/containerd"
-	"github.com/containerd/containerd/api/types/runc/options"
 	"github.com/containerd/containerd/contrib/nvidia"
 	"github.com/containerd/containerd/oci"
 	"github.com/opencontainers/runtime-spec/specs-go"
@@ -44,8 +41,8 @@ func CreateContainer(next types.Run) types.Run {
 			}
 
 			// Ensure the image is unpacked for the snapshotter in use
-			unpacked, err := image.IsUnpacked(ctx, details.Snapshotter)
-			if err != nil {
+			var unpacked bool // here and below not with :=, or what is deferred would not see that next failed
+			if unpacked, err = image.IsUnpacked(ctx, details.Snapshotter); err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to check if image is unpacked: %v", err)
 			}
 			if !unpacked {
@@ -75,37 +72,12 @@ func CreateContainer(next types.Run) types.Run {
 				)
 			}
 
-			var configJson []byte
-			var executablePath string
-
-			configJson, err = shimConfig()
-			if err != nil {
-				return nil, status.Errorf(codes.Internal, "failed to marshal config: %v", err)
+			var annotations oci.SpecOpts
+			var withRuntime containerd.NewContainerOpts
+			if annotations, withRuntime, err = withOCIRuntime(opts, containerd_utils.PluginForRuntime(client.Runtime()), nil); err != nil {
+				return nil, err
 			}
-
-			executablePath, err = os.Executable()
-			if err != nil {
-				return nil, status.Errorf(codes.Internal, "failed to get executable path: %v", err)
-			}
-
-			envVars := []string{
-				"CEDANA_CONFIG=" + string(configJson),      // For the shim to call cedana with the current config
-				"CEDANA_EXECUTABLE_PATH=" + executablePath, // For the shim to call cedana
-			}
-			specOpts = append(specOpts, oci.WithEnv(envVars))
-
-			runtime := client.Runtime()
-			pluginName := fmt.Sprintf("containerd/runtime-%s", containerd_utils.PluginForRuntime(runtime))
-
-			// Check if the appropriate containerd runtime is installed
-
-			plugin := opts.Plugins.Getf(pluginName)
-			if !plugin.IsInstalled() {
-				return nil, status.Errorf(codes.FailedPrecondition, "please install the %s plugin to run this container", pluginName)
-			}
-			newRuntime := plugin.BinaryPaths()[0]
-
-			log.Debug().Str("current_runtime", runtime).Str("plugin", pluginName).Str("new_runtime", newRuntime).Msg("using cedana containerd runtime for run")
+			specOpts = append(specOpts, annotations)
 
 			container, err = client.NewContainer(
 				ctx,
@@ -116,7 +88,7 @@ func CreateContainer(next types.Run) types.Run {
 				containerd.WithSnapshotter(details.Snapshotter),
 				containerd.WithNewSnapshot(details.ID, image),
 				containerd.WithNewSpec(specOpts...),
-				containerd.WithRuntime(newRuntime, &options.Options{}),
+				withRuntime,
 			)
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to create container for run: %v", err)
@@ -127,7 +99,7 @@ func CreateContainer(next types.Run) types.Run {
 				}
 			}()
 
-			log.Debug().Str("id", container.ID()).Msg("created container for run")
+			log.Ctx(ctx).Debug().Str("id", container.ID()).Msg("created container for run")
 
 		case daemon.RunAction_MANAGE_EXISTING:
 
@@ -149,7 +121,7 @@ func CreateContainer(next types.Run) types.Run {
 					if err == nil {
 						break loop
 					}
-					log.Trace().Str("id", details.ID).Msg("waiting for upcoming container to start managing")
+					log.Ctx(ctx).Trace().Str("id", details.ID).Msg("waiting for upcoming container to start managing")
 				case <-time.After(waitForManageUpcomingTimeout):
 					return nil, status.Errorf(codes.DeadlineExceeded, "timed out waiting for upcoming container %s", details.ID)
 				}

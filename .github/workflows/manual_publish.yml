@@ -28,16 +28,16 @@ on:
         description: "Publish to GitHub releases"
         required: false
         default: false
-      propagator:
+      registry:
         type: boolean
-        description: "Publish to propagator"
+        description: "Publish to Cedana Cloud's registry"
         required: false
         default: false
-      propagator_repo:
-        type: string
-        description: "Propagator repository to publish to"
-        required: false
-        default: cedana-alpha
+      registry_build:
+        type: choice
+        description: "Registry channel to publish to"
+        options: [alpha, release]
+        default: alpha
       dockerhub:
         type: boolean
         description: "Publish images to DockerHub"
@@ -74,8 +74,8 @@ jobs:
     secrets: inherit
     with:
       github: ${{ inputs.github }}
-      propagator: ${{ inputs.propagator }}
-      propagator_repo: ${{ inputs.propagator_repo }}
+      registry: ${{ inputs.registry }}
+      registry_build: ${{ inputs.registry_build }}
       dockerhub: ${{ inputs.dockerhub }}
       dockerhub_latest: ${{ inputs.dockerhub_latest }}
       post_summary: ${{ inputs.post_summary }}

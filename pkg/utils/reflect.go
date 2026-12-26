@@ -53,14 +53,6 @@ func SimplifyFuncName(f string) (category string, name string) {
 	return category, name
 }
 
-func IsCallerSameAsUs(caller string) bool {
-	pc, _, _, ok := runtime.Caller(1)
-	if !ok {
-		return false
-	}
-	return FunctionName(pc) == caller
-}
-
 // GetValue returns the value of the field with the given name.
 // If the field does not exist, or is not set, the zero value for the field
 // type will be returned. Nested fields can be specified by separating them
@@ -109,28 +101,6 @@ func GetTag(i any, field string, tag string) string {
 		t = f.Type
 	}
 	return strings.Join(vals, ".")
-}
-
-// ListFields returns a list of field names for the given struct.
-// If a tag is specified, it will use the tag value instead of the field name.
-func ListFields(i any, tag ...string) []string {
-	t := reflect.TypeOf(i)
-	if t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	if t.Kind() != reflect.Struct {
-		return nil
-	}
-	fields := make([]string, t.NumField())
-	for i := 0; i < t.NumField(); i++ {
-		field := t.Field(i)
-		if len(tag) > 0 {
-			fields[i] = field.Tag.Get(tag[0])
-		} else {
-			fields[i] = field.Name
-		}
-	}
-	return fields
 }
 
 // LeavesList returns a list of field names for the given struct

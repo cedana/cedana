@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/cedana/cedana/pkg/config"
+	"github.com/mattn/go-isatty"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/rs/zerolog/pkgerrors"
@@ -17,7 +18,8 @@ const (
 	LOG_TIME_FORMAT             = time.TimeOnly
 	LOG_CALLER_SKIP             = 3 // stack frame depth
 
-	SERVICE_FIELD = "service.name" // Logs another service's lines as that service, e.g. cedana-gpu
+	SERVICE_FIELD = "service.name" // Logs another service's lines as that service, e.g. a plugin's controller
+	TIME_FIELD    = "logged.at"    // When that service wrote the line, if it says
 )
 
 var (
@@ -27,6 +29,8 @@ var (
 		Out:          os.Stdout,
 		TimeFormat:   LOG_TIME_FORMAT,
 		TimeLocation: time.Local,
+		// No color codes where the logs go to a file or pipe, such as kubectl logs
+		NoColor: !isatty.IsTerminal(os.Stdout.Fd()),
 	}
 )
 
@@ -47,7 +51,7 @@ func (h LineInfoHook) Run(e *zerolog.Event, l zerolog.Level, msg string) {
 }
 
 // Unfiltered returns the logger without the daemon's log level, for logs of programs
-// with their own log level (CRIU, streamer, GPU), whose details we log at trace.
+// with their own log level (CRIU, plugins' processes), whose details we log at trace.
 // Stays off if logging is disabled.
 func Unfiltered(logger zerolog.Logger) zerolog.Logger {
 	if Level == zerolog.Disabled {
@@ -58,6 +62,7 @@ func Unfiltered(logger zerolog.Logger) zerolog.Logger {
 
 func init() {
 	zerolog.ErrorStackMarshaler = pkgerrors.MarshalStack
+	zerolog.DefaultContextLogger = &log.Logger // log.Ctx is the process's logger for a context without its own
 	Init(io.Discard)
 }
 
@@ -81,10 +86,6 @@ func Add(writer io.Writer) {
 		With().
 		Timestamp().
 		Logger().Hook(LineInfoHook{})
-}
-
-func Get() *zerolog.Logger {
-	return &log.Logger
 }
 
 func SetLevel(level string) {

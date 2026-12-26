@@ -2,14 +2,49 @@ package streamer
 
 import (
 	"context"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/internal/cedana/filesystem"
+	cedana_io "github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/spf13/afero"
 )
+
+func TestLongSocketDir(t *testing.T) {
+	path := filepath.Join(t.TempDir(), strings.Repeat("a", 120))
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	for _, name := range []string{CAPTURE_SOCK, SERVE_SOCK} {
+		addr := filepath.Join(socketDir(dir), name)
+		l, err := net.Listen("unix", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(path, name)); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := net.Dial("unix", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+		l.Close()
+	}
+}
 
 func TestGlob(t *testing.T) {
 	streamerBinary := "/usr/local/bin/cedana-image-streamer"
@@ -30,7 +65,7 @@ func TestGlob(t *testing.T) {
 
 	ctx := context.Background()
 	storage := &filesystem.Storage{}
-	streams := int32(2)
+	images := imgPaths(shardDir, []string{"img-0", "img-1"})
 
 	t.Log("Phase 1: Capture - writing files to streamer")
 	dumpFs, waitDump, err := NewStreamingFs(
@@ -38,10 +73,8 @@ func TestGlob(t *testing.T) {
 		streamerBinary,
 		captureDir,
 		storage,
-		shardDir,
-		streams,
+		images,
 		WRITE_ONLY,
-		"none",
 	)
 	if err != nil {
 		t.Fatalf("failed to create streaming fs for dump: %v", err)
@@ -89,6 +122,9 @@ func TestGlob(t *testing.T) {
 	if totalBytes == 0 {
 		t.Fatal("No data written to shards! Dump may have failed.")
 	}
+	if n := dumpFs.written.Load(); n != int64(totalBytes) {
+		t.Errorf("the dump is said to be %d bytes, and is %d", n, totalBytes)
+	}
 
 	t.Log("Phase 2: Serve - reading files from shards and testing afero.Glob")
 	restoreFs, waitRestore, err := NewStreamingFs(
@@ -96,8 +132,7 @@ func TestGlob(t *testing.T) {
 		streamerBinary,
 		serveDir,
 		storage,
-		shardDir,
-		streams,
+		images,
 		READ_ONLY,
 	)
 	if err != nil {
@@ -210,5 +245,48 @@ func TestGlob(t *testing.T) {
 		} else {
 			t.Logf("%s: content verified", filename)
 		}
+	}
+}
+
+// unlisted is storage whose user may not list it
+type unlisted struct{ filesystem.Storage }
+
+func (*unlisted) IsDir(context.Context, string) (bool, error) {
+	return false, errors.New("may not list")
+}
+
+// A dump's images are the ones its manifest names, or in one without, those storage lists.
+func TestStreamedImages(t *testing.T) {
+	dir := t.TempDir()
+	names, err := imgNames(2, "lz4")
+	if err != nil || !slices.Equal(names, []string{"img-0.lz4", "img-1.lz4"}) {
+		t.Fatalf("names %v, %v", names, err)
+	}
+	for _, name := range append(names, "other") {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	streamed := &daemon.Manifest{Labels: map[string]string{manifest.LabelStreams: strings.Join(names, ",")}}
+	for _, c := range []struct {
+		what    string
+		storage cedana_io.Storage
+		path    string
+		m       *daemon.Manifest
+		want    []string
+	}{
+		{"named, not listed", &unlisted{}, "cedana://ci/c1", streamed, names},
+		{"named like a tarball", &unlisted{}, "cedana://ci/c1.tar.lz4", streamed, names},
+		{"a tarball, not listed", &unlisted{}, "cedana://ci/c1.tar.lz4", &daemon.Manifest{}, nil},
+		{"not named", &filesystem.Storage{}, dir, &daemon.Manifest{}, names},
+		{"names of files elsewhere", &unlisted{}, "cedana://ci/c1", &daemon.Manifest{Labels: map[string]string{manifest.LabelStreams: "../img-0,../../x"}}, []string{"img-0"}},
+	} {
+		got, err := StreamedImages(context.Background(), c.storage, c.path, c.m)
+		if err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, %v", c.what, got, err)
+		}
+	}
+	if _, err := StreamedImages(context.Background(), &unlisted{}, "cedana://ci/c1", &daemon.Manifest{}); err == nil {
+		t.Error("a dump that names none was read without being listed")
 	}
 }

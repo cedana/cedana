@@ -1,16 +1,16 @@
 # Cedana Storage
 
-Cedana Storage is a global storage for checkpoints that is backed by multiple cloud providers, providing low latency and high availability. This is the fastest way to get started with remote checkpoint/restore, as you only need to be [authenticated](../../get-started/authentication.md) with Cedana.
+Cedana Storage (`cedana://`) keeps checkpoints in Cedana Cloud's object storage, which a node is let into through its cluster's spoke, or with the machine's own login. This is the fastest way to get started with remote checkpoint/restore, as it needs no bucket or credentials of your own.
 
 {% hint style="warning" %}
-If you're using Cedana on an Amazon EKS cluster, you'll likely get higher performance using [Amazon S3](s3.md). Similarly, if you're using Cedana on a GKE cluster, you'll likely get higher performance using [Google Cloud Storage](gcs.md).
+If you're using Cedana on an Amazon EKS cluster, you'll likely get higher performance using [Amazon S3](s3.md).
 {% endhint %}
 
 ## Prerequisites
 
-1. Create an account with Cedana, to get access to the GPU plugin. See [authentication](../../get-started/authentication.md).
-2. Set the Cedana URL & authentication token in the [configuration](../../get-started/configuration.md).
-3. Install the **storage/cedana** plugin with `sudo cedana plugin install storage/cedana`.
+1. An agreement with Cedana that includes `storage` (the Cedana UI's Billing page lists what yours includes). Without it a checkpoint to `cedana://` is refused before the workload is touched, and a daemon asked directly fails as it stores the checkpoint; checkpoints already there can still be restored, listed and deleted.
+2. An enrolled Kubernetes or SLURM cluster, or [single machine](../../get-started/installation.md#a-single-machine-as-a-cluster), whose nodes get access through the spoke and need no credential configured; or a machine with `cedana` by itself, once [logged in](../../get-started/authentication.md#cedana-by-itself). The files themselves don't pass through the spoke: for each file (each part, when uploading a large one) Cedana Cloud gives the node a link that works for 15 minutes, and the node uploads or downloads it directly, so nodes need outbound HTTPS to Amazon S3. On SLURM a job is restored as its user, who gets links only to the files of a checkpoint they may restore.
+3. Install the **storage/cedana** plugin with `sudo cedana plugin install storage/cedana`, which needs `storage` in the agreement too.
 4. Ensure the daemon is running, see [installation](../../get-started/installation.md).
 5. Do a health check to ensure the plugin is ready, see [health checks](../../get-started/health.md).
 
@@ -28,7 +28,7 @@ For example, as explained in [managed checkpoint/restore](../basics.md#managed-c
 cedana dump job my-job-1 --dir cedana://my-checkpoints
 ```
 
-If you do `cedana job list`, you will see the latest checkpoint:
+If you do `cedana job checkpoints my-job-1`, you will see the latest checkpoint:
 
 ```
 ID            TIME                 SIZE     PATH
@@ -61,14 +61,13 @@ For better performance when remote checkpointing/restoring large processes/conta
 
 ## Streaming
 
-High-performance low-overhead streaming of checkpoints is also supported by the `storage/cedana` plugin. Follow instructions on [checkpoint/restore streamer](../basics.md#checkpoint-restore-streamer) to use streaming with this plugin.
+High-performance low-overhead streaming of checkpoints is also supported by the `storage/cedana` plugin. Follow instructions on [checkpoint/restore streamer](../streamer.md) to use streaming with this plugin.
 
 ## Enable by default
 
-To enable streaming by default, set the `Checkpoint.Dir` field in the [configuration](../../get-started/configuration.md) to a path that starts with `cedana://`.
+To use Cedana Storage by default, set the `checkpoint.dir` field in the [configuration](../../get-started/configuration.md) to a path that starts with `cedana://`.
 
 ## See also
 
 - [Amazon S3](s3.md)
-- [Google Cloud Storage](gcs.md)
 - [Cedana Storage Express](csx.md)

@@ -6,7 +6,9 @@ import (
 	"context"
 	dbsql "database/sql"
 	"fmt"
+	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	_ "embed"
@@ -31,6 +33,9 @@ func NewSqliteDB(ctx context.Context, path string) (*SqliteDB, error) {
 		return nil, fmt.Errorf("please provide a DB path")
 	}
 
+	if err := ownFile(path); err != nil {
+		return nil, err
+	}
 	db, err := dbsql.Open("sqlite3", path)
 	if err != nil {
 		return nil, err
@@ -44,6 +49,24 @@ func NewSqliteDB(ctx context.Context, path string) (*SqliteDB, error) {
 	return &SqliteDB{
 		queries: sql.New(db),
 	}, nil
+}
+
+// ownFile creates the database's file if there is none, for us alone to read. The daemon does as root what
+// it says of the jobs, so it takes none that another user made, as one could in /tmp.
+func ownFile(path string) error {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return fmt.Errorf("failed to open the database: %w", err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if uid := info.Sys().(*syscall.Stat_t).Uid; uid != uint32(os.Geteuid()) {
+		return fmt.Errorf("the database %s belongs to another user (UID %d): remove it, or set another path as db.path", path, uid)
+	}
+	return file.Chmod(0o600)
 }
 
 ///////////

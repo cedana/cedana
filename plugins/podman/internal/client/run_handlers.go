@@ -51,7 +51,7 @@ func Run[REQ, RESP any](ctx context.Context, opts types.Opts, resp *RESP, req *R
 		}
 	}()
 
-	log.Debug().Str("id", id).Msg("created container")
+	log.Ctx(ctx).Debug().Str("id", id).Msg("created container")
 
 	_, err = utils.Podman(ctx, "start", id)
 	if err != nil {
@@ -84,7 +84,7 @@ func Run[REQ, RESP any](ctx context.Context, opts types.Opts, resp *RESP, req *R
 		attach := exec.CommandContext(opts.Lifetime, utils.PODMAN_BINARY, "attach", "--sig-proxy=false", id)
 		attach.Stdin = opts.IO.Stdin
 		if err := attach.Start(); err != nil {
-			log.Warn().Err(err).Str("id", id).Msg("failed to attach to container stdin")
+			log.Ctx(ctx).Warn().Err(err).Str("id", id).Msg("failed to attach to container stdin")
 		} else {
 			opts.WG.Go(func() { attach.Wait() })
 		}
@@ -96,7 +96,7 @@ func Run[REQ, RESP any](ctx context.Context, opts types.Opts, resp *RESP, req *R
 		logs.Stdout = opts.IO.Stdout
 		logs.Stderr = opts.IO.Stderr
 		if err := logs.Start(); err != nil {
-			log.Warn().Err(err).Str("id", id).Msg("failed to follow container logs")
+			log.Ctx(ctx).Warn().Err(err).Str("id", id).Msg("failed to follow container logs")
 			close(logsDone)
 		} else {
 			opts.WG.Go(func() {
@@ -118,12 +118,12 @@ func Run[REQ, RESP any](ctx context.Context, opts types.Opts, resp *RESP, req *R
 		defer close(exitCode)
 		out, err := utils.Podman(opts.Lifetime, "wait", id)
 		if err != nil {
-			log.Trace().Err(err).Uint32("PID", pid).Msg("container wait")
+			log.Ctx(ctx).Trace().Err(err).Uint32("PID", pid).Msg("container wait")
 			return
 		}
 		status, err := strconv.Atoi(strings.TrimSpace(string(out)))
 		if err != nil {
-			log.Trace().Err(err).Uint32("PID", pid).Msg("container wait")
+			log.Ctx(ctx).Trace().Err(err).Uint32("PID", pid).Msg("container wait")
 			return
 		}
 		// Only once the logs are all forwarded: the exit starts the job's cleanup, which
@@ -167,7 +167,7 @@ func Manage(ctx context.Context, opts types.Opts, resp *daemon.RunResp, req *dae
 					container = containers[0]
 					break loop
 				}
-				log.Trace().Str("id", details.ID).Msg("waiting for upcoming container to start managing")
+				log.Ctx(ctx).Trace().Str("id", details.ID).Msg("waiting for upcoming container to start managing")
 			}
 		}
 	}

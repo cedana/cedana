@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -28,9 +27,7 @@ const (
 	persistJson = "persist.json"
 )
 
-type CloudHypervisorVM struct {
-	fdStore sync.Map
-}
+type CloudHypervisorVM struct{}
 
 type SnapshotRequest struct {
 	DestinationURL string `json:"destination_url"`
@@ -176,7 +173,7 @@ func (u *CloudHypervisorVM) Restore(snapshotPath, vmSocketPath string, netConfig
 		return err
 	}
 	if payloadn != len(payload) || oobn != len(oob) {
-		return fmt.Errorf("Failed to send all the request to Cloud Hypervisor. %d bytes expect to send as payload, %d bytes expect to send as oob date,  but only %d sent as payload, and %d sent as oob", len(payload), len(oob), payloadn, oobn)
+		return fmt.Errorf("failed to send all the request to Cloud Hypervisor. %d bytes expect to send as payload, %d bytes expect to send as oob date,  but only %d sent as payload, and %d sent as oob", len(payload), len(oob), payloadn, oobn)
 	}
 
 	reader := bufio.NewReader(conn)
@@ -264,9 +261,4 @@ func (u *CloudHypervisorVM) Resume(vmSocketPath string) error {
 func (u *CloudHypervisorVM) GetPID(vmSocketPath string) (uint32, error) {
 	// TODO BS unimplemented
 	return 0, nil
-}
-
-// NewUnixSocketVMSnapshot creates a new UnixSocketVMSnapshot with the given socket path
-func NewUnixSocketVMSnapshot(socketPath string) *CloudHypervisorVM {
-	return &CloudHypervisorVM{}
 }

@@ -2,21 +2,17 @@ package utils
 
 import (
 	"encoding/json"
-	"io"
+	"strings"
 )
 
-type HttpBody struct {
-	Message string `json:"message"`
-}
-
-func ParseHttpBody(body io.ReadCloser) (string, error) {
-	defer body.Close()
-	var httpBody HttpBody
-
-	err := json.NewDecoder(body).Decode(&httpBody)
-	if err != nil {
-		return "", err
+// HTTPErrorMessage is what an HTTP answer other than a 200 says went wrong: the message of
+// Cedana Cloud's and the spoke's errors ({"code", "message"}), else the status and the body.
+func HTTPErrorMessage(status string, body []byte) string {
+	var answer struct {
+		Message string `json:"message"`
 	}
-
-	return httpBody.Message, nil
+	if json.Unmarshal(body, &answer) == nil && answer.Message != "" {
+		return answer.Message
+	}
+	return strings.TrimSuffix(status+": "+strings.TrimSpace(string(body)), ": ")
 }

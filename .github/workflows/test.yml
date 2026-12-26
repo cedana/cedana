@@ -36,11 +36,6 @@ on:
         description: "Run large tests"
         required: false
         default: false
-      propagator:
-        type: boolean
-        description: "Deploy the propagator from the propagator-digests-* artifacts into the test clusters, instead of using CEDANA_URL"
-        required: false
-        default: false
       kubernetes:
         type: boolean
         description: "Run kubernetes tests"
@@ -49,11 +44,6 @@ on:
       cloud_kubernetes:
         type: boolean
         description: "Also run kubernetes tests on cloud platforms (EKS, GKE, and Nebius with large). They share a cluster per platform across all runs and repos, so runs queue behind each other."
-        required: false
-        default: false
-      upgrade:
-        type: boolean
-        description: "Start one K3s job from the latest released chart, and run its suite after upgrading to this one"
         required: false
         default: false
       soak:
@@ -74,6 +64,11 @@ on:
       slurm_node_suffix:
         type: string
         description: "Suffix of the node image tags (cedana/cedana-slurm-node:<version><suffix>), from download.yml's output"
+        required: false
+        default: ""
+      slurm_installer_versions:
+        type: string
+        description: "test_slurm.yml's installer_versions. Empty skips the installer's test"
         required: false
         default: ""
       parallelism:
@@ -98,8 +93,10 @@ on:
         default: ""
 
 env:
-  CEDANA_URL: ${{ vars.CEDANA_URL }}
-  CEDANA_AUTH_TOKEN: ${{ secrets.CEDANA_AUTH_TOKEN }}
+  CEDANA_CLOUD_URL: ${{ vars.CEDANA_CLOUD_URL }}
+  CEDANA_CLOUD_TOKEN_URL: ${{ vars.CEDANA_CLOUD_TOKEN_URL }}
+  CEDANA_CLOUD_CLIENT_ID: ${{ secrets.CEDANA_CLOUD_CLIENT_ID }}
+  CEDANA_CLOUD_CLIENT_SECRET: ${{ secrets.CEDANA_CLOUD_CLIENT_SECRET }}
   CEDANA_LOG_LEVEL: debug
   AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
   AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -163,6 +160,13 @@ jobs:
         if: inputs.debug
         with:
           limit-access-to-actor: true
+
+      - name: Check that the generated docs are up to date
+        run: |
+          git config --global --add safe.directory "$PWD"
+          CEDANA_PLUGINS_LIB_DIR="$PWD" ./cedana docs-gen
+          git add docs # new pages too
+          git diff --cached --exit-code docs || { echo "::error::docs/ is not what the code says: run 'make docs-gen' and commit it"; exit 1; }
 
       # Most of the job is otherwise downloading modules and compiling dependencies from scratch.
       # The build cache is runs-on/action's remote cache: a key on go.sum, hit on every run, was
@@ -234,8 +238,6 @@ jobs:
           sudo cp ./cedana /usr/local/bin/
           sudo \
             ENV="CI" \
-            CEDANA_URL="${CEDANA_URL}" \
-            CEDANA_AUTH_TOKEN="${CEDANA_AUTH_TOKEN}" \
             CEDANA_LOG_LEVEL="${CEDANA_LOG_LEVEL}" \
             CEDANA_PLUGINS_BUILDS="${CEDANA_PLUGINS_BUILDS}" \
             scripts/${{ matrix.name }}.sh
@@ -316,6 +318,10 @@ jobs:
           else
             make test-regression TAGS=base,!large$SOAK_TAG PARALLELISM=$PARALLELISM RETRIES=$RETRIES DEBUG=$DEBUG FORMATTER=$FORMATTER
           fi
+
+      - name: Run script tests # last: they install into, and remove from, this container
+        if: ${{ !cancelled() }}
+        run: make test-scripts FORMATTER=$FORMATTER
 
       - name: Label report # with the job name, so the summary can link to it
         if: always()
@@ -403,16 +409,8 @@ jobs:
         with:
           name: criu-${{ matrix.arch }}
 
-      - name: Download containerd runtime
-        if: matrix.plugin == 'containerd'
-        uses: actions/download-artifact@v7
-        with:
-          path: .
-          pattern: containerd-runtime-${{ matrix.arch }}-*
-          merge-multiple: true
-
       - name: Download OCI runtime
-        if: matrix.plugin == 'podman'
+        if: matrix.plugin == 'containerd' || matrix.plugin == 'podman'
         uses: actions/download-artifact@v7
         with:
           path: .
@@ -438,12 +436,9 @@ jobs:
         run: |
           make install
           # Plugins below are used across multiple tests, so install them always
-          sudo -E cedana plugin install criu storage/cedana storage/s3 storage/gcs
+          sudo -E cedana plugin install criu storage/cedana storage/s3
           sudo -E cedana plugin install ${{ matrix.plugin }}
-          if [ "${{ matrix.plugin }}" = "containerd" ]; then
-            sudo -E cedana plugin install runc crun containerd/runtime-runc
-          fi
-          if [ "${{ matrix.plugin }}" = "podman" ]; then
+          if [ "${{ matrix.plugin }}" = "containerd" ] || [ "${{ matrix.plugin }}" = "podman" ]; then
             sudo -E cedana plugin install runc crun oci-runtime
           fi
           if [ "${{ matrix.plugin }}" = "storage/csx" ]; then
@@ -530,7 +525,6 @@ jobs:
     secrets: inherit
     with:
       ref: ${{ inputs.ref }}
-      test_image: ${{ inputs.test_image }}
       test_image_cuda: ${{ inputs.test_image_cuda }}
       debug: ${{ inputs.debug }}
       large: ${{ inputs.large }}
@@ -550,8 +544,6 @@ jobs:
       test_image_cuda: ${{ inputs.test_image_cuda }}
       debug: ${{ inputs.debug }}
       platforms: ${{ !inputs.cloud_kubernetes && '["K3s"]' || (inputs.large && '["K3s", "EKS", "GKE", "Nebius"]' || '["K3s", "EKS", "GKE"]') }} # Nebius only runs large tests
-      propagator: ${{ inputs.propagator }}
-      upgrade: ${{ inputs.upgrade }}
       soak: ${{ inputs.soak }}
       large: ${{ inputs.large }} # K3s is only for small tests, regardless
       runner: ${{ inputs.runner }}
@@ -571,6 +563,7 @@ jobs:
       test_image_cuda: ${{ inputs.test_image_cuda }}
       slurm_versions: ${{ inputs.slurm_versions }}
       slurm_node_suffix: ${{ inputs.slurm_node_suffix }}
+      installer_versions: ${{ inputs.slurm_installer_versions }}
       debug: ${{ inputs.debug }}
       large: ${{ inputs.large }}
       # At least 4cpu, for its 80GB volume: the 2cpu disk fills up pulling the ~4GB

@@ -32,15 +32,19 @@ func DetectNetworkOptionsForRestore(next types.Restore) types.Restore {
 				return true
 			})
 		} else {
-			log.Warn().Msg("No process info found. it should have been filled by an adapter")
+			log.Ctx(ctx).Warn().Msg("No process info found. it should have been filled by an adapter")
 		}
 
 		if req.GetCriu() == nil {
 			req.Criu = &criu_proto.CriuOpts{}
 		}
 
-		// Only set unless already set
-		req.Criu.TcpEstablished = proto.Bool(hasTCP || req.GetCriu().GetTcpEstablished())
+		if !utils.IsRootUser() {
+			req.Criu.TcpClose, req.Criu.TcpEstablished = proto.Bool(true), nil // see DetectNetworkOptionsForDump
+		}
+
+		// Only set unless already set, or asked to restore connections closed
+		req.Criu.TcpEstablished = proto.Bool(hasTCP && !req.GetCriu().GetTcpClose() || req.GetCriu().GetTcpEstablished())
 		req.Criu.ExtUnixSk = proto.Bool(hasExtUnixSocket || req.GetCriu().GetExtUnixSk())
 
 		return next(ctx, opts, resp, req)

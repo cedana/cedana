@@ -22,14 +22,14 @@ func CreateContainerForRestore(next types.Restore) types.Restore {
 
 		file, err := opts.DumpFs.Open(podman_keys.DUMP_RUNTIME_KEY)
 		if err != nil {
-			log.Warn().Err(err).Msgf("could not open runtime file from dump, will use %s", runtime)
+			log.Ctx(ctx).Warn().Err(err).Msgf("could not open runtime file from dump, will use %s", runtime)
 		} else {
 			defer file.Close()
 			bytes, err := io.ReadAll(file)
 			if err != nil {
-				log.Warn().Err(err).Msgf("could not read runtime from dump, will use %s", runtime)
+				log.Ctx(ctx).Warn().Err(err).Msgf("could not read runtime from dump, will use %s", runtime)
 			} else {
-				log.Debug().Str("runtime", string(bytes)).Msg("read runtime from dump")
+				log.Ctx(ctx).Debug().Str("runtime", string(bytes)).Msg("read runtime from dump")
 				runtime = string(bytes)
 			}
 		}

@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
-	"github.com/cedana/cedana/internal/cedana/job"
 	cedana_io "github.com/cedana/cedana/pkg/io"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -28,13 +27,7 @@ func (s *Server) Get(ctx context.Context, req *daemon.GetReq) (*daemon.GetResp, 
 }
 
 func (s *Server) List(ctx context.Context, req *daemon.ListReq) (*daemon.ListResp, error) {
-	var jobs []*job.Job
-
-	if !req.Remote {
-		jobs = s.jobs.ListByHostIDs(ctx, s.host.ID)
-	} else {
-		jobs = s.jobs.List(ctx, req.JIDs...)
-	}
+	jobs := s.jobs.ListByHostIDs(ctx, s.host.ID)
 
 	jobProtos := []*daemon.Job{}
 	for _, job := range jobs {

@@ -7,6 +7,9 @@ import (
 	"strings"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
+	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/pkg/features"
+	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/style"
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/jedib0t/go-pretty/v6/text"
@@ -21,6 +24,33 @@ func GetRevision() string {
 		}
 	}
 	return ""
+}
+
+// showProfiling prints the profiling data if profiling is enabled, and writes it as JSON to the
+// profiling path if one is set. The data is always recorded, so a caller can take the JSON without
+// the table.
+func showProfiling(data *profiling.Data) {
+	if data == nil {
+		return
+	}
+	if config.Global.Profiling.Enabled {
+		profiling.Print(data, features.Theme())
+	}
+	writeProfiling(data)
+}
+
+// writeProfiling is showProfiling without the table: of an operation that failed, or whose output
+// is still another process's.
+func writeProfiling(data *profiling.Data) {
+	if data == nil {
+		return
+	}
+	if path := config.Global.Profiling.Path; path != "" {
+		if err := profiling.WriteJSON(path, data); err != nil {
+			// A command's own outcome stands; just say the data is lost.
+			fmt.Fprintf(os.Stderr, "cedana: writing profiling data to %s failed: %v\n", path, err)
+		}
+	}
 }
 
 func PrintHealthCheckResults(results []*daemon.HealthCheckResult) error {
@@ -83,9 +113,9 @@ func PrintHealthCheckResults(results []*daemon.HealthCheckResult) error {
 
 	if errorCount > 0 {
 		if warningCount > 0 {
-			return fmt.Errorf("Failed with %d error(s) and %d warning(s).", errorCount, warningCount)
+			return fmt.Errorf("failed with %d error(s) and %d warning(s)", errorCount, warningCount)
 		}
-		return fmt.Errorf("Failed with %d error(s).", errorCount)
+		return fmt.Errorf("failed with %d error(s)", errorCount)
 	} else if warningCount > 0 {
 		fmt.Printf("Looks good, with %d warning(s).\n", warningCount)
 	} else {

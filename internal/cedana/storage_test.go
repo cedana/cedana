@@ -116,10 +116,75 @@ func TestReadAndListPathStayInsideCheckpoint(t *testing.T) {
 	if got, err := read(secret, ""); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("read of a non-checkpoint file = %q, %v", got, err)
 	}
-	if _, err := s.ListPath(context.Background(), &daemon.ListPathReq{Path: root}); status.Code(err) != codes.InvalidArgument {
-		t.Fatalf("list of a non-checkpoint dir = %v", err)
+	if resp, err := s.ListPath(context.Background(), &daemon.ListPathReq{Path: root}); err != nil || len(resp.Entries) != 0 {
+		t.Fatalf("list of a dir without manifests = %v, %v", resp, err)
+	}
+	if _, err := s.ListPath(context.Background(), &daemon.ListPathReq{Path: secret}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("list of a non-checkpoint file = %v", err)
 	}
 	if resp, err := s.ListPath(context.Background(), &daemon.ListPathReq{Path: dump}); err != nil || len(resp.Entries) != 2 {
 		t.Fatalf("list of a dump dir = %v, %v", resp, err)
+	}
+}
+
+// A node's helper finds the checkpoints of a directory by the manifests in it.
+func TestReadAndListManifestsOfDirectory(t *testing.T) {
+	root := t.TempDir()
+	secret := filepath.Join(root, "secret")
+	written := filepath.Join(root, "dump.tar.manifest.json")
+	for _, path := range []string{secret, written} {
+		if err := os.WriteFile(path, []byte(filepath.Base(path)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(secret, filepath.Join(root, "link.manifest.json")); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(t.TempDir(), "checkpoints")
+	if err := os.Symlink(root, linked); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{}
+
+	for _, dir := range []string{root, linked} {
+		resp, err := s.ListPath(context.Background(), &daemon.ListPathReq{Path: dir})
+		if err != nil || len(resp.Entries) != 1 || resp.Entries[0].Name != filepath.Base(written) {
+			t.Fatalf("list of %s = %v, %v", dir, resp, err)
+		}
+	}
+	if _, err := s.ListPath(context.Background(), &daemon.ListPathReq{Path: filepath.Join(root, "none")}); status.Code(err) != codes.NotFound {
+		t.Fatalf("list of a missing dir = %v", err)
+	}
+
+	stream := &readPathStream{}
+	if err := s.ReadPath(&daemon.ReadPathReq{Path: written}, stream); err != nil || string(stream.data) != filepath.Base(written) {
+		t.Fatalf("read of a manifest = %q, %v", stream.data, err)
+	}
+	if err := s.ReadPath(&daemon.ReadPathReq{Path: filepath.Join(root, "link.manifest.json")}, &readPathStream{}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("read of a link named like a manifest = %v", err)
+	}
+}
+
+// A checkpoint is deleted with its manifest, also when only that is left of it.
+func TestDeletePath(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"a.tar", "a.tar.manifest.json", "gone.tar.manifest.json", "notes.txt", "notes.txt.manifest.json"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Server{}
+	for _, c := range []struct {
+		name string
+		code codes.Code
+	}{
+		{"a.tar", codes.OK}, {"a.tar", codes.NotFound}, {"gone.tar", codes.NotFound}, {"notes.txt", codes.InvalidArgument},
+	} {
+		if _, err := s.DeletePath(t.Context(), &daemon.DeletePathReq{Path: filepath.Join(root, c.name)}); status.Code(err) != c.code {
+			t.Errorf("delete %s: %v, want %s", c.name, err, c.code)
+		}
+	}
+	if left, _ := os.ReadDir(root); len(left) != 2 {
+		t.Errorf("left: %v", left)
 	}
 }

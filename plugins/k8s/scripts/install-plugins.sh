@@ -4,7 +4,7 @@ set -euo pipefail
 CEDANA_PLUGINS_BUILDS=${CEDANA_PLUGINS_BUILDS:-"release"}
 CEDANA_PLUGINS_NATIVE_VERSION=${CEDANA_PLUGINS_NATIVE_VERSION:-"latest"}
 CEDANA_PLUGINS_CRIU_VERSION=${CEDANA_PLUGINS_CRIU_VERSION:-"latest"}
-CEDANA_PLUGINS_CONTAINERD_RUNTIME_VERSION=${CEDANA_PLUGINS_CONTAINERD_RUNTIME_VERSION:-"latest"}
+CEDANA_PLUGINS_OCI_RUNTIME_VERSION=${CEDANA_PLUGINS_OCI_RUNTIME_VERSION:-"latest"}
 CEDANA_PLUGINS_GPU_VERSION=${CEDANA_PLUGINS_GPU_VERSION:-"latest"}
 CEDANA_PLUGINS_STREAMER_VERSION=${CEDANA_PLUGINS_STREAMER_VERSION:-"latest"}
 CEDANA_PLUGINS_CRIU_NVIDIA_DEV=${CEDANA_PLUGINS_CRIU_NVIDIA_DEV:-"true"}
@@ -13,19 +13,21 @@ CEDANA_CHECKPOINT_DIR=${CEDANA_CHECKPOINT_DIR:-"/tmp"}
 CEDANA_CHECKPOINT_STREAMS=${CEDANA_CHECKPOINT_STREAMS:-0}
 
 echo "Starting cedana plugin setup"
-echo "Config: BUILDS=$CEDANA_PLUGINS_BUILDS NATIVE=$CEDANA_PLUGINS_NATIVE_VERSION CRIU=$CEDANA_PLUGINS_CRIU_VERSION CONTAINERD_RUNTIME=$CEDANA_PLUGINS_CONTAINERD_RUNTIME_VERSION GPU=$CEDANA_PLUGINS_GPU_VERSION STREAMER=$CEDANA_PLUGINS_STREAMER_VERSION"
+echo "Config: BUILDS=$CEDANA_PLUGINS_BUILDS NATIVE=$CEDANA_PLUGINS_NATIVE_VERSION CRIU=$CEDANA_PLUGINS_CRIU_VERSION OCI_RUNTIME=$CEDANA_PLUGINS_OCI_RUNTIME_VERSION GPU=$CEDANA_PLUGINS_GPU_VERSION STREAMER=$CEDANA_PLUGINS_STREAMER_VERSION"
 echo "Config: CHECKPOINT_DIR=$CEDANA_CHECKPOINT_DIR CHECKPOINT_STREAMS=$CEDANA_CHECKPOINT_STREAMS"
 echo "Config: CRIU_NVIDIA_DEV=$CEDANA_PLUGINS_CRIU_NVIDIA_DEV CRIU_INFINIBAND=$CEDANA_PLUGINS_CRIU_INFINIBAND"
 
 # XXX: We always install the GPU plugin because the race w/ gpu-operator (if the cluster is using it)
 # is not worth defending against. In any case, the resources check on using gpus in the yaml will prevent
-# a GPU pod from being scheduled.
+# a GPU pod from being scheduled. For an organization that isn't entitled to it, the install leaves it out.
 PLUGINS=" \
     criu@$CEDANA_PLUGINS_CRIU_VERSION \
-    containerd/runtime-runc@$CEDANA_PLUGINS_CONTAINERD_RUNTIME_VERSION \
+    oci-runtime@$CEDANA_PLUGINS_OCI_RUNTIME_VERSION \
     containerd@$CEDANA_PLUGINS_NATIVE_VERSION \
     runc@$CEDANA_PLUGINS_NATIVE_VERSION"
 
+# The old cedana shim (containerd/runtime-runc) stays installed: containers it started still need it
+# to be stopped and cleaned up, though the cedana runtime no longer starts it.
 PLUGINS_TO_REMOVE=""
 
 if [ "$CEDANA_PLUGINS_GPU_VERSION" != "none" ]; then
@@ -57,22 +59,18 @@ echo "Determining storage plugin from CEDANA_CHECKPOINT_DIR=$CEDANA_CHECKPOINT_D
 if [[ "$CEDANA_CHECKPOINT_DIR" == cedana://* ]]; then
     echo "Cedana storage backend detected, adding storage/cedana plugin"
     PLUGINS="$PLUGINS storage/cedana@$CEDANA_PLUGINS_NATIVE_VERSION"
-    PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/s3 storage/gcs storage/csx"
+    PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/s3 storage/csx"
 elif [[ "$CEDANA_CHECKPOINT_DIR" == s3://* ]]; then
     echo "S3 storage backend detected, adding storage/s3 plugin"
     PLUGINS="$PLUGINS storage/s3@$CEDANA_PLUGINS_NATIVE_VERSION"
-    PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/cedana storage/gcs storage/csx"
-elif [[ "$CEDANA_CHECKPOINT_DIR" == gcs://* ]]; then
-    echo "GCS storage backend detected, adding storage/gcs plugin"
-    PLUGINS="$PLUGINS storage/gcs@$CEDANA_PLUGINS_NATIVE_VERSION"
-    PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/cedana storage/s3 storage/csx"
+    PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/cedana storage/csx"
 elif [[ "$CEDANA_CHECKPOINT_DIR" == csx://* ]]; then
     echo "CSX storage backend detected, adding storage/csx plugin"
     PLUGINS="$PLUGINS storage/csx@$CEDANA_PLUGINS_NATIVE_VERSION"
-    PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/cedana storage/s3 storage/gcs"
+    PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/cedana storage/s3"
 else
     echo "Local storage backend detected, no storage plugin needed"
-    PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/cedana storage/s3 storage/gcs storage/csx"
+    PLUGINS_TO_REMOVE="$PLUGINS_TO_REMOVE storage/cedana storage/s3 storage/csx"
 fi
 
 # check if streamer plugin is required
@@ -88,9 +86,8 @@ fi
 echo "Plugins to install:$PLUGINS"
 echo "Plugins to remove: $PLUGINS_TO_REMOVE"
 
-# If gpu driver present then add gpu plugin
-# NOTE: This is no longer used to conditionally add the gpu plugin, but we still
-# log the driver version here for informational purposes.
+# On an NVIDIA GPU node, log the driver version and make sure the CUDA driver library can be found
+# (the GPU plugin is installed whether or not the node has a GPU, see above)
 echo "Checking for NVIDIA GPU presence..."
 if [ -d /proc/driver/nvidia/gpus/ ]; then
     if [ ! -d /run/driver/nvidia ]; then
@@ -99,9 +96,9 @@ if [ -d /proc/driver/nvidia/gpus/ ]; then
         if [ -r /proc/driver/nvidia/version ] || command -v nvidia-smi >/dev/null 2>&1; then
             echo "Detected NVIDIA GPU! Ensuring CUDA drivers are installed..."
             if command -v nvidia-smi >/dev/null 2>&1; then
-                echo "Driver version is $(nvidia-smi --query-gpu=driver_version --format=csv,noheader)"
+                echo "Driver version is $(nvidia-smi --query-gpu=driver_version --format=csv,noheader --id=0)"
             fi
-            if /sbin/ldconfig -p | grep -q libcuda.so.1; then
+            if grep -q libcuda.so.1 <<<"$(/sbin/ldconfig -p)"; then
                 echo "CUDA driver library found!"
             else
                 echo "WARNING: CUDA driver library (libcuda.so.1) not found in ldconfig cache" >&2
@@ -129,8 +126,8 @@ if [ -d /proc/driver/nvidia/gpus/ ]; then
         # This is required for the gpu-controller to work when chrooted into /run/driver/nvidia
         mount --rbind /dev/shm /run/driver/nvidia/dev/shm
         echo "Entering chroot at /run/driver/nvidia to inspect driver..."
-        chroot /run/driver/nvidia bash -c <<'END_CHROOT'
-            echo "Nvidia Driver version is $(nvidia-smi --query-gpu=driver_version --format=csv,noheader)"
+        chroot /run/driver/nvidia bash <<'END_CHROOT'
+            echo "Nvidia Driver version is $(nvidia-smi --query-gpu=driver_version --format=csv,noheader --id=0)"
             if /sbin/ldconfig -p | grep -q libcuda.so.1; then
                 echo "CUDA driver library found!"
             else
@@ -147,9 +144,18 @@ fi
 echo "Plugin build mode: $CEDANA_PLUGINS_BUILDS"
 if [[ "$CEDANA_PLUGINS_BUILDS" != "local" ]]; then
     if [[ "$PLUGINS" != "" ]]; then
+        # The parts of a release go together. So on a node that moves to another, an older plugin does not
+        # stay in place of one that could not be installed: this fails, and says so. A node that only
+        # starts again goes on without the registry.
+        installed=/var/lib/cedana/plugins-installed
+        now="$("$APP_PATH" version) $CEDANA_PLUGINS_BUILDS $PLUGINS"
+        exact=""
+        [ "$(cat "$installed" 2>/dev/null)" = "$now" ] || exact="--exact"
         echo "Installing plugins:$PLUGINS"
         # shellcheck disable=SC2086
-        $APP_PATH plugin install $PLUGINS
+        "$APP_PATH" plugin install $exact $PLUGINS
+        mkdir -p "${installed%/*}"
+        echo "$now" >"$installed"
         echo "Plugin installation complete"
     else
         echo "No plugins to install"

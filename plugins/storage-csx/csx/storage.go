@@ -40,7 +40,7 @@ func (s *Storage) Open(ctx context.Context, path string) (io.ReadCloser, error) 
 		return nil, err
 	}
 
-	log.Debug().Str("path", resp.GetPath()).Str("readID", resp.GetActionID()).Msg("got path from csx")
+	log.Ctx(ctx).Debug().Str("path", resp.GetPath()).Str("readID", resp.GetActionID()).Msg("got path from csx")
 	return NewFile(ctx, objectID, resp.GetActionID(), resp.GetPath(), conn, csxClient), nil
 }
 
@@ -74,7 +74,7 @@ func (s *Storage) Delete(ctx context.Context, path string) error {
 	defer conn.Close()
 
 	objectID := filepath.Base(strings.TrimPrefix(path, PATH_PREFIX))
-	log.Debug().Str("ObjectID", objectID).Msg("sending delete request to CSX")
+	log.Ctx(ctx).Debug().Str("ObjectID", objectID).Msg("sending delete request to CSX")
 	_, err = csxClient.Delete(ctx, &csx.DeleteReq{
 		ID: objectID,
 	})
@@ -85,12 +85,14 @@ func (s *Storage) Delete(ctx context.Context, path string) error {
 	return nil
 }
 
+// IsDir says csx:// itself is a directory, so that listing it fails in ReadDir: CSX cannot list
+// its objects, and an empty list would read as none being there.
 func (s *Storage) IsDir(ctx context.Context, path string) (bool, error) {
-	return false, nil
+	return strings.Trim(strings.TrimPrefix(path, PATH_PREFIX), "/") == "", nil
 }
 
 func (s *Storage) ReadDir(ctx context.Context, path string) ([]string, error) {
-	return nil, fmt.Errorf("CSX does not support reading from dir")
+	return nil, fmt.Errorf("CSX cannot list its objects: %w", errors.ErrUnsupported)
 }
 
 func (s *Storage) IsRemote() bool {
@@ -128,13 +130,13 @@ func (s *Storage) CreatePath(ctx context.Context, dir, name string) (path string
 		})
 		return errors.Join(closePathErr, conn.Close())
 	}
-	log.Debug().Str("Path", resp.GetPath()).Msg("Got Path from CSX")
+	log.Ctx(ctx).Debug().Str("Path", resp.GetPath()).Msg("Got Path from CSX")
 	return resp.GetPath(), cleanup, nil
 }
 
 func (s *Storage) ReadPath(ctx context.Context, path string) (string, func() error, error) {
 	if !strings.HasPrefix(path, PATH_PREFIX) {
-		return "", nil, fmt.Errorf("Invalid Prefix for CSX")
+		return "", nil, fmt.Errorf("invalid prefix for CSX")
 	}
 	conn, csxClient, err := s.newCSXClient()
 	if err != nil {
@@ -162,6 +164,28 @@ func (s *Storage) ReadPath(ctx context.Context, path string) (string, func() err
 		return errors.Join(closePathErr, conn.Close())
 	}
 	return resp.GetPath(), cleanup, nil
+}
+
+// Metrics are CSX's own, of all it stores, as it reports them once a dump is stored.
+func (s *Storage) Metrics(ctx context.Context) map[string]float64 {
+	conn, csxClient, err := s.newCSXClient()
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+	m, err := csxClient.GetMetrics(ctx, &csx.GetMetricsReq{})
+	if err != nil {
+		log.Ctx(ctx).Debug().Err(err).Msg("could not get metrics from CSX")
+		return nil
+	}
+	return map[string]float64{
+		"csx.mem_cache_hit_ratio":       m.GetMemCacheHitRatio(),
+		"csx.disk_cache_hit_ratio":      m.GetDiskCacheHitRatio(),
+		"csx.failed_reads":              float64(m.GetFailedReads()),
+		"csx.failed_writes":             float64(m.GetFailedWrites()),
+		"csx.median_cache_time":         m.GetMedianCacheTime(),
+		"csx.median_write_persist_time": m.GetMedianWritePersistTime(),
+	}
 }
 
 func NewStorage(ctx context.Context) (cedana_io.Storage, error) {

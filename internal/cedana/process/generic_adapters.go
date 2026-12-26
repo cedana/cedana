@@ -44,15 +44,23 @@ func SetupIO[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[REQ, RE
 				}
 			}()
 		} else if types.Log(req) != "" {
-			outFile, err := os.OpenFile(types.Log(req), OUT_FILE_FLAGS, OUT_FILE_PERMS)
-			if err != nil {
-				return nil, status.Errorf(codes.Internal, "failed to open log file: %v", err)
+			outFile, openErr := os.OpenFile(types.Log(req), OUT_FILE_FLAGS, OUT_FILE_PERMS)
+			if openErr != nil {
+				return nil, status.Errorf(codes.Internal, "failed to open log file: %v", openErr)
 			}
-			defer outFile.Close()
-			err = os.Chown(types.Log(req), int(types.UID(req)), int(types.GID(req)))
-			if err != nil {
-				return nil, status.Errorf(codes.Internal, "failed to change log file owner: %v", err)
-			}
+			// Closed once the job exits, as a runtime that copies its output
+			// writes to it until then
+			defer func() {
+				if err != nil {
+					outFile.Close()
+					return
+				}
+				exited := code()
+				opts.WG.Go(func() {
+					<-exited
+					outFile.Close()
+				})
+			}()
 			stdout, stderr = outFile, outFile
 		}
 
@@ -69,7 +77,7 @@ func ForwardSignals[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[
 	return func(ctx context.Context, opts types.Opts, resp *RESP, req *REQ) (code func() <-chan int, err error) {
 		// Only forward signals in serverless mode, as the process is running as the only child of the current process.
 		if !opts.Serverless {
-			log.Debug().Str("type", types.Type(req)).Msg("signal forwarding skipped because not in serverless mode")
+			log.Ctx(ctx).Debug().Str("type", types.Type(req)).Msg("signal forwarding skipped because not in serverless mode")
 			return next(ctx, opts, resp, req)
 		}
 
@@ -80,7 +88,7 @@ func ForwardSignals[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[
 
 		pid := int(types.PID(resp))
 		if pid == 0 {
-			log.Debug().Str("type", types.Type(req)).Msg("signal forwarding skipped because no PID available")
+			log.Ctx(ctx).Debug().Str("type", types.Type(req)).Msg("signal forwarding skipped because no PID available")
 			return code, nil
 		}
 
@@ -91,14 +99,14 @@ func ForwardSignals[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[
 
 		exited := code()
 
-		log.Debug().Int("PID", pid).Msg("signal forwarding starting")
+		log.Ctx(ctx).Debug().Int("PID", pid).Msg("signal forwarding starting")
 
 		opts.WG.Go(func() {
 			defer signal.Stop(signals)
 			for {
 				select {
 				case <-exited: // stop forwarding once the exit code channel is closed
-					log.Debug().Int("PID", pid).Msg("signal forwarding stopped")
+					log.Ctx(ctx).Debug().Int("PID", pid).Msg("signal forwarding stopped")
 					return
 				case s := <-signals:
 					sig, ok := s.(syscall.Signal)
@@ -119,9 +127,9 @@ func ForwardSignals[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[
 						// Used by the Go runtime for async preemption, never meant for the process.
 						continue
 					}
-					log.Debug().Int("PID", pid).Stringer("signal", sig).Msg("forwarding signal")
+					log.Ctx(ctx).Debug().Int("PID", pid).Stringer("signal", sig).Msg("forwarding signal")
 					if err := syscall.Kill(pid, sig); err != nil {
-						log.Trace().Err(err).Int("PID", pid).Stringer("signal", sig).Msg("failed to forward signal")
+						log.Ctx(ctx).Trace().Err(err).Int("PID", pid).Stringer("signal", sig).Msg("failed to forward signal")
 					}
 				}
 			}

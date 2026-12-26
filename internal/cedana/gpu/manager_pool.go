@@ -62,13 +62,13 @@ func NewPoolManager(lifetime context.Context, serverWg *sync.WaitGroup, poolSize
 				for {
 					select {
 					case <-ctx.Done():
-						log.Warn().Msg("timeout reached while syncing GPU manager on shutdown")
+						log.Ctx(ctx).Warn().Msg("timeout reached while syncing GPU manager on shutdown")
 						return
 					default:
 						manager.poolSize = 0 // Reset it so all free controllers are terminated
 						err := manager.Sync(ctx)
 						if err != nil {
-							log.Error().Err(err).Msg("failed to sync GPU controllers on shutdown")
+							log.Ctx(ctx).Error().Err(err).Msg("failed to sync GPU controllers on shutdown")
 						}
 						if (manager.free == 0 && manager.stale == 0) || config.Global.GPU.Debug {
 							return
@@ -106,7 +106,7 @@ func (m *ManagerPool) Sync(ctx context.Context) error {
 	m.busy = len(busy)
 	m.stale = len(remaining)
 
-	log.Debug().
+	log.Ctx(ctx).Debug().
 		Int("free", m.free).
 		Int("busy", m.busy).
 		Int("target", m.poolSize).
@@ -114,7 +114,7 @@ func (m *ManagerPool) Sync(ctx context.Context) error {
 		Msg("GPU controller pool")
 
 	if config.Global.GPU.Debug {
-		log.Warn().Msg("GPU controller pool is in debug mode, not maintaining pool size, you may spawn a GPU controller manually")
+		log.Ctx(ctx).Warn().Msg("GPU controller pool is in debug mode, not maintaining pool size, you may spawn a GPU controller manually")
 		return nil // Allow external maintenance of pool for debugging
 	}
 
@@ -126,7 +126,7 @@ func (m *ManagerPool) Sync(ctx context.Context) error {
 	for i, controller := range remaining {
 		acquired, err := controller.Booking.TryLock()
 		if err != nil {
-			log.Debug().Err(err).Str("ID", controller.ID).Str("reason", remainingReason[i]).Msg("failed to lock stale GPU controller for clearing")
+			log.Ctx(ctx).Debug().Err(err).Str("ID", controller.ID).Str("reason", remainingReason[i]).Msg("failed to lock stale GPU controller for clearing")
 		}
 		if acquired {
 			// Re-check under the lock: whoever booked the controller attaches it before releasing the
@@ -138,7 +138,7 @@ func (m *ManagerPool) Sync(ctx context.Context) error {
 					continue
 				}
 			}
-			log.Debug().Str("ID", controller.ID).Str("reason", remainingReason[i]).Msg("clearing stale GPU controller in pool")
+			log.Ctx(ctx).Debug().Str("ID", controller.ID).Str("reason", remainingReason[i]).Msg("clearing stale GPU controller in pool")
 			if !m.controllers.TryTerminate(ctx, controller.ID) {
 				// A dump or a restore holds it. Try again at the next sync
 				controller.Booking.Unlock()
@@ -147,7 +147,7 @@ func (m *ManagerPool) Sync(ctx context.Context) error {
 			}
 			// A controller found on disk has no ErrBuf
 			if controller.ErrBuf != nil && controller.ErrBuf.Len() > 0 {
-				log.Error().Str("ID", controller.ID).Str("reason", remainingReason[i]).Str("stderr", controller.ErrBuf.String()).Msg("stale GPU controller captured stderr")
+				log.Ctx(ctx).Error().Str("ID", controller.ID).Str("reason", remainingReason[i]).Str("stderr", controller.ErrBuf.String()).Msg("stale GPU controller captured stderr")
 			}
 		}
 	}
@@ -155,13 +155,13 @@ func (m *ManagerPool) Sync(ctx context.Context) error {
 	// Maintain the pool size
 
 	if len(free) < m.poolSize {
-		log.Debug().Int("target", m.poolSize).Int("free", len(free)).Msg("maintaining GPU pool size")
+		log.Ctx(ctx).Debug().Int("target", m.poolSize).Int("free", len(free)).Msg("maintaining GPU pool size")
 		wg := &sync.WaitGroup{}
 		for i := len(free); i < m.poolSize; i++ {
 			wg.Go(func() {
 				controller, err := m.controllers.Spawn(ctx, m.plugins.Get("gpu").BinaryPaths()[0])
 				if err != nil {
-					log.Debug().Err(err).Msg("failed to spawn GPU controller to maintain pool size")
+					log.Ctx(ctx).Debug().Err(err).Msg("failed to spawn GPU controller to maintain pool size")
 					return
 				}
 				controller.Booking.Unlock()
@@ -169,14 +169,14 @@ func (m *ManagerPool) Sync(ctx context.Context) error {
 		}
 		wg.Wait()
 	} else if len(free) > m.poolSize {
-		log.Debug().Int("target", m.poolSize).Int("free", len(free)).Msg("reducing GPU pool size")
+		log.Ctx(ctx).Debug().Int("target", m.poolSize).Int("free", len(free)).Msg("reducing GPU pool size")
 		wg := &sync.WaitGroup{}
 		for _, controller := range free[m.poolSize:] {
 			wg.Go(func() {
 				if controller.Book() { // Only terminate if controller is still free
 					m.controllers.Terminate(ctx, controller.ID)
 				} else {
-					log.Debug().Str("ID", controller.ID).Msg("skipping termination of busy GPU controller")
+					log.Ctx(ctx).Debug().Str("ID", controller.ID).Msg("skipping termination of busy GPU controller")
 				}
 			})
 		}

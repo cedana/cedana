@@ -43,7 +43,7 @@ func LoadContainer[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[R
 			return nil, status.Errorf(codes.Internal, "failed to load container %s: %v", details.ID, err)
 		}
 
-		log.Debug().Str("id", container.ID()).Msg("loaded container for dump")
+		log.Ctx(ctx).Debug().Str("id", container.ID()).Msg("loaded container for dump")
 
 		ctx = context.WithValue(ctx, containerd_keys.CONTAINER_CONTEXT_KEY, container)
 

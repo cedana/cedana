@@ -1,11 +1,13 @@
 package plugins
 
-// Defines theb feature type
+// Defines the feature type
 
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 
 	"github.com/cedana/cedana/pkg/utils"
 )
@@ -33,7 +35,8 @@ func (feature Feature[T]) IfAvailable(
 		pluginSet[p] = true
 	}
 	noValidPlugins := true
-	for name, p := range loadedPlugins {
+	for _, name := range slices.Sorted(maps.Keys(loadedPlugins)) { // the same order, and so help text, every time
+		p := loadedPlugins[name]
 		if _, ok := pluginSet[name]; len(pluginSet) > 0 && !ok {
 			continue
 		}

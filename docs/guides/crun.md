@@ -6,11 +6,10 @@ crun is CLI-compatible with runc, so checkpoint/restore for crun containers work
 
 ## Prerequisites
 
-1. Create an account with Cedana, to get access to the GPU plugin. See [authentication](../get-started/authentication.md).
-2. Set the Cedana URL & authentication token in the [configuration](../get-started/configuration.md).
-3. Install the **crun** plugin with `sudo cedana plugin install crun`.
-4. Ensure the daemon is running, see [installation](../get-started/installation.md).
-5. Do a health check to ensure the plugin is ready, see [health checks](../get-started/health.md).
+1. A machine that can install plugins: a node of a cluster, or one that is logged in (see [authentication](../get-started/authentication.md)).
+2. Install the **crun** plugin with `sudo cedana plugin install crun`.
+3. Ensure the daemon is running, see [installation](../get-started/installation.md).
+4. Do a health check to ensure the plugin is ready, see [health checks](../get-started/health.md).
 
 ## Basic
 

@@ -155,7 +155,7 @@ func parseCheckOutput(out string) (warnings, errors []string) {
 	return
 }
 
-// CheckPluginLibraries verifies that every library of a CRIU plugin (e.g. criu/nvidia-dev)
+// CheckPluginLibraries verifies that every library of a CRIU plugin (one named criu/<name>)
 // is present where CRIU auto-loads it from. CRIU does not report plugins via `criu check`.
 func CheckPluginLibraries(manager plugins.Manager, plugin string) types.Check {
 	return func(ctx context.Context) []*daemon.HealthCheckComponent {
@@ -185,8 +185,7 @@ const (
 )
 
 // CheckInotify warns if fs.inotify.max_user_instances is low. CRIU needs inotify instances
-// to dump and restore, and the kernel default (128) runs out on busy nodes. The k8s helper
-// raises it on setup (configure-sysctl.sh).
+// to dump and restore, and the kernel default (128) runs out on busy nodes.
 func CheckInotify() types.Check {
 	return func(ctx context.Context) []*daemon.HealthCheckComponent {
 		return []*daemon.HealthCheckComponent{checkInotify(INOTIFY_MAX_USER_INSTANCES_PATH)}

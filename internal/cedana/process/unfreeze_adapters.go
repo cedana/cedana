@@ -24,7 +24,7 @@ func FillProcessStateForUnfreeze(next types.Unfreeze) types.Unfreeze {
 		}
 
 		if !utils.PidRunning(state.PID) {
-			log.Warn().Uint32("PID", state.PID).Msg("process not running, unfreezing whatever remains")
+			log.Ctx(ctx).Warn().Uint32("PID", state.PID).Msg("process not running, unfreezing whatever remains")
 			return next(ctx, opts, resp, req)
 		}
 

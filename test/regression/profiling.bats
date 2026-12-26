@@ -126,6 +126,27 @@ teardown_file() {
     run kill $pid
 }
 
+# The steps the operation's trace, stages and log are made of, each with a start and a duration.
+# bats test_tags=dump,restore
+@test "dump and restore process (steps)" {
+    "$WORKLOADS"/date-loop.sh &
+    pid=$!
+    profile="$BATS_TEST_TMPDIR/profile.json"
+
+    run cedana dump process $pid --compression lz4 --profiling-path "$profile"
+    assert_success
+    dump_file=$(echo "$output" | tail -n 1 | awk '{print $NF}')
+    run jq -r '[.steps[] | select(.start and .duration > 0) | .name] | join(",")' "$profile"
+    assert_output "prepare,freeze,process scan,process dump,storage write,stop,manifest write"
+
+    run cedana restore process --path "$dump_file" --profiling-path "$profile"
+    assert_success
+    run jq -r '[.steps[] | .name] | join(",")' "$profile"
+    assert_output --partial "prepare,storage read,namespace restore,process restore,post-restore,resume"
+
+    run kill $pid
+}
+
 # bats test_tags=restore,serverless
 @test "restore process (profiling, without daemon)" {
     "$WORKLOADS"/date-loop.sh 3 &

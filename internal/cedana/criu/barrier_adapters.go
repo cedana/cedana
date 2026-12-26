@@ -2,11 +2,13 @@ package criu
 
 import (
 	"context"
+	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/pkg/barrier"
 	"github.com/cedana/cedana/pkg/criu"
+	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc/codes"
@@ -45,14 +47,17 @@ func SeizeTogetherForDump(next types.Dump) types.Dump {
 		}
 		defer func() { dumped.Leave(err) }()
 
-		log := log.With().Str("group", group).Int("size", size).Logger()
+		log := log.Ctx(ctx).With().Str("group", group).Int("size", size).Logger()
 
 		opts.CRIUCallback.Include(&criu.NotifyCallback{
 			Name: "seize-barrier",
 			// Seize notification
 			QueryExtFilesFunc: func(ctx context.Context) ([]string, error) {
 				log.Debug().Msg("process tree seized, waiting for the rest of the seize group")
-				if err := seized.Arrive(ctx); err != nil {
+				start := time.Now()
+				err := seized.Arrive(ctx)
+				profiling.AddStep(ctx, "group wait", start, 0, err)
+				if err != nil {
 					return nil, err
 				}
 				log.Debug().Msg("seize group complete, dumping")

@@ -6,7 +6,9 @@ Managed processes/containers are those that are spawned using `cedana run` ([CLI
 
 <figure><img src="../.gitbook/assets/image.png" alt=""><figcaption></figcaption></figure>
 
-By default, jobs are stored in a local DB (in `/tmp`). You may set the `db.path` in [configuration](../get-started/configuration.md) to change the path to persist it across restarts. If you're authenticated, you may set the `db.remote` to `true` in [configuration](../get-started/configuration.md) to use a remote DB at your specified Cedana endpoint instead.
+By default, jobs are stored in a local DB (`/tmp/cedana.db`), which many systems empty when they reboot. Set `db.path` in [configuration](../get-started/configuration.md) to keep it elsewhere.
+
+The daemon is for root only, so all of these commands need `sudo`. For a process of your own without it, see [without daemon](basics.md#without-daemon).
 
 ## Create a new job
 
@@ -52,7 +54,7 @@ cedana manage --upcoming <type> ...
 
 Where `<type>` can be `process`, `containerd`, `podman`, `runc`, `crun`, etc. See [features](../get-started/features.md) for all plugins that support managing upcoming jobs. The manage command will block and wait for the process/container to become available.
 
-For example, to manage an existing runc container:
+For example, to manage an upcoming runc container:
 
 ```sh
 cedana manage --upcoming runc <container-id> [args...]
@@ -60,7 +62,7 @@ cedana manage --upcoming runc <container-id> [args...]
 
 ## List managed jobs
 
-The subcommand `cedana job` has many subcommands such as `list`, `kill`,m `delete`, etc. Check the [CLI reference](../references/cli/cedana_job.md) for all available subcommands.
+The subcommand `cedana job` has many subcommands such as `list`, `kill`, `delete`, etc. Check the [CLI reference](../references/cli/cedana_job.md) for all available subcommands.
 
 ```sh
 cedana job list

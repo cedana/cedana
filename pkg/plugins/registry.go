@@ -3,14 +3,14 @@ package plugins
 // Local registry of plugins that are supported by Cedana
 // XXX: This list is needed locally so when all plugins are loaded,
 // we only want to attempt to load the ones that are 'Supported'.
-// GPU plugin, for example, is not 'External' and thus cannot be loaded
+// GPU plugin, for example, is 'External' and thus cannot be loaded
 // by Go, so we shouldn't try, as it's undefined behavior.
 var Registry = []Plugin{
 	// C/R tools
 	{
 		Name:     "criu",
 		Type:     EXTERNAL,
-		Binaries: []Binary{{Name: "criu"}},
+		Binaries: []Binary{{Name: "criu", Caps: true}},
 	},
 	{
 		Name:      "cloud-hypervisor",
@@ -78,11 +78,6 @@ var Registry = []Plugin{
 		Libraries: []Binary{{Name: "libcedana-storage-s3.so"}},
 	},
 	{
-		Name:      "storage/gcs",
-		Type:      SUPPORTED,
-		Libraries: []Binary{{Name: "libcedana-storage-gcs.so"}},
-	},
-	{
 		Name:      "storage/csx",
 		Type:      SUPPORTED,
 		Libraries: []Binary{{Name: "libcedana-storage-csx.so"}},
@@ -110,12 +105,6 @@ var Registry = []Plugin{
 		Type:      SUPPORTED,
 		Libraries: []Binary{{Name: "libcedana-k8s.so"}},
 		Binaries:  []Binary{},
-	},
-	{
-		Name:      "containerd/runtime-runc",
-		Type:      EXTERNAL,
-		Libraries: []Binary{},
-		Binaries:  []Binary{{Name: "cedana-shim-runc-v2"}},
 	},
 	{
 		Name:     "oci-runtime",

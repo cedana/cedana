@@ -1,23 +1,11 @@
 // Package overlay provides shared helpers for restoring a container's
 // overlayfs RW (upper) layer from a dump.
 //
-// It lives in the parent module so that runc plugin, the containerd
-// plugin, and the containerd runtime shim (cedana-containerd-runtime) can all
-// use it.
-//
 // The Linux overlayfs contract states that modifying the underlying
 // upper/lower directories of a *mounted* overlay is undefined behavior.
-// Therefore the RW layer must be restored into the upperdir *before* the
-// overlay is mounted, and only the component that performs the mount can do
-// that: the containerd shim (cedana-containerd-runtime), which populates the
-// upperdir just before mount.All on every restore path (Kubernetes and CLI
-// alike). It drops a marker so the runc plugin's post-mount restore is a
-// no-op.
-//
-// The runc plugin's post-mount restore remains as a fallback for the cases
-// the shim cannot handle (no readable checkpoint directory, e.g. streamed
-// dumps whose RW layer lives inside stream shards, or plain runc restores
-// where the overlay was mounted by a third party).
+// Therefore the RW layer is restored into the upperdir while the overlay is
+// not mounted: the caller unmounts the container's rootfs before the restore,
+// populates its upperdir and mounts it again with the same options.
 package overlay
 
 import (
@@ -46,34 +34,11 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// RW-layer dump file names. This is the single source of truth: the dump side
-// (plugins/runc) and every restore site (runc plugin, containerd plugin, and
-// the containerd runtime shim) reference these constants.
+// RW-layer dump file names, for whoever dumps and restores one.
 const (
 	DumpRWLayerManifestKey    = "rw-layer.manifest"
 	DumpRWLayerBatchFormatter = "rw-layer-%d.img"
 )
-
-// RestoredMarker is dropped in the snapshot directory (the parent of the
-// upperdir, which is outside the overlay's merged view and therefore invisible
-// to the container) once the RW layer has been restored. Its presence tells a
-// later, redundant restore attempt to skip and avoid a double-populate.
-const RestoredMarker = ".cedana-rw-restored"
-
-func MarkerPath(upperDir string) string {
-	return filepath.Join(filepath.Dir(upperDir), RestoredMarker)
-}
-
-func AlreadyRestored(upperDir string) bool {
-	_, err := os.Lstat(MarkerPath(upperDir))
-	return err == nil
-}
-
-// WriteMarker records that the RW layer for the given upperdir has been
-// restored.
-func WriteMarker(upperDir string) error {
-	return os.WriteFile(MarkerPath(upperDir), nil, 0o600)
-}
 
 // UpperDirFromMountOptions extracts the upperdir from a set of overlay mount
 // options
@@ -87,19 +52,15 @@ func UpperDirFromMountOptions(options []string) (string, error) {
 }
 
 // RestoreToUpperDir reads the RW-layer batches from the dump filesystem and
-// writes them into upperDir. Returns restored=false (and no error) if the
-// dump has no readable RW-layer manifest — e.g. the checkpoint has no RW
-// layer at all, or it is a streamed dump whose RW layer lives inside stream
-// shards. Callers must only drop the restored marker when restored is true,
-// otherwise the post-mount fallback (which may have a streaming-capable dump
-// filesystem) would be skipped and the RW layer silently lost.
-func RestoreToUpperDir(ctx context.Context, dump afero.Fs, upperDir string) (restored bool, err error) {
+// writes them into upperDir. A dump without a readable RW-layer manifest (the
+// checkpoint has no RW layer) restores nothing, without error.
+func RestoreToUpperDir(ctx context.Context, dump afero.Fs, upperDir string) error {
 	manifestFile, err := dump.Open(DumpRWLayerManifestKey)
 	if err != nil {
-		log.Debug().Err(err).Msg("no RW layer manifest found, skipping restore")
-		return false, nil
+		log.Ctx(ctx).Debug().Err(err).Msg("no RW layer manifest found, skipping restore")
+		return nil
 	}
-	return true, restoreFromManifest(ctx, dump, upperDir, manifestFile)
+	return restoreFromManifest(ctx, dump, upperDir, manifestFile)
 }
 
 // restoreFromManifest reads the RW-layer batches listed in the manifest and
@@ -109,12 +70,10 @@ func restoreFromManifest(ctx context.Context, dump afero.Fs, upperDir string, ma
 	defer manifestFile.Close()
 
 	totalEntries := 0
-	log.Info().Str("upperDir", upperDir).Msg("RW layer restore starting")
+	log.Ctx(ctx).Info().Str("upperDir", upperDir).Msg("RW layer restore starting")
 	defer func() {
-		if err != nil {
-			log.Error().Err(err).Str("upperDir", upperDir).Msg("RW layer restore failed")
-		} else {
-			log.Info().Str("upperDir", upperDir).Int("entries", totalEntries).Msg("RW layer restore complete")
+		if err == nil {
+			log.Ctx(ctx).Info().Str("upperDir", upperDir).Msgf("RW layer restored, %d entries", totalEntries)
 		}
 	}()
 
@@ -136,7 +95,7 @@ func restoreFromManifest(ctx context.Context, dump afero.Fs, upperDir string, ma
 		}
 		batchCount = int(tb)
 	}
-	log.Debug().Int("batches", batchCount).Msg("found rw layer batches from manifest")
+	log.Ctx(ctx).Debug().Int("batches", batchCount).Msg("found rw layer batches from manifest")
 
 	for batchIdx := 0; batchIdx < batchCount; batchIdx++ {
 		filePath := fmt.Sprintf(DumpRWLayerBatchFormatter, batchIdx)
@@ -210,7 +169,7 @@ func restoreFromManifest(ctx context.Context, dump afero.Fs, upperDir string, ma
 					return fmt.Errorf("failed to create directory %s: %v", fullPath, err)
 				}
 				if err := unix.Chmod(fullPath, mode&0o7777); err != nil {
-					log.Warn().Err(err).Str("path", fullPath).Msg("failed to set directory permissions")
+					log.Ctx(ctx).Warn().Err(err).Str("path", fullPath).Msg("failed to set directory permissions")
 				}
 			case syscall.S_IFREG: // regular file
 				// Remove any existing object first, then create with O_NOFOLLOW,
@@ -236,37 +195,37 @@ func restoreFromManifest(ctx context.Context, dump afero.Fs, upperDir string, ma
 					return fmt.Errorf("failed to create named pipe %s: %v", fullPath, err)
 				}
 			default:
-				log.Warn().Str("path", fullPath).Uint32("mode", mode).Msg("unsupported file type during restore")
+				log.Ctx(ctx).Warn().Str("path", fullPath).Uint32("mode", mode).Msg("unsupported file type during restore")
 				continue
 			}
 
 			if err := os.Lchown(fullPath, int(rwLayerFile.GetUid()), int(rwLayerFile.GetGid())); err != nil {
-				log.Warn().Err(err).Str("path", fullPath).Msg("failed to set ownership")
+				log.Ctx(ctx).Warn().Err(err).Str("path", fullPath).Msg("failed to set ownership")
 			}
 
 			// Must be a file-type comparison, not a bitmask test: S_IFLNK
 			// (0120000) shares bits with S_IFREG/S_IFCHR/S_IFBLK/S_IFSOCK
 			if fileType != syscall.S_IFLNK {
 				if err := unix.Chmod(fullPath, mode&0o7777); err != nil {
-					log.Warn().Err(err).Str("path", fullPath).Msg("failed to set permissions")
+					log.Ctx(ctx).Warn().Err(err).Str("path", fullPath).Msg("failed to set permissions")
 				}
 			}
 
 			for name, encodedValue := range rwLayerFile.GetXattrs() {
 				value, err := base64.StdEncoding.DecodeString(encodedValue)
 				if err != nil {
-					log.Warn().Err(err).Str("xattr", name).Str("path", fullPath).Msg("failed to decode xattr")
+					log.Ctx(ctx).Warn().Err(err).Str("xattr", name).Str("path", fullPath).Msg("failed to decode xattr")
 					continue
 				}
 				if err := unix.Lsetxattr(fullPath, name, value, 0); err != nil {
-					log.Warn().Err(err).Str("xattr", name).Str("path", fullPath).Msg("failed to set xattr")
+					log.Ctx(ctx).Warn().Err(err).Str("xattr", name).Str("path", fullPath).Msg("failed to set xattr")
 				}
 			}
 
 			if rwLayerFile.GetMtime() > 0 && fileType != syscall.S_IFLNK {
 				mtime := time.Unix(0, int64(rwLayerFile.GetMtime()))
 				if err := os.Chtimes(fullPath, mtime, mtime); err != nil {
-					log.Warn().Err(err).Str("path", fullPath).Msg("failed to set mtime")
+					log.Ctx(ctx).Warn().Err(err).Str("path", fullPath).Msg("failed to set mtime")
 				}
 			}
 		}

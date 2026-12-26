@@ -136,12 +136,11 @@ SKIP_HELM?=0
 HELPER_REPO?=
 HELPER_TAG?=""
 HELPER_DIGEST?=""
-CONTROLLER_REPO?=
-CONTROLLER_TAG?=""
-CONTROLLER_DIGEST?=""
-PROPAGATOR_REPO?=
-PROPAGATOR_TAG?=""
-PROPAGATOR_DIGEST?=""
+SPOKE_REPO?=
+SPOKE_TAG?=""
+SPOKE_DIGEST?=""
+UI_REPO?=
+UI_DIGEST?=""
 HELM_CHART?=""
 FORMATTER?=pretty
 BATS_CMD_TAGS=BATS_NO_FAIL_FOCUS_RUN=1 BATS_RETRIES=$(RETRIES) bats \
@@ -153,11 +152,25 @@ BATS_CMD=BATS_NO_FAIL_FOCUS_RUN=1 BATS_RETRIES=$(RETRIES) bats \
 				--output /tmp --report-formatter $(FORMATTER) --parallel-binary-name rush \
 				--allow-empty-suite
 
-test: test-unit test-regression test-k8s test-slurm ## Run all tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1])
+test: test-unit test-scripts test-regression test-k8s test-slurm ## Run all tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1])
 
-test-unit: ## Run unit tests (with benchmarks)
+test-unit: ## Run unit tests (with benchmarks), looking for data races
 	@echo "Running unit tests..."
-	$(GOCMD) test -v $(GOMODULE)/... -bench=. -benchmem
+	$(GOCMD) test -race -v $(GOMODULE)/... -bench=. -benchmem
+
+test-scripts: ## Run the tests of the install scripts
+	if [ -f /.dockerenv ]; then \
+		echo "Running script tests..." ;\
+		$(BATS_CMD) --jobs 1 scripts plugins/k8s/scripts ; status=$$? ;\
+		if [ -f /tmp/report.xml ]; then \
+			mv /tmp/report.xml /tmp/report-scripts.xml ;\
+		fi ;\
+		exit $$status ;\
+	else \
+		$(MAKE) cedana && \
+		echo "Running in container $(DOCKER_TEST_IMAGE)..." && \
+		docker run --rm -t -v $(PWD):/src:ro $(DOCKER_TEST_IMAGE) make test-scripts ARGS="$(ARGS)" ;\
+	fi
 
 test-regression: ## Run regression tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1], REPORT=<name>, DAEMON_MODE=[both|isolated|persistent])
 	if [ -f /.dockerenv ]; then \
@@ -271,11 +284,12 @@ test-k8s: ## Run kubernetes e2e tests (PARALLELISM=<n>, GPU=[0|1], K3S_CONTAINER
 				K3S_CONTAINERD=$(K3S_CONTAINERD) \
 				K3S_VERSION=$(K3S_VERSION) \
 				CONTAINERD_VERSION=$(CONTAINERD_VERSION) \
-				CLUSTER_ID=$(CLUSTER_ID) \
 				SKIP_HELM=$(SKIP_HELM) \
-				CONTROLLER_REPO=$(CONTROLLER_REPO) \
-				CONTROLLER_TAG=$(CONTROLLER_TAG) \
-				CONTROLLER_DIGEST=$(CONTROLLER_DIGEST) \
+				SPOKE_REPO=$(SPOKE_REPO) \
+				SPOKE_TAG=$(SPOKE_TAG) \
+				SPOKE_DIGEST=$(SPOKE_DIGEST) \
+				UI_REPO=$(UI_REPO) \
+				UI_DIGEST=$(UI_DIGEST) \
 				HELPER_REPO=$(HELPER_REPO) \
 				HELPER_TAG=$(HELPER_TAG) \
 				HELPER_DIGEST=$(HELPER_DIGEST) \
@@ -297,11 +311,12 @@ test-k8s: ## Run kubernetes e2e tests (PARALLELISM=<n>, GPU=[0|1], K3S_CONTAINER
 				K3S_CONTAINERD=$(K3S_CONTAINERD) \
 				K3S_VERSION=$(K3S_VERSION) \
 				CONTAINERD_VERSION=$(CONTAINERD_VERSION) \
-				CLUSTER_ID=$(CLUSTER_ID) \
 				SKIP_HELM=$(SKIP_HELM) \
-				CONTROLLER_REPO=$(CONTROLLER_REPO) \
-				CONTROLLER_TAG=$(CONTROLLER_TAG) \
-				CONTROLLER_DIGEST=$(CONTROLLER_DIGEST) \
+				SPOKE_REPO=$(SPOKE_REPO) \
+				SPOKE_TAG=$(SPOKE_TAG) \
+				SPOKE_DIGEST=$(SPOKE_DIGEST) \
+				UI_REPO=$(UI_REPO) \
+				UI_DIGEST=$(UI_DIGEST) \
 				HELPER_REPO=$(HELPER_REPO) \
 				HELPER_TAG=$(HELPER_TAG) \
 				HELPER_DIGEST=$(HELPER_DIGEST) \
@@ -310,7 +325,7 @@ test-k8s: ## Run kubernetes e2e tests (PARALLELISM=<n>, GPU=[0|1], K3S_CONTAINER
 		fi ;\
 	fi
 
-test-slurm: ## Run slurm e2e tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1])
+test-slurm: ## Run slurm e2e tests (PARALLELISM=<n>, GPU=[0|1], TAGS=<tags>, RETRIES=<retries>, DEBUG=[0|1], SLURM_INSTALL=[builds|node-by-node|all-nodes|configless|none])
 	if [ -f /.dockerenv ]; then \
 		echo "Running slurm e2e tests..." ;\
 		echo "Retries: $(RETRIES)" ;\
@@ -401,19 +416,14 @@ PLUGIN_BIN_COPY_CSX=find /usr/local/bin -type f -name 'csx' -exec docker cp {} $
 RUSH_BIN_COPY=find /usr/local/bin -type f -name 'rush' -exec docker cp {} $(DOCKER_TEST_CONTAINER_NAME):{} \; >/dev/null
 HELM_CHART_COPY=if [ -n "$$HELM_CHART" ]; then docker cp $(HELM_CHART) $(DOCKER_TEST_CONTAINER_NAME):/helm-chart ; fi >/dev/null
 
+# What the tests take from the environment, by name: every user of the machine can read a command line
+DOCKER_TEST_ENV=CEDANA_CLOUD_URL CEDANA_CLOUD_TOKEN_URL CEDANA_CLOUD_CLIENT_ID CEDANA_CLOUD_CLIENT_SECRET \
+	CEDANA_LOG_LEVEL CEDANA_METRICS CEDANA_PROFILING_ENABLED HF_TOKEN \
+	AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_REGION \
+	GCLOUD_PROJECT_ID GCLOUD_SERVICE_ACCOUNT_KEY GCLOUD_REGION EKS_CLUSTER_NAME GKE_CLUSTER_NAME NB_CLUSTER_NAME
 DOCKER_TEST_CREATE_OPTS=--privileged --init --cgroupns=host --stop-signal=SIGTERM --entrypoint tail --name=$(DOCKER_TEST_CONTAINER_NAME) \
 				-v $(PWD):/src:ro -v /var/run/docker.sock:/var/run/docker.sock \
-				-e CEDANA_URL=$(CEDANA_URL) -e CEDANA_AUTH_TOKEN=$(CEDANA_AUTH_TOKEN) \
-				-e PROPAGATOR_REPO=$(PROPAGATOR_REPO) -e PROPAGATOR_DIGEST=$(PROPAGATOR_DIGEST) -e PROPAGATOR_TAG=$(PROPAGATOR_TAG) \
-				-e PROPAGATOR_BUCKET_NAME=$(PROPAGATOR_BUCKET_NAME) -e PROPAGATOR_PLUGINS_BUCKET=$(PROPAGATOR_PLUGINS_BUCKET) \
-				-e DOCKER_USERNAME=$(DOCKER_USERNAME) -e DOCKER_TOKEN=$(DOCKER_TOKEN) \
-				-e CEDANA_LOG_LEVEL=$(CEDANA_LOG_LEVEL) \
-				-e CEDANA_METRICS_ENABLED=$(CEDANA_METRICS_ENABLED) -e CEDANA_PROFILING_ENABLED=$(CEDANA_PROFILING_ENABLED) \
-				-e HF_TOKEN=$(HF_TOKEN) \
-				-e AWS_ACCESS_KEY_ID=$(AWS_ACCESS_KEY_ID) -e AWS_SECRET_ACCESS_KEY=$(AWS_SECRET_ACCESS_KEY) -e AWS_SESSION_TOKEN=$(AWS_SESSION_TOKEN) -e AWS_REGION=$(AWS_REGION) \
-				-e GCLOUD_PROJECT_ID=$(GCLOUD_PROJECT_ID) -e GCLOUD_SERVICE_ACCOUNT_KEY='$(GCLOUD_SERVICE_ACCOUNT_KEY)' -e GCLOUD_REGION=$(GCLOUD_REGION) \
-				-e OTEL_EXPORTER_OTLP_ENDPOINT=$(OTEL_EXPORTER_OTLP_ENDPOINT) -e OTEL_EXPORTER_OTLP_HEADERS=$(OTEL_EXPORTER_OTLP_HEADERS) \
-				-e EKS_CLUSTER_NAME=$(EKS_CLUSTER_NAME) -e GKE_CLUSTER_NAME=$(GKE_CLUSTER_NAME) -e NB_CLUSTER_NAME=$(NB_CLUSTER_NAME)\
+				$(foreach v,$(DOCKER_TEST_ENV),-e $(v)) \
 				$(DOCKER_ADDITIONAL_OPTS)
 DOCKER_TEST_CREATE=docker create $(DOCKER_TEST_CREATE_OPTS) $(DOCKER_TEST_IMAGE) -f /dev/null >/dev/null && \
 						$(PLUGIN_LIB_COPY) && \
@@ -436,16 +446,22 @@ DOCKER_TEST_CREATE_NO_PLUGINS_CUDA=docker create --gpus=all --ipc=host $(DOCKER_
 
 CEDANA_SLURM_DIR?=$(shell if [ -d ../cedana-slurm ]; then cd ../cedana-slurm && pwd; fi)
 SLURM_ARTIFACTS_DIR?=$(shell if [ -d ../artifacts ]; then cd ../artifacts && pwd; fi)
-DOCKER_TEST_CREATE_SLURM_OPTS=$(if $(CEDANA_SLURM_DIR),-v $(CEDANA_SLURM_DIR):/cedana-slurm,) $(if $(SLURM_ARTIFACTS_DIR),-v $(SLURM_ARTIFACTS_DIR):/artifacts:ro,)
+DOCKER_TEST_CREATE_SLURM_OPTS=$(if $(CEDANA_SLURM_DIR),-v $(CEDANA_SLURM_DIR):/cedana-slurm,) $(if $(SLURM_ARTIFACTS_DIR),-v $(SLURM_ARTIFACTS_DIR):/artifacts:ro,) \
+				$(foreach v,$(SLURM_TEST_ENV),$(if $($(v)),-e $(v)))
+# What the SLURM tests take from the environment: how Cedana gets on the cluster, on which SLURM, and from where
+# (test/helpers/slurm_setup.bash)
+export SLURM_INSTALL?=builds
+SLURM_TEST_ENV=SLURM_INSTALL SLURM_INSTALL_VERSIONS SLURM_INSTALL_STORAGE SLURM_VERSION SLURM_BASE_IMAGE SLURM_SUBMIT_USER COMPUTE_NODES LOGIN_NODES PREEMPT \
+	NFS_ROOT_SQUASH CEDANA_SLURM_UNPRIVILEGED CEDANA_SPOKE_IMAGE CEDANA_UI_IMAGE CEDANA_CLOUD_ENROLLMENT_TOKEN
 
 SLURM_ARTIFACTS_INSTALL=docker exec $(DOCKER_TEST_CONTAINER_NAME) bash -c '\
 	if [ -d /artifacts ]; then \
 		cp -f /artifacts/cedana/cedana /usr/local/bin/ 2>/dev/null; \
 		cp -f /artifacts/criu/criu /usr/local/bin/ 2>/dev/null; \
-		cp -f /artifacts/slurm/build/cedana-slurm /usr/local/bin/ 2>/dev/null; \
-		cp -f /artifacts/plugin-slurm/libcedana-slurm.so /usr/local/lib/ 2>/dev/null; \
+		cp -f /artifacts/slurm/build/cedana-slurm /artifacts/slurm/build/cedana-slurm-task /usr/local/bin/ 2>/dev/null; \
+		cp -f /artifacts/plugin-*/libcedana-*.so /usr/local/lib/ 2>/dev/null; \
 		cp -f /artifacts/slurm/build/*.so /usr/local/lib/ 2>/dev/null; \
-		chmod +x /usr/local/bin/cedana /usr/local/bin/criu /usr/local/bin/cedana-slurm 2>/dev/null; \
+		chmod 0755 /usr/local/bin/cedana /usr/local/bin/criu /usr/local/bin/cedana-slurm* 2>/dev/null; \
 	fi'
 
 DOCKER_TEST_CREATE_SLURM=docker create $(DOCKER_TEST_CREATE_OPTS) $(DOCKER_TEST_CREATE_SLURM_OPTS) $(DOCKER_TEST_IMAGE) -f /dev/null >/dev/null && \
@@ -502,6 +518,9 @@ docker-test-cuda-push: ## Push the test Docker image for CUDA (DOCKER_TEST_IMAGE
 format: ## Format all code
 	@echo "Formatting code..."
 	$(GOCMD) fmt ./...
+
+docs-gen: cedana plugins ## Generate the reference pages in docs/ from the code
+	CEDANA_PLUGINS_LIB_DIR=$(OUT_DIR) $(OUT_DIR)/$(BINARY) docs-gen
 
 spacing=24
 help:  ## Display this help

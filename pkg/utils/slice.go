@@ -4,16 +4,6 @@ import "fmt"
 
 // List utils
 
-func IntToInt32Slice(slice []int) []int32 {
-	var ints []int32
-
-	for _, v := range slice {
-		ints = append(ints, int32(v))
-	}
-
-	return ints
-}
-
 func Int32ToIntSlice(slice []int32) []int {
 	var ints []int
 

@@ -1,8 +1,13 @@
 package config
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/cedana/cedana/pkg/flags"
@@ -11,21 +16,16 @@ import (
 )
 
 const (
-	DIR_PATH   = "/etc/cedana"
-	FILE_NAME  = "config"
-	FILE_TYPE  = "json"
-	DIR_PERM   = 0o755
-	FILE_PERM  = 0o644
-	ENV_PREFIX = "CEDANA"
+	DIR_PATH    = "/etc/cedana"
+	FILE_NAME   = "config"
+	FILE_TYPE   = "json"
+	LOGIN_NAME  = "login"
+	DIR_PERM    = 0o755
+	FILE_PERM   = 0o644
+	SECRET_PERM = 0o600
+	ENV_PREFIX  = "CEDANA"
 
-	// NOTE: `localhost` server inside kubernetes may or may not work
-	// based on firewall and network configuration, it would only work
-	// on local system, hence for serving on TCP default is 0.0.0.0
-	DEFAULT_TCP_ADDR  = "0.0.0.0:8080"
 	DEFAULT_SOCK_ADDR = "/run/cedana.sock"
-	// Root only: every RPC acts as root (Run takes the caller's chosen UID, Dump reads
-	// any process), so access to the socket is root access, as with docker.sock.
-	DEFAULT_SOCK_PERMS = 0o660
 
 	DEFAULT_PROTOCOL            = "unix"
 	DEFAULT_LOG_LEVEL           = "info"
@@ -37,15 +37,14 @@ const (
 	DEFAULT_CHECKPOINT_ASYNC                  = false
 	DEFAULT_CHECKPOINT_STREAM_MEMORY_LIMIT_MB = 4000
 
-	DEFAULT_DB_REMOTE = false
-	DEFAULT_DB_PATH   = "/tmp/cedana.db"
+	DEFAULT_DB_PATH = "/tmp/cedana.db"
 
 	DEFAULT_PROFILING_ENABLED   = true
 	DEFAULT_PROFILING_DETAILED  = true
 	DEFAULT_PROFILING_PRECISION = "auto"
 
-	DEFAULT_CONNECTION_URL        = "https://sandbox.cedana.ai/v1"
-	DEFAULT_CONNECTION_AUTH_TOKEN = ""
+	DEFAULT_DOOR      = "/run/cedana/door.sock"
+	DEFAULT_CLOUD_URL = "https://cloud.cedana.ai"
 
 	DEFAULT_METRICS = false
 
@@ -80,20 +79,24 @@ const (
 	DEFAULT_PLUGINS_BIN_DIR = "/usr/local/bin"
 	DEFAULT_PLUGINS_BUILDS  = "release"
 
-	DEFAULT_SLURM_DB_PORT = 3306
-	DEFAULT_SLURM_DB_NAME = "slurm_acct_db"
+	DEFAULT_SLURM_SPOKE_CA        = "/etc/cedana/spoke-ca.crt"
+	DEFAULT_SLURM_SPOKE_API_PORT  = "8090"
+	DEFAULT_SLURM_SPOKE_DOOR_PORT = "8443"
 
 	DEFAULT_K8S_FALLBACK_COLD_START = true
 	DEFAULT_K8S_INSTALL_DEPS        = true
+	DEFAULT_K8S_SPOKE_DOOR_PORT     = "8443"
 
 	DEFAULT_AWS_CREDENTIALS_MODE = "static"
 
 	DEFAULT_CSX_SOCK_ADDR = "/run/csx.sock"
 )
 
-// The default global config. This will get overwritten
-// by the config file or env vars during startup, if they exist.
-var Global Config = Config{
+// The config in use: the defaults, which the config file and env vars overwrite during startup, if
+// they exist.
+var Global = Defaults
+
+var Defaults = Config{
 	// NOTE: Don't specify default address here as it depends on default protocol.
 	// Use above constants for default address for each protocol.
 	Protocol:         DEFAULT_PROTOCOL,
@@ -108,18 +111,15 @@ var Global Config = Config{
 		StreamMemoryLimit: DEFAULT_CHECKPOINT_STREAM_MEMORY_LIMIT_MB,
 	},
 	DB: DB{
-		Remote: DEFAULT_DB_REMOTE,
-		Path:   DEFAULT_DB_PATH,
+		Path: DEFAULT_DB_PATH,
 	},
 	Profiling: Profiling{
 		Enabled:   DEFAULT_PROFILING_ENABLED,
 		Detailed:  DEFAULT_PROFILING_DETAILED,
 		Precision: DEFAULT_PROFILING_PRECISION,
 	},
-	Connection: Connection{
-		URL:       DEFAULT_CONNECTION_URL,
-		AuthToken: DEFAULT_CONNECTION_AUTH_TOKEN,
-	},
+	Door:     DEFAULT_DOOR,
+	CloudURL: DEFAULT_CLOUD_URL,
 	Client: Client{
 		WaitForReady: DEFAULT_CLIENT_WAIT_FOR_READY,
 	},
@@ -156,13 +156,15 @@ var Global Config = Config{
 		Builds: DEFAULT_PLUGINS_BUILDS,
 	},
 	Slurm: Slurm{
-		Unprivileged: false,
-		DBPort:       DEFAULT_SLURM_DB_PORT,
-		DBName:       DEFAULT_SLURM_DB_NAME,
+		Unprivileged:  false,
+		SpokeCA:       DEFAULT_SLURM_SPOKE_CA,
+		SpokeAPIPort:  DEFAULT_SLURM_SPOKE_API_PORT,
+		SpokeDoorPort: DEFAULT_SLURM_SPOKE_DOOR_PORT,
 	},
 	K8s: K8s{
 		FallbackColdStart: DEFAULT_K8S_FALLBACK_COLD_START,
 		InstallDeps:       DEFAULT_K8S_INSTALL_DEPS,
+		SpokeDoorPort:     DEFAULT_K8S_SPOKE_DOOR_PORT,
 	},
 	AWS: AWS{
 		CredentialsMode: DEFAULT_AWS_CREDENTIALS_MODE,
@@ -256,16 +258,22 @@ func Load(args ...Args) (err error) {
 
 	err = viper.ReadInConfig()
 	if err != nil {
-		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
+		if errors.Is(err, fs.ErrPermission) {
+			fmt.Fprintf(os.Stderr, "Warning: only root can read %s: going on with the defaults\n", viper.ConfigFileUsed())
+		} else if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
 			return fmt.Errorf("Config file %s is either outdated or invalid. Please delete or update it: %w", viper.ConfigFileUsed(), err)
 		}
+	}
+
+	if err := mergeLogin(); err != nil {
+		return err
 	}
 
 	if a.Config != "" {
 		reader := strings.NewReader(a.Config)
 		err = viper.MergeConfig(reader)
 		if err != nil {
-			return fmt.Errorf("Provided config string is invalid: %w", err)
+			return fmt.Errorf("provided config string is invalid: %w", err)
 		}
 	}
 
@@ -277,8 +285,102 @@ func Load(args ...Args) (err error) {
 	return nil
 }
 
-// Init initializes and writes the config file. Overwrites any existing config file, and the values
-// used are from the global defaults overridden by env vars.
+// path of the config file
+func path() string {
+	return filepath.Join(Dir, FILE_NAME+"."+FILE_TYPE)
+}
+
+// loginPath is the path of the file with the machine's login, which only root can read
+func loginPath() string {
+	return filepath.Join(Dir, LOGIN_NAME+"."+FILE_TYPE)
+}
+
+func mergeLogin() error {
+	login, err := os.ReadFile(loginPath())
+	if err != nil {
+		return nil // not logged in, or not for this user to read
+	}
+	if err := viper.MergeConfig(bytes.NewReader(login)); err != nil {
+		return fmt.Errorf("the login in %s is invalid. Please log in again: %w", loginPath(), err)
+	}
+	return nil
+}
+
+// AccessKey is the machine's login as it is now: `cedana login` or `cedana logout` may have run
+// since this process read its config. The environment's takes precedence, as for every setting.
+func AccessKey() string {
+	if key := os.Getenv(EnvVar("access_key")); key != "" {
+		return key
+	}
+	var saved struct {
+		AccessKey string `json:"access_key"`
+	}
+	if data, err := os.ReadFile(loginPath()); err == nil {
+		json.Unmarshal(data, &saved)
+	}
+	return saved.AccessKey
+}
+
+// SaveAccessKey keeps the machine's login, with the Cedana Cloud it is for unless that is the default
+// one. None logs out.
+func SaveAccessKey(key string) error {
+	if key == "" {
+		if err := os.Remove(loginPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	} else {
+		login := map[string]string{"access_key": key}
+		if Global.CloudURL != DEFAULT_CLOUD_URL {
+			login["cloud_url"] = Global.CloudURL
+		}
+		data, err := json.Marshal(login)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(Dir, DIR_PERM); err != nil {
+			return err
+		}
+		// Beside it first, so that nobody finds half a file, nor one they can read with the key in it
+		tmp := loginPath() + ".tmp"
+		os.Remove(tmp)
+		if err := os.WriteFile(tmp, append(data, '\n'), SECRET_PERM); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp, loginPath()); err != nil {
+			return errors.Join(err, os.Remove(tmp))
+		}
+	}
+	Global.AccessKey = key
+	return nil
+}
+
+// WithoutCredentials is the config as JSON for a cedana that the daemon or a container's runtime starts,
+// which goes on its command line or in the container's annotations: others see it there. That cedana
+// merges it over the host's config, so what is left out keeps the host's value.
+func WithoutCredentials() ([]byte, error) {
+	cfg := Global
+	// NOTE: that cedana shares the stdio of what it runs, so would print profiling data into it, and
+	// would write the daemon's profiling JSON over the daemon's own
+	cfg.Profiling.Enabled, cfg.Profiling.Path = false, ""
+
+	full, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(full, &fields); err != nil {
+		return nil, err
+	}
+	delete(fields, "access_key")
+	if aws, ok := fields["aws"].(map[string]any); ok {
+		delete(aws, "access_key_id")
+		delete(aws, "secret_access_key")
+	}
+	return json.Marshal(fields)
+}
+
+// Init initializes and writes the config file. Overwrites any existing config file, and the
+// values used are from the global defaults overridden by env vars.
 func Init(args ...Args) error {
 	var a Args
 	if len(args) > 0 {
@@ -292,7 +394,6 @@ func Init(args ...Args) error {
 	}
 
 	viper.AddConfigPath(Dir)
-	viper.SetConfigPermissions(FILE_PERM)
 	viper.SetConfigType(FILE_TYPE)
 	viper.SetConfigName(FILE_NAME)
 
@@ -318,16 +419,24 @@ func Init(args ...Args) error {
 		reader := strings.NewReader(a.Config)
 		err = viper.MergeConfig(reader)
 		if err != nil {
-			return fmt.Errorf("Provided config string is invalid: %w", err)
+			return fmt.Errorf("provided config string is invalid: %w", err)
 		}
 	}
 
-	err = viper.SafeWriteConfig()
+	settings, perm := viper.AllSettings(), os.FileMode(FILE_PERM)
+	delete(settings, "access_key") // has a file of its own (SaveAccessKey)
+	if viper.GetString("aws.secret_access_key") != "" {
+		perm = SECRET_PERM
+	}
+	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
-		err = viper.WriteConfig()
-		if err != nil {
-			return fmt.Errorf("Failed to write config file: %w", err)
-		}
+		return err
+	}
+	if err := errors.Join(os.WriteFile(path(), append(data, '\n'), perm), os.Chmod(path(), perm)); err != nil {
+		return fmt.Errorf("failed to write config file: %w", err)
+	}
+	if err := mergeLogin(); err != nil {
+		return err
 	}
 
 	err = viper.Unmarshal(&Global)
@@ -353,21 +462,25 @@ func setDefaults() {
 // in the config type and binds an env var for it. The env var
 // is prefixed with the envVarPrefix, all uppercase.
 //
-// Example: The field `cli.wait_for_ready` will bind to env var `CEDANA_CLI_WAIT_FOR_READY`.
+// Example: The field `client.wait_for_ready` will bind to env var `CEDANA_CLIENT_WAIT_FOR_READY`.
 func bindEnvVars() {
 	viper.SetEnvPrefix(ENV_PREFIX)
 	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	for _, field := range utils.ListLeaves(Config{}) {
 		tag := utils.GetTag(Config{}, field, FILE_TYPE)
-		envVar := ENV_PREFIX + "_" + strings.ToUpper(strings.ReplaceAll(tag, ".", "_"))
 
 		// get env aliases from struct tag
 		aliasesStr := utils.GetTag(Config{}, field, "env_aliases")
-		aliases := []string{tag, envVar}
+		aliases := []string{tag, EnvVar(tag)}
 		aliases = append(aliases, strings.Split(aliasesStr, ",")...)
 
 		viper.MustBindEnv(aliases...)
 	}
 
 	viper.AutomaticEnv()
+}
+
+// EnvVar is the environment variable of a setting, e.g. CEDANA_CHECKPOINT_DIR of checkpoint.dir.
+func EnvVar(setting string) string {
+	return ENV_PREFIX + "_" + strings.ToUpper(strings.ReplaceAll(setting, ".", "_"))
 }

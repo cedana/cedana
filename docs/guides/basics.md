@@ -1,6 +1,6 @@
 # Checkpoint/restore basics
 
-The Cedana daemon is designed to checkpoint/restore processes as well as containers.
+The Cedana daemon is designed to checkpoint/restore processes as well as containers. It is for root only, so the commands need `sudo`, except [without it](#without-daemon).
 
 ## Checkpoint
 
@@ -26,8 +26,6 @@ See [CLI reference](../references/cli/cedana_dump_process.md) for all available 
 
 ## Restore
 
-### Using daemon
-
 ```sh
 cedana restore <type> ...
 ```
@@ -42,19 +40,21 @@ cedana restore process --path <path-to-dump>
 
 Notice that for restore the flag is called `--path` instead of `--dir` (as in dump), this is because it can be a path to a compressed file, or to a directory if not compressed.
 
-### Without daemon
+## Without daemon
 
 {% hint style="warning" %}
-Not all plugins support restoring without the daemon. Please check [features](../get-started/features.md) for details.
+Not all plugins support this. Please check [features](../get-started/features.md) for details.
 {% endhint %}
 
-It's also possible to restore directly as a child of the current shell command without the daemon:
+With `--no-server`, the command does the work itself, as the user who runs it:
 
 ```sh
+cedana run process --no-server -- <command>
+cedana dump process <PID> --no-server
 cedana restore process --path <path-to-dump> --no-server
 ```
 
-This is useful for scenarios where you want to restore a process as a child of the current shell, for example, to restore a shell process and interact with it directly.
+It needs no `sudo` for a process that is all your own, with [GPU support](gpu.md) or not (see [security](security.md#users-who-are-not-root)). What it runs or restores is a child of the command, which goes on until that exits. So you can also restore a shell process, for example, and interact with it directly.
 
 {% hint style="info" %}
 See [CLI reference](../references/cli/cedana_restore_process.md) for all available options for process restore.
@@ -91,7 +91,7 @@ cedana dump process <PID> --dir /tmp --name xyz --compression gzip
 
 This will create a compressed checkpoint file with the path `/tmp/xyz.tar.gz`. The `--name` flag is optional, and if not provided, the daemon will choose a unique name based on some metadata.
 
-When restoring, the daemon will automatically detect the compression algorithm used and decompress the file. Simply provide the path to the compressed file:
+When restoring, the daemon will automatically detect the compression algorithm used and decompress the file. Simply provide the path to the compressed file. Beside each checkpoint is its manifest, `<checkpoint>.manifest.json`, which a restore needs: move or copy the two together. It names what the checkpoint is made of, by component (`cedana`, `criu`, and `gpu` or `streamer` when they were used), each with its release and format, and which of Cedana's plugins a restore needs.
 
 ```sh
 cedana restore process --path /tmp/xyz.tar.gz
@@ -100,7 +100,7 @@ cedana restore process --path /tmp/xyz.tar.gz
 Supported values for `--compression` are `none`, `tar`, `gzip`, `lz4`, `zlib`.
 
 {% hint style="info" %}
-You may also specify the default compression algorithm in the [configuration](../get-started/configuration.md).
+The default is `none`, which leaves a local checkpoint as a directory and stores a remote one as a `.tar`. You may also specify the default compression algorithm in the [configuration](../get-started/configuration.md).
 {% endhint %}
 
 ## Remote storage
@@ -108,7 +108,6 @@ You may also specify the default compression algorithm in the [configuration](..
 Cedana supports checkpointing/restoring to/from remote storage, through storage plugins. Check out the following guides for specific remote storage:
 
 - [Amazon S3](storage/s3.md)
-- [Google Cloud Storage](storage/gcs.md)
 - [Cedana Storage](storage/cedana.md)
 - [Cedana Storage Express](storage/csx.md)
 

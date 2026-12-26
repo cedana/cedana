@@ -14,9 +14,8 @@ import (
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/io"
-	"github.com/cedana/cedana/pkg/keys"
-	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/profiling"
+	"github.com/cedana/cedana/pkg/signing"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/rs/zerolog/log"
@@ -78,6 +77,9 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 			defer os.RemoveAll(imagesDirectory)
 
 			decompress := func(ctx context.Context) (err error) {
+				start := time.Now()
+				defer func() { profiling.AddStep(ctx, "storage read", start, io.Moved(storage), err) }()
+
 				// Detect compression from path
 				compression, err := io.CompressionFromExt(path)
 				if err != nil {
@@ -92,7 +94,7 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 					err = errors.Join(err, tarball.Close())
 				}()
 
-				log.Debug().Str("path", path).Str("compression", compression).Msg("decompressing tarball")
+				log.Ctx(ctx).Debug().Str("path", path).Str("compression", compression).Msg("decompressing tarball")
 
 				tarball = profiling.IOCategory(ctx, tarball, "storage", io.Untar, compression)
 				err = io.Untar(tarball, imagesDirectory, compression)
@@ -100,7 +102,7 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 					return fmt.Errorf("failed to decompress dump: %v", err)
 				}
 
-				log.Debug().Str("path", path).Str("compression", compression).Msg("decompressed tarball")
+				log.Ctx(ctx).Debug().Str("path", path).Str("compression", compression).Msg("decompressed tarball")
 
 				return nil
 			}
@@ -116,7 +118,7 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 			// Whoever else can write to the checkpoint could change a file between its check
 			// and its use. A signed dump leaves it root's (makeRootOnly); one extracted above
 			// is as its archive had it, in a directory of the daemon's own.
-			var signed *manifest.Manifest
+			var signed *signing.Manifest
 			var err error
 			if extracted {
 				err = makeRootOnly(imagesDirectory)
@@ -125,17 +127,19 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 				err = fmt.Errorf("checkpoint %s is not a directory only root can change", imagesDirectory)
 			}
 			if err == nil {
-				// An incremental GPU checkpoint is restored on top of the ones before it, which
-				// stay where they were dumped: those are verified as well
-				signed, err = manifest.VerifyChain(imagesDirectory, config.Global.Checkpoint.TrustedKeys, true, rootOnly)
+				// A checkpoint made on top of others is restored on top of them, where they were
+				// dumped: those are verified as well
+				signed, err = signing.VerifyChain(imagesDirectory, config.Global.Checkpoint.TrustedKeys, opts.Hasher, rootOnly)
 			}
 			if err == nil {
-				ctx = context.WithValue(ctx, keys.GPU_EXPECTED_FILES_CONTEXT_KEY, signed.GPUFiles)
-				log.Info().Str("name", signed.Name).Str("host", signed.Host).Time("created", signed.Created).Msg("checkpoint signature verified")
+				if signed.Proof != "" {
+					opts.Hasher.Expect(signed.Proof)
+				}
+				log.Ctx(ctx).Info().Str("name", signed.Name).Str("host", signed.Host).Time("created", signed.Created).Msg("checkpoint signature verified")
 			} else if mode == "require" {
 				return nil, status.Errorf(codes.PermissionDenied, "refusing to restore: %v", err)
 			} else {
-				log.Warn().Err(err).Msg("checkpoint failed verification, restoring anyway (checkpoint.signing is \"warn\")")
+				log.Ctx(ctx).Warn().Err(err).Msg("checkpoint failed verification, restoring anyway (checkpoint.signing is \"warn\")")
 			}
 		} else if mode != "" && mode != "off" {
 			return nil, status.Errorf(codes.InvalidArgument, "invalid checkpoint.signing %q (off, warn, require)", mode)
@@ -164,9 +168,9 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 }
 
 // rootOnly reports whether only root can change the checkpoint in dir: the directory (see
-// manifest.RootOnly) and everything in it. A link in it is judged by manifest.Verify.
+// signing.RootOnly) and everything in it. A link in it is judged by signing.Verify.
 func rootOnly(dir string) bool {
-	if !manifest.RootOnly(dir) {
+	if !signing.RootOnly(dir) {
 		return false
 	}
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -179,7 +183,7 @@ func rootOnly(dir string) bool {
 		}
 		stat, ok := info.Sys().(*syscall.Stat_t)
 		writable := info.Mode().Perm()&0o022 != 0 && info.Mode()&fs.ModeSymlink == 0
-		if !ok || !manifest.OwnUser(stat.Uid) || writable {
+		if !ok || !signing.OwnUser(stat.Uid) || writable {
 			return fs.ErrPermission
 		}
 		return nil

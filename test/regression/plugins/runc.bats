@@ -21,6 +21,13 @@ setup() {
 }
 
 teardown() {
+    # A test's own overlay (OVERLAY_DIR, a tmpfs): its container and mounts go even if it failed
+    if [ -n "${OVERLAY_DIR:-}" ]; then
+        runc delete --force "$id" &>/dev/null || true
+        umount -l "$OVERLAY_DIR"/rootfs &>/dev/null || true
+        umount -l "$OVERLAY_DIR" &>/dev/null || true
+        rm -rf "$OVERLAY_DIR"
+    fi
     teardown_daemon
 }
 
@@ -111,7 +118,8 @@ teardown_file() {
 
     kill -TERM "$cedana_pid"
     wait_for_no_pid "$pid" 5
-    run wait $cedana_pid
+    status=0
+    wait "$cedana_pid" || status=$? # not with run: a subshell can't wait for our child, and says 255 while it exits
     assert_equal $status 42
 }
 
@@ -212,6 +220,26 @@ teardown_file() {
     assert_success
     dump_file=$(echo "$output" | tail -n 1 | awk '{print $NF}')
     assert_exists "$dump_file"
+
+    run runc kill "$id" KILL
+    run runc delete "$id"
+}
+
+# Whoever has its UID on this machine has nothing to do with it
+# bats test_tags=dump
+@test "dump container (that runs as a user)" {
+    id=$(unix_nano)
+    bundle="$(create_workload_bundle "date-loop.sh")"
+    chmod 755 "$(use_private_rootfs "$bundle")"
+    jq '.process.user = {uid: 1000, gid: 1000}' "$bundle/config.json" >"$bundle/config.json.new"
+    mv "$bundle/config.json.new" "$bundle/config.json"
+
+    runc run --bundle "$bundle" "$id" --detach
+    run cedana dump runc "$id"
+    assert_success
+
+    dump_file=$(awk '/Dumped to/ {print $NF}' <<<"$output")
+    assert_equal "$(find "$dump_file" ! -user root)" ""
 
     run runc kill "$id" KILL
     run runc delete "$id"
@@ -643,6 +671,7 @@ teardown_file() {
     id=$(unix_nano)
     bundle="$(create_workload_bundle "date-loop.sh")"
     dir=$(mktemp -d)
+    OVERLAY_DIR="$dir"
     # None of the overlay's dirs can be on overlay (e.g. the test container's root)
     mount -t tmpfs tmpfs "$dir"
     mount --make-shared "$dir" # as /run is, which the shim's rootfs is under
@@ -664,10 +693,6 @@ teardown_file() {
 
     # Older runc (e.g. 1.3) leaves the root private, so there's nothing to propagate
     if ! grep -E '^\S+ \S+ \S+ / / .* master:' /proc/"$(runc state "$id" | jq -r .pid)"/mountinfo >/dev/null; then
-        runc delete --force "$id"
-        umount -l "$dir"/rootfs
-        umount -l "$dir"
-        rm -rf "$dir"
         skip "$(runc --version | head -1) doesn't make the root a slave of the rootfs"
     fi
 
@@ -684,11 +709,51 @@ teardown_file() {
     assert_output "file-$id"
     run cat /proc/"$pid"/root/bind-dir/marker
     assert_output "dir-$id"
+}
+
+# The RW layer goes into a fresh overlay's upperdir (as a new snapshot's), with the overlay
+# unmounted for it: files written to a mounted overlay's upperdir may never show through it
+# bats test_tags=restore,rwlayer
+@test "restore container (RW layer into a fresh overlay)" {
+    id=$(unix_nano)
+    bundle="$(create_workload_bundle "date-loop.sh")"
+    dir=$(mktemp -d)
+    OVERLAY_DIR="$dir"
+    # None of the overlay's dirs can be on overlay (e.g. the test container's root)
+    mount -t tmpfs tmpfs "$dir"
+    mkdir "$dir"/lower "$dir"/upper "$dir"/work "$dir"/rootfs
+    cp -a "$ROOTFS"/. "$dir"/lower
+    mount -t overlay overlay -o lowerdir="$dir"/lower,upperdir="$dir"/upper,workdir="$dir"/work "$dir"/rootfs
+    jq --arg root "$dir/rootfs" '.root.path = $root' "$bundle"/config.json >"$bundle"/config.json.tmp
+    mv "$bundle"/config.json.tmp "$bundle"/config.json
+
+    runc run --detach --bundle "$bundle" "$id" </dev/null >/dev/null 2>&1
+    sleep 1
+    # A new file, and one that shadows the image's copy
+    runc exec "$id" sh -c "echo new-$id >/rw-new && echo shadow-$id >/etc/hostname"
+
+    run cedana dump runc "$id"
+    assert_success
+    dump_file=$(echo "$output" | tail -n 1 | awk '{print $NF}')
+    assert_exists "$dump_file"
 
     run runc delete --force "$id"
-    umount -l "$dir"/rootfs
-    umount -l "$dir"
-    rm -rf "$dir"
+    umount "$dir"/rootfs
+    rm -rf "$dir"/upper "$dir"/work
+    mkdir "$dir"/upper "$dir"/work
+    mount -t overlay overlay -o lowerdir="$dir"/lower,upperdir="$dir"/upper,workdir="$dir"/work "$dir"/rootfs
+    # Looked up through the overlay before the restore, so the overlay has the image's copy cached
+    cat "$dir"/rootfs/etc/hostname >/dev/null
+
+    cedana restore runc --id "$id" --path "$dump_file" --bundle "$bundle"
+
+    pid=$(runc state "$id" | jq -r .pid)
+    run cat /proc/"$pid"/root/rw-new
+    assert_output "new-$id"
+    run cat /proc/"$pid"/root/etc/hostname
+    assert_output "shadow-$id"
+    run cat "$dir"/rootfs/etc/hostname
+    assert_output "shadow-$id"
 }
 
 # bats test_tags=restore
@@ -804,7 +869,8 @@ teardown_file() {
 
     kill -TERM "$cedana_pid"
     wait_for_no_pid "$pid" 5
-    run wait $cedana_pid
+    status=0
+    wait "$cedana_pid" || status=$? # not with run: a subshell can't wait for our child, and says 255 while it exits
     assert_equal $status 42
 }
 

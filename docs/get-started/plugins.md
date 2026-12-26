@@ -5,13 +5,13 @@ Plugins extend the support of Cedana's checkpoint/restore to various container r
 ## Online registry
 
 {% hint style="success" %}
-To access released plugins, you need to be authenticated. See [authentication](authentication.md).
+Released plugins come from Cedana's registry. On a machine that is in no cluster, log in first with `sudo cedana login` (see [authentication](authentication.md#cedana-by-itself)). Run `cedana plugin list` with `sudo`: only root can reach the registry.
 {% endhint %}
 
 You can list all available plugins with:
 
 ```sh
-cedana plugin list
+sudo cedana plugin list
 ```
 
 ```
@@ -25,15 +25,15 @@ k8s         32 MiB  installed  v0.9.239             v0.9.239           2 hours a
 gpu         32 MiB  available                       v0.4.7             2 minutes ago
 streamer    1 MiB   available                       v0.0.6             9 days ago
 
-8 installed, 0 available
+6 installed, 2 available
 ```
 
-This will show you all the plugins that are available, installed, or outdated.
+This will show you all the plugins, and whether each is available, installed, or outdated.
 
 You can also list specific plugins by name & version:
 
 ```sh
-cedana plugin list gpu@v0.5.0 streamer@v0.0.5
+sudo cedana plugin list gpu@v0.5.0 streamer@v0.0.5
 ```
 
 ```sh
@@ -43,6 +43,19 @@ streamer  6 MiB   available                     v0.0.5             4 months ago
 
 0 installed, 2 available
 ```
+
+### Which plugins you can install
+
+Most plugins are open to every organization, `criu` and its `criu/cuda` included. Some need a capability in your organization's agreement with Cedana, which the Cedana UI's Billing page lists:
+
+| Capability | Plugins |
+|---|---|
+| `gpu` | `gpu`, `gpu/tracer` |
+| `storage` | `storage/cedana`, `storage/csx`, `csx` |
+| `kubernetes` | `k8s` |
+| `slurm` | `slurm`, `slurm/wlm`, `slurm/tests` |
+
+An install leaves out a plugin your agreement does not include, says so, and installs the others. The next install or upgrade adds it once your agreement does. Until then `cedana check` lists it as `plugins.not-entitled`. Plugins already installed keep working if the agreement changes.
 
 ## Locally built plugins
 
@@ -59,10 +72,10 @@ k8s         32 MiB  installed  v0.9.239             local              2 hours a
 gpu         32 MiB  available                       v0.4.7             2 minutes ago
 streamer    1 MiB   available                       v0.0.6             9 days ago
 
-8 installed, 0 available
+6 installed, 2 available
 ```
 
-Notice the `LATEST VERSION` column shows `local` for locally built plugins.
+Notice the `AVAILABLE VERSION` column shows `local` for locally built plugins.
 
 Instead of depending on current directory, you can also specify the paths to search for locally built plugins by setting the `CEDANA_PLUGINS_LOCAL_SEARCH_PATH` (paths are colon-separated just like the `PATH` env var). This is convenient for developers who are working on multiple plugins at once.
 
@@ -77,6 +90,10 @@ Once a plugin appears in the list, you can install it with:
 ```sh
 sudo cedana plugin install <plugin>@<version> <plugin> ...
 ```
+
+### Upgrading the GPU plugin
+
+GPU workloads can keep running while the `gpu` plugin is upgraded or downgraded. A running workload stays on the version it started with. When it is restored from a checkpoint, it goes on with the version that is installed, whichever version the checkpoint was taken with, as long as the installed version reads the checkpoint's format. Every version reads the last five.
 
 ## Uninstall
 

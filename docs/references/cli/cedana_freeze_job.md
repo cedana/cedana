@@ -12,7 +12,7 @@ cedana freeze job <JID> [flags]
       --address string     (containerd) containerd socket address
   -h, --help               help for job
       --namespace string   (containerd) containerd namespace
-      --root string        (runc) root
+      --root string        (crun) root
 ```
 
 ### Options inherited from parent commands
@@ -23,7 +23,7 @@ cedana freeze job <JID> [flags]
       --init-config             initialize config file with defaults and env var overrides
       --merge-config            same as --init-config but does not overwrite existing config file, only merges new values into it
       --profiling               enable profiling/show profiling data
-      --profiling-path string   path to write profiling JSON to (if enabled)
+      --profiling-path string   path to write profiling JSON to
       --protocol string         protocol to use (TCP, UNIX, VSOCK)
 ```
 

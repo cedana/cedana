@@ -64,6 +64,14 @@ func gpuSortedWorkers(profile *gpu_proto.GpuProfile) []*gpu_proto.WorkerProfile 
 	return workers
 }
 
+// gpuProfileBytes is what the workers wrote in a dump, or read in a restore
+func gpuProfileBytes(profile *gpu_proto.GpuProfile) (bytes int64) {
+	for _, worker := range profile.GetWorkers() {
+		bytes += int64(worker.GetBytes())
+	}
+	return bytes
+}
+
 func gpuPhaseDisplayNames(profile *gpu_proto.GpuProfile) map[string]string {
 	displayNames := make(map[string]string)
 	for _, function := range profile.GetFunctions() {

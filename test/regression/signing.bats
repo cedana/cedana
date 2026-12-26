@@ -13,11 +13,9 @@ load_lib file
 export CEDANA_CHECKPOINT_SIGNING=require
 
 setup_file() {
-    # Before the daemon starts: it signs with, and trusts, the keys in its environment
+    # The daemon creates the key it signs with as it starts, and trusts the public key beside it
     KEYS=/tmp/cedana-keys-$(unix_nano)
     mkdir -p "$KEYS"
-    cedana checkpoint keygen "$KEYS/signing"
-    cedana checkpoint keygen "$KEYS/other"
     export KEYS
     export CEDANA_CHECKPOINT_SIGNING_KEY="$KEYS/signing"
     export CEDANA_CHECKPOINT_TRUSTED_KEYS="$KEYS/signing.pub"
@@ -40,6 +38,20 @@ teardown_file() {
 }
 
 ############
+### Keys ###
+############
+
+@test "daemon creates the signing key it is told of" {
+    assert_equal "$(stat -c %a "$KEYS/signing")" 600
+    assert_exists "$KEYS/signing.pub"
+
+    # and keeps the one that is there
+    key=$(cat "$KEYS/signing")
+    start_other_daemon CEDANA_CHECKPOINT_SIGNING=require
+    assert_equal "$(cat "$KEYS/signing")" "$key"
+}
+
+############
 ### Dump ###
 ############
 
@@ -53,10 +65,6 @@ teardown_file() {
 
     assert_exists "/tmp/$name/cedana-manifest.json"
     assert_exists "/tmp/$name/cedana-manifest.sig"
-
-    run cedana checkpoint verify "/tmp/$name"
-    assert_success
-    assert_output --partial "OK: $name"
 
     run kill $pid
     rm -rf "/tmp/$name"
@@ -73,9 +81,6 @@ teardown_file() {
     CEDANA_ADDRESS="$OTHER_SOCK" cedana dump process $pid --name "$name" --dir /tmp --compression none
 
     assert_not_exists "/tmp/$name/cedana-manifest.sig"
-
-    run cedana checkpoint verify "/tmp/$name"
-    assert_failure
 
     run kill $pid
     rm -rf "/tmp/$name"
@@ -115,13 +120,10 @@ teardown_file() {
     assert_exists "$pages"
     flip_byte "$pages" $(($(stat -c %s "$pages") / 2))
 
-    run cedana checkpoint verify "/tmp/$name"
-    assert_failure
-    assert_output --partial "was modified after it was signed"
-
     run cedana restore process --path "/tmp/$name"
     assert_failure
     assert_output --partial "refusing to restore"
+    assert_output --partial "was modified after it was signed"
 
     run ps --pid $pid
     assert_failure
@@ -161,7 +163,7 @@ teardown_file() {
     run find "/tmp/$name" ! -user root
     assert_output ""
 
-    chown nobody "/tmp/$name"
+    chmod o+w "/tmp/$name"
 
     run cedana restore process --path "/tmp/$name"
     assert_failure
@@ -199,7 +201,7 @@ teardown_file() {
     pid=$!
     name=$(unix_nano)
 
-    start_other_daemon CEDANA_CHECKPOINT_SIGNING_KEY="$KEYS/other"
+    start_other_daemon CEDANA_CHECKPOINT_SIGNING_KEY="$KEYS/other" CEDANA_CHECKPOINT_TRUSTED_KEYS="$KEYS/other.pub"
 
     CEDANA_ADDRESS="$OTHER_SOCK" cedana dump process $pid --name "$name" --dir /tmp --compression none
 
@@ -213,9 +215,12 @@ teardown_file() {
     assert_failure
 
     # The same checkpoint, where its key is trusted
-    run env CEDANA_CHECKPOINT_TRUSTED_KEYS="$KEYS/other.pub" cedana checkpoint verify "/tmp/$name"
+    CEDANA_ADDRESS="$OTHER_SOCK" cedana restore process --path "/tmp/$name"
+
+    run ps --pid $pid
     assert_success
 
+    run kill $pid
     rm -rf "/tmp/$name"
 }
 

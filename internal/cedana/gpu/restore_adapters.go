@@ -11,16 +11,15 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
-	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
-	"github.com/google/uuid"
 	"github.com/moby/sys/mountinfo"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/afero"
@@ -57,8 +56,10 @@ func Restore(gpus Manager) types.Adapter[types.Restore] {
 				id = req.GPUID
 			} else {
 				_, end := profiling.StartTimingCategory(ctx, "gpu", gpus.Attach)
+				start := time.Now()
 				id, err = gpus.Attach(ctx, pid)
 				end()
+				profiling.AddStep(ctx, "gpu attach", start, 0, err)
 				if err != nil {
 					return nil, status.Errorf(codes.Internal, "failed to attach GPU: %v", err)
 				}
@@ -79,11 +80,11 @@ func Restore(gpus Manager) types.Adapter[types.Restore] {
 			if err = ShareWithJob(id, req.GetType(), uid, gid); err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to give the GPU controller's shared memory to the job: %v", err)
 			}
-			ctx = context.WithValue(ctx, keys.GPU_ID_CONTEXT_KEY, id)
+			ctx = context.WithValue(ctx, ID_CONTEXT_KEY, id)
 
 			var checksum string
-			ctx = context.WithValue(ctx, keys.GPU_CHECKSUM_CONTEXT_KEY, &checksum)
-			ctx = context.WithValue(ctx, keys.GPU_EXPECTED_CHECKSUM_CONTEXT_KEY, req.GetChecksum())
+			ctx = context.WithValue(ctx, checksumKey, &checksum)
+			ctx = context.WithValue(ctx, expectedChecksumKey, req.GetChecksum())
 
 			code, err = next(ctx, opts, resp, req)
 			if err != nil {
@@ -91,11 +92,12 @@ func Restore(gpus Manager) types.Adapter[types.Restore] {
 			}
 
 			pid <- resp.PID
+			detachOnExit(ctx, opts, gpus, resp.PID, code)
 
 			// The GPU restore is done by now: CRIU's finalize waited for it
 			resp.Checksum = checksum
 
-			log.Info().Uint32("PID", resp.PID).Str("controller", id).Msg("GPU support restored for process")
+			log.Ctx(ctx).Info().Uint32("PID", resp.PID).Str("controller", id).Msg("GPU support restored for process")
 
 			return code, nil
 		}
@@ -138,7 +140,7 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 		}
 		opts.InheritFdMap[key] = fd
 
-		id, ok := ctx.Value(keys.GPU_ID_CONTEXT_KEY).(string)
+		id, ok := ctx.Value(ID_CONTEXT_KEY).(string)
 		if !ok {
 			return nil, status.Errorf(codes.Internal, "failed to get GPU ID from context")
 		}
@@ -146,14 +148,14 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 		// Open new GPU shm file only if not restoring a container because for container restore we expect the shm file to be
 		// bind-mounted from the host at the same path inside the container (CED-2077)
 		if !isContainer {
-			log.Debug().Str("key", key).Str("path", fmt.Sprintf(CONTROLLER_SHM_FILE_FORMATTER, id)).Int32("fd", fd).Msg("opening GPU file for inheriting")
+			log.Ctx(ctx).Debug().Str("key", key).Str("path", fmt.Sprintf(CONTROLLER_SHM_FILE_FORMATTER, id)).Int32("fd", fd).Msg("opening GPU file for inheriting")
 			shmFile, err := os.OpenFile(fmt.Sprintf(CONTROLLER_SHM_FILE_FORMATTER, id), os.O_RDWR, 0o644)
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to open GPU shm file: %v", err)
 			}
 			toClose = append(toClose, shmFile)
 
-			log.Debug().Str("key", key).Str("new", fmt.Sprintf(CONTROLLER_SHM_FILE_FORMATTER, id)).Int32("fd", fd).Msg("inheriting GPU file")
+			log.Ctx(ctx).Debug().Str("key", key).Str("new", fmt.Sprintf(CONTROLLER_SHM_FILE_FORMATTER, id)).Int32("fd", fd).Msg("inheriting GPU file")
 
 			opts.ExtraFiles = append(opts.ExtraFiles, shmFile)
 			req.Criu.InheritFd = append(req.Criu.InheritFd, &criu.InheritFd{
@@ -202,7 +204,7 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 				if !ok {
 					size = hostmemFallback
 				}
-				log.Debug().Int("pid", pid).Uint64("size", size).Bool("matched", ok).Msg("hostmem size from checkpoint")
+				log.Ctx(ctx).Debug().Int("pid", pid).Uint64("size", size).Bool("matched", ok).Msg("hostmem size from checkpoint")
 
 				// Create hostmem file in host path (not using inherit FD)
 				hostmemFile, createErr := os.OpenFile(newPath, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o666)
@@ -225,9 +227,9 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 						err = status.Errorf(codes.Internal, "failed to truncate hostmem file %s to size %d: %v", newPath, size, truncErr)
 						return false
 					}
-					log.Debug().Str("path", newPath).Uint64("size", size).Msg("created and truncated hostmem file in host path")
+					log.Ctx(ctx).Debug().Str("path", newPath).Uint64("size", size).Msg("created and truncated hostmem file in host path")
 				} else {
-					log.Debug().Str("path", newPath).Msg("created hostmem file in host path (no size info)")
+					log.Ctx(ctx).Debug().Str("path", newPath).Msg("created hostmem file in host path (no size info)")
 				}
 			} else if matches := hostregRegex.FindStringSubmatch(path); id != "" && len(matches) == 4 {
 				// Registered host memory on a file (CEDANA_GPU_HOSTREG_THP). CRIU maps it from the new
@@ -256,7 +258,7 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 					err = status.Errorf(codes.Internal, "failed to truncate hostreg file %s to size %d: %v", newPath, size, truncErr)
 					return false
 				}
-				log.Debug().Str("path", newPath).Uint64("size", size).Msg("created hostreg file in host path")
+				log.Ctx(ctx).Debug().Str("path", newPath).Uint64("size", size).Msg("created hostreg file in host path")
 			} else if matches := interceptorLogRegex.FindStringSubmatch(path); len(matches) == 4 {
 				oldId := matches[2]
 				pid, err = strconv.Atoi(matches[3])
@@ -301,7 +303,7 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 				return true // not a file we care about
 			}
 
-			log.Debug().Str("path", path).Str("newPath", newPath).Msg("opening GPU file for inheriting")
+			log.Ctx(ctx).Debug().Str("path", path).Str("newPath", newPath).Msg("opening GPU file for inheriting")
 			newFile, err = os.OpenFile(newPath, os.O_RDWR|os.O_CREATE, 0o644)
 			if err != nil {
 				err = status.Errorf(codes.Internal, "failed to reopen file for inheriting FD %s: %v", newPath, err)
@@ -324,7 +326,7 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 			// Open new GPU shm file only if not restoring a container because for container restore we expect the shm file to be
 			// bind-mounted from the host at the same path inside the container (CED-2077)
 			if !isContainer {
-				log.Debug().Str("key", key).Int32("fd", fd).Bool("external", external).Str("old", path).Str("new", newPath).Msgf("inheriting GPU file")
+				log.Ctx(ctx).Debug().Str("key", key).Int32("fd", fd).Bool("external", external).Str("old", path).Str("new", newPath).Msgf("inheriting GPU file")
 
 				opts.ExtraFiles = append(opts.ExtraFiles, newFile)
 				req.Criu.InheritFd = append(req.Criu.InheritFd, &criu.InheritFd{
@@ -344,7 +346,7 @@ func InheritFilesForRestore(next types.Restore) types.Restore {
 			return nil, err
 		}
 
-		ctx = context.WithValue(ctx, keys.GPU_LOG_DIR_CONTEXT_KEY, logDir)
+		ctx = context.WithValue(ctx, LOG_DIR_CONTEXT_KEY, logDir)
 
 		return next(ctx, opts, resp, req)
 	}
@@ -369,7 +371,7 @@ func AddMountsForRestore(next types.Restore) types.Restore {
 				if resolvedSource, ok := resolvedMountSources[m.ID]; ok {
 					source = resolvedSource
 				}
-				log.Trace().Str("root", source).Str("mount_path", m.MountPoint).Msg("marking NVIDIA GPU mount as external")
+				log.Ctx(ctx).Trace().Str("root", source).Str("mount_path", m.MountPoint).Msg("marking NVIDIA GPU mount as external")
 				req.Criu.External = append(req.Criu.External, fmt.Sprintf("mnt[%s]:%s", m.MountPoint, source))
 			}
 			return true
@@ -387,7 +389,7 @@ func AddMountsForRestore(next types.Restore) types.Restore {
 // Each plugin must implement its own support for restoring GPU interception.
 func InterceptionRestore(next types.Restore) types.Restore {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req *daemon.RestoreReq) (code func() <-chan int, err error) {
-		id, ok := ctx.Value(keys.GPU_ID_CONTEXT_KEY).(string)
+		id, ok := ctx.Value(ID_CONTEXT_KEY).(string)
 		if !ok {
 			return nil, status.Errorf(codes.Internal, "failed to get GPU ID from context")
 		}
@@ -402,7 +404,7 @@ func InterceptionRestore(next types.Restore) types.Restore {
 			return nil, status.Errorf(codes.Internal, "failed to ensure GPU log dir: %v", err)
 		}
 
-		ctx = context.WithValue(ctx, keys.GPU_LOG_DIR_CONTEXT_KEY, logDir)
+		ctx = context.WithValue(ctx, LOG_DIR_CONTEXT_KEY, logDir)
 
 		t := req.GetType()
 		switch t {
@@ -419,50 +421,7 @@ func InterceptionRestore(next types.Restore) types.Restore {
 			}, t)
 		}
 
-		log.Info().Str("plugin", "gpu").Str("ID", id).Str("type", t).Msg("restoring GPU interception")
-
-		return next(ctx, opts, resp, req)
-	}
-}
-
-// Adapter that restores GPU tracing to the request based on the job type.
-// Each plugin must implement its own support for restoring GPU tracing.
-func TracingRestore(next types.Restore) types.Restore {
-	return func(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req *daemon.RestoreReq) (code func() <-chan int, err error) {
-		id, ok := ctx.Value(keys.GPU_ID_CONTEXT_KEY).(string) // Try to use existing ID
-		if !ok {
-			id = uuid.New().String()
-			ctx = context.WithValue(ctx, keys.GPU_ID_CONTEXT_KEY, id)
-		}
-
-		plugin := opts.Plugins.Get("gpu/tracer")
-		if !plugin.IsInstalled() {
-			return nil, status.Errorf(codes.FailedPrecondition, "Please install the GPU/tracer plugin for GPU tracing support")
-		}
-
-		logDir, err := EnsureLogDir(id, req.UID, req.GID)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to ensure GPU log dir: %v", err)
-		}
-
-		ctx = context.WithValue(ctx, keys.GPU_LOG_DIR_CONTEXT_KEY, logDir)
-
-		t := req.GetType()
-		switch t {
-		case "process":
-			// Nothing to do
-		default:
-			// Use plugin-specific handler
-			features.GPUTracingRestore.IfAvailable(func(
-				name string,
-				pluginTracing types.Adapter[types.Restore],
-			) error {
-				next = next.With(pluginTracing)
-				return nil
-			}, t)
-		}
-
-		log.Info().Str("plugin", "gpu/tracer").Str("ID", id).Str("type", t).Msg("restoring GPU tracing")
+		log.Ctx(ctx).Info().Str("plugin", "gpu").Str("ID", id).Str("type", t).Msg("restoring GPU interception")
 
 		return next(ctx, opts, resp, req)
 	}

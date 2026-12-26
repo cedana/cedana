@@ -40,13 +40,15 @@ func init() {
 		BoolP(flags.NoServerFlag.Full, flags.NoServerFlag.Short, false, "run without server")
 	dumpCmd.PersistentFlags().
 		String(flags.ResultFileFlag.Full, "", "write the dump result (DumpResp) as JSON to this file")
+	dumpCmd.PersistentFlags().
+		String(flags.LabelsFileFlag.Full, "", "file with the labels to keep in the dump's manifest, as a JSON object of strings")
 	dumpCmd.MarkPersistentFlagDirname(flags.DirFlag.Full)
 	dumpCmd.PersistentFlags().
 		StringP(flags.CompressionFlag.Full, flags.CompressionFlag.Short, "", "compression algorithm (none, tar, gzip, lz4, zlib)")
 	dumpCmd.PersistentFlags().
 		Int32P(flags.StreamsFlag.Full, flags.StreamsFlag.Short, 0, "number of streams to use for dump (0 for no streaming)")
 	dumpCmd.PersistentFlags().
-		StringP(flags.CriuOptsFlag.Full, flags.CriuOptsFlag.Short, "", "criu options JSON (overriddes individual CRIU flags)")
+		StringP(flags.CriuOptsFlag.Full, flags.CriuOptsFlag.Short, "", "criu options JSON (overrides individual CRIU flags)")
 	dumpCmd.PersistentFlags().
 		BoolP(flags.LeaveRunningFlag.Full, flags.LeaveRunningFlag.Short, false, "leave the process running after dump")
 	dumpCmd.PersistentFlags().
@@ -105,6 +107,17 @@ var dumpCmd = &cobra.Command{
 		tcpSkipInFlight, _ := cmd.Flags().GetBool(flags.TcpSkipInFlightFlag.Full)
 		fileLocks, _ := cmd.Flags().GetBool(flags.FileLocksFlag.Full)
 		criuOptsJSON, _ := cmd.Flags().GetString(flags.CriuOptsFlag.Full)
+		var labels map[string]string
+		// Not on the command line, which every user of the machine can read
+		if file, _ := cmd.Flags().GetString(flags.LabelsFileFlag.Full); file != "" {
+			data, err := os.ReadFile(file)
+			if err == nil {
+				err = json.Unmarshal(data, &labels)
+			}
+			if err != nil {
+				return fmt.Errorf("--%s %s: %w", flags.LabelsFileFlag.Full, file, err)
+			}
+		}
 
 		criuOpts := &criu.CriuOpts{
 			TcpEstablished:  proto.Bool(tcpEstablished),
@@ -118,7 +131,7 @@ var dumpCmd = &cobra.Command{
 		if criuOptsJSON != "" {
 			err := json.Unmarshal([]byte(criuOptsJSON), criuOpts)
 			if err != nil {
-				return fmt.Errorf("Error parsing CRIU options JSON: %v", err)
+				return fmt.Errorf("failed to parse CRIU options JSON: %v", err)
 			}
 		}
 
@@ -130,14 +143,19 @@ var dumpCmd = &cobra.Command{
 			Streams:     int32(streams),
 			Criu:        criuOpts,
 			Action:      daemon.DumpAction_DUMP,
+			Labels:      labels,
 		}
 
 		ctx := context.WithValue(cmd.Context(), keys.DUMP_REQ_CONTEXT_KEY, req)
 		cmd.SetContext(ctx)
 
+		if noServer, _ := cmd.Flags().GetBool(flags.NoServerFlag.Full); noServer {
+			return nil
+		}
+
 		client, err := client.New(config.Global.Address, config.Global.Protocol)
 		if err != nil {
-			return fmt.Errorf("Error creating client: %v", err)
+			return fmt.Errorf("failed to create client: %v", err)
 		}
 
 		ctx = context.WithValue(ctx, keys.CLIENT_CONTEXT_KEY, client)
@@ -168,12 +186,12 @@ var dumpCmd = &cobra.Command{
 		if noServer {
 			cedana, err := cedana.New(ctx, "dump")
 			if err != nil {
-				return fmt.Errorf("Error creating root: %v", err)
+				return fmt.Errorf("failed to create root: %v", err)
 			}
 
 			resp, err = cedana.Dump(req)
 			if err != nil {
-				cedana.Finalize()
+				writeProfiling(cedana.Finalize())
 				return utils.GRPCErrorColored(err)
 			}
 
@@ -187,16 +205,12 @@ var dumpCmd = &cobra.Command{
 
 			resp, data, err = client.Dump(ctx, req)
 			if err != nil {
+				writeProfiling(data)
 				return err
 			}
 		}
 
-		if config.Global.Profiling.Enabled && data != nil {
-			profiling.Print(data, features.Theme())
-			if config.Global.Profiling.Path != "" {
-				profiling.WriteJSON(config.Global.Profiling.Path, data)
-			}
-		}
+		showProfiling(data)
 
 		for _, message := range resp.GetMessages() {
 			fmt.Println(message)

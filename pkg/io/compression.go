@@ -6,7 +6,6 @@ import (
 	"compress/zlib"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 
 	"github.com/pierrec/lz4/v4"
@@ -22,69 +21,25 @@ var SUPPORTED_COMPRESSIONS = map[string]bool{
 	"zlib": true,
 }
 
-type AsyncVirtioWriter struct {
-	file  *os.File
-	pipeW *io.PipeWriter
-	done  chan error
-}
-
-func NewAsyncVirtioWriter(f *os.File) *AsyncVirtioWriter {
-	pr, pw := io.Pipe()
-	a := &AsyncVirtioWriter{
-		file:  f,
-		pipeW: pw,
-		done:  make(chan error, 1),
-	}
-
-	go func() {
-		// large buffers for saturating virtio queue
-		buf := make([]byte, 2*1024*1024)
-		_, err := io.CopyBuffer(a.file, pr, buf)
-		a.done <- err
-	}()
-
-	return a
-}
-
-func (a *AsyncVirtioWriter) Write(p []byte) (n int, err error) {
-	return a.pipeW.Write(p)
-}
-
-func (a *AsyncVirtioWriter) Close() error {
-	a.pipeW.Close()
-	return <-a.done
-}
-
 func NewOptimizedCompressionWriter(baseWriter io.Writer, compression string, isFuse bool) (io.WriteCloser, error) {
 	if !isFuse {
 		return NewCompressionWriter(baseWriter, compression)
 	}
 
 	pr, pw := io.Pipe()
+	bufferedPipeWriter := bufio.NewWriterSize(pw, 1024*1024)
+	compressor, err := NewCompressionWriter(bufferedPipeWriter, compression) // Points to buffer
+	if err != nil {
+		return nil, err
+	}
 	done := make(chan error, 1)
 
 	go func() {
-		defer func() {
-			if closer, ok := baseWriter.(io.Closer); ok {
-				closer.Close()
-			}
-		}()
 		buf := make([]byte, 1024*1024)
 		_, err := io.CopyBuffer(baseWriter, pr, buf)
+		pr.CloseWithError(err) // what is still written fails, instead of waiting for a reader
 		done <- err
 	}()
-
-	bufferedPipeWriter := bufio.NewWriterSize(pw, 1024*1024)
-
-	var compressor io.WriteCloser
-	switch compression {
-	case "lz4":
-		compressor = lz4.NewWriter(bufferedPipeWriter) // Points to buffer
-	case "gzip", "gz":
-		compressor = gzip.NewWriter(bufferedPipeWriter) // Points to buffer
-	default:
-		compressor = NopWriteCloser{bufferedPipeWriter} // Points to buffer
-	}
 
 	return &asyncStackCloser{
 		WriteCloser: compressor,
@@ -131,7 +86,7 @@ func NewCompressionWriter(writer io.Writer, compression string) (io.WriteCloser,
 	case "tar", "none", "":
 		return NopWriteCloser{writer}, nil
 	default:
-		return nil, fmt.Errorf("Unsupported compression format: %s", compression)
+		return nil, fmt.Errorf("unsupported compression format: %s", compression)
 	}
 }
 
@@ -146,7 +101,7 @@ func NewCompressionReader(reader io.Reader, compression string) (io.ReadCloser, 
 	case "tar", "none", "":
 		return NopReadCloser{reader}, nil
 	default:
-		return nil, fmt.Errorf("Unsupported compression format: %s", compression)
+		return nil, fmt.Errorf("unsupported compression format: %s", compression)
 	}
 }
 
@@ -164,7 +119,7 @@ func CompressionFromExt(path string) (string, error) {
 	case "":
 		return "none", nil
 	default:
-		return "", fmt.Errorf("Unsupported compression format: %s", ext)
+		return "", fmt.Errorf("unsupported compression format: %s", ext)
 	}
 }
 
@@ -172,14 +127,14 @@ func ExtForCompression(compression string) (string, error) {
 	switch compression {
 	case "lz4":
 		return ".lz4", nil
-	case "gzip":
+	case "gzip", "gz":
 		return ".gz", nil
 	case "zlib":
 		return ".zlib", nil
 	case "tar", "none", "":
 		return "", nil
 	default:
-		return "", fmt.Errorf("Unsupported compression format: %s", compression)
+		return "", fmt.Errorf("unsupported compression format: %s", compression)
 	}
 }
 

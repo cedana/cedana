@@ -4,7 +4,6 @@
 
 load ../helpers/utils
 load ../helpers/slurm
-load ../helpers/slurm_propagator
 
 ##############################
 # Job Namespaces             #

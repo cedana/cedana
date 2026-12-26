@@ -19,12 +19,13 @@ import (
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/flags"
 	"github.com/cedana/cedana/pkg/keys"
-	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/style"
 	"github.com/cedana/cedana/pkg/utils"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -40,7 +41,7 @@ func init() {
 	restoreCmd.PersistentFlags().
 		StringP(flags.PathFlag.Full, flags.PathFlag.Short, "", "path of dump")
 	restoreCmd.PersistentFlags().
-		StringP(flags.CriuOptsFlag.Full, flags.CriuOptsFlag.Short, "", "CRIU options JSON (overriddes individual CRIU flags)")
+		StringP(flags.CriuOptsFlag.Full, flags.CriuOptsFlag.Short, "", "CRIU options JSON (overrides individual CRIU flags)")
 	restoreCmd.PersistentFlags().
 		BoolP(flags.TcpEstablishedFlag.Full, flags.TcpEstablishedFlag.Short, false, "restore tcp established connections")
 	restoreCmd.PersistentFlags().
@@ -67,6 +68,10 @@ func init() {
 		String(flags.ChecksumFlag.Full, "", "expected GPU state checksum from the dump; a mismatch fails a strict restore")
 	restoreCmd.PersistentFlags().
 		String(flags.ChecksumFileFlag.Full, "", "write the GPU state checksum read by the restore to this file")
+	restoreCmd.PersistentFlags().
+		String(flags.ResultFileFlag.Full, "", "with --no-server, write the restore result (RestoreResp) as JSON to this file once restored, before the restored process exits")
+	restoreCmd.PersistentFlags().
+		String(flags.ErrorFileFlag.Full, "", "with --no-server, write why the restore failed to this file")
 	restoreCmd.MarkFlagsMutuallyExclusive(
 		flags.AttachFlag.Full,
 		flags.OutFlag.Full,
@@ -132,7 +137,7 @@ var restoreCmd = &cobra.Command{
 		if criuOptsJSON != "" {
 			err := json.Unmarshal([]byte(criuOptsJSON), criuOpts)
 			if err != nil {
-				return fmt.Errorf("Error parsing CRIU options JSON: %v", err)
+				return fmt.Errorf("failed to parse CRIU options JSON: %v", err)
 			}
 		}
 
@@ -151,7 +156,7 @@ var restoreCmd = &cobra.Command{
 		env := os.Environ()
 		user, err := utils.GetCredentials()
 		if err != nil {
-			return fmt.Errorf("Error getting user credentials: %v", err)
+			return fmt.Errorf("failed to get user credentials: %v", err)
 		}
 
 		// Create half-baked request
@@ -180,7 +185,7 @@ var restoreCmd = &cobra.Command{
 
 		client, err := client.New(config.Global.Address, config.Global.Protocol)
 		if err != nil {
-			return fmt.Errorf("Error creating client: %v", err)
+			return fmt.Errorf("failed to create client: %v", err)
 		}
 
 		ctx = context.WithValue(ctx, keys.CLIENT_CONTEXT_KEY, client)
@@ -208,27 +213,29 @@ var restoreCmd = &cobra.Command{
 		if noServer {
 			cedana, err := cedana.New(ctx, "restore")
 			if err != nil {
-				return fmt.Errorf("Error creating root: %v", err)
+				return fmt.Errorf("failed to create root: %v", err)
 			}
 
 			code, resp, err := cedana.Restore(req)
 			if err != nil {
-				cedana.Finalize()
+				writeProfiling(cedana.Finalize())
+				if errorFile, _ := cmd.Flags().GetString(flags.ErrorFileFlag.Full); errorFile != "" {
+					os.WriteFile(errorFile, []byte(status.Convert(err).Message()), 0o644)
+				}
 				return utils.GRPCErrorColored(err)
 			}
-			// Before Finalize, which waits for the restored process to exit.
+			// Before Finalize, which waits for the restored process to exit: a caller learns that
+			// the restore succeeded while what it restored still runs. The result comes last.
+			writeProfiling(cedana.Profile())
 			writeChecksumFile(cmd, resp.GetChecksum())
-
-			data := cedana.Finalize()
-			if config.Global.Profiling.Enabled && data != nil {
-				profiling.Print(data, features.Theme())
-				if config.Global.Profiling.Path != "" {
-					if err := profiling.WriteJSON(config.Global.Profiling.Path, data); err != nil {
-						// The restored application's exit status stands; just say the data is lost.
-						fmt.Fprintf(os.Stderr, "cedana: writing profiling data to %s failed: %v\n", config.Global.Profiling.Path, err)
-					}
+			if resultFile, _ := cmd.Flags().GetString(flags.ResultFileFlag.Full); resultFile != "" {
+				if data, err := protojson.Marshal(resp); err != nil || os.WriteFile(resultFile, data, 0o644) != nil {
+					fmt.Fprintf(os.Stderr, "cedana: writing the restore result to %s failed\n", resultFile)
 				}
 			}
+
+			data := cedana.Finalize()
+			showProfiling(data)
 
 			os.Exit(<-code)
 		} else {
@@ -241,15 +248,11 @@ var restoreCmd = &cobra.Command{
 			// Assuming request is now ready to be sent to the server
 			resp, data, err := client.Restore(ctx, req)
 			if err != nil {
+				writeProfiling(data)
 				return err
 			}
 
-			if config.Global.Profiling.Enabled && data != nil {
-				profiling.Print(data, features.Theme())
-				if config.Global.Profiling.Path != "" {
-					profiling.WriteJSON(config.Global.Profiling.Path, data)
-				}
-			}
+			showProfiling(data)
 
 			writeChecksumFile(cmd, resp.GetChecksum())
 
