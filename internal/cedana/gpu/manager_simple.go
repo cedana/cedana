@@ -132,8 +132,9 @@ func (m *ManagerSimple) Detach(ctx context.Context, pid uint32) error {
 	if controller == nil {
 		return fmt.Errorf("no GPU controller found attached to PID %d", pid)
 	}
-	// The one who started the controller and the one who dumped its process may both do this
-	waitCtx, cancel := context.WithTimeout(ctx, TERMINATE_TIMEOUT)
+	// The one who started the controller and the one who dumped its process may both do this. A daemon also
+	// does it as it stops, when its context is over.
+	waitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), TERMINATE_TIMEOUT)
 	defer cancel()
 	_, err := controller.Booking.TryLockContext(waitCtx, 100*time.Millisecond)
 	if errors.Is(err, fs.ErrNotExist) {
