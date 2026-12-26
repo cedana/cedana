@@ -31,6 +31,11 @@ func (s *Server) DeletePath(ctx context.Context, req *daemon.DeletePathReq) (*da
 		return nil, status.Errorf(codes.InvalidArgument, "Path must be provided")
 	}
 	if !strings.Contains(checkpointPath, "://") {
+		if req.GetKeepManifest() {
+			if done, err := deletedBefore(ctx, checkpointPath); done {
+				return &daemon.DeletePathResp{}, err
+			}
+		}
 		var err error
 		if checkpointPath, err = checkLocalCheckpoint(checkpointPath); err != nil {
 			// Gone already but for its manifest, which would have it listed again
@@ -43,6 +48,26 @@ func (s *Server) DeletePath(ctx context.Context, req *daemon.DeletePathReq) (*da
 	storage, err := storageForPath(ctx, checkpointPath)
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, err.Error())
+	}
+
+	if req.GetKeepManifest() {
+		// Marked first: a mark with data left behind is only disk, data under an unmarked
+		// manifest would be restored from.
+		if err := manifest.MarkDeleted(ctx, storage, checkpointPath); err != nil {
+			file, openErr := storage.Open(ctx, manifest.Path(checkpointPath))
+			if openErr != nil {
+				return nil, status.Errorf(codes.NotFound, "no manifest for %s", checkpointPath)
+			}
+			file.Close()
+			return nil, status.Errorf(codes.Internal, "mark %s deleted: %v", checkpointPath, err)
+		}
+		if err := storage.Delete(ctx, checkpointPath); err != nil {
+			if file, openErr := storage.Open(ctx, checkpointPath); openErr == nil {
+				file.Close()
+				return nil, status.Error(codes.Internal, err.Error())
+			}
+		}
+		return &daemon.DeletePathResp{}, nil
 	}
 
 	// The manifest goes first: without it what is left is known to be incomplete.
@@ -68,6 +93,26 @@ func (s *Server) DeletePath(ctx context.Context, req *daemon.DeletePathReq) (*da
 //
 // It returns the path that was checked, which is the one to use from then on: the kernel
 // resolves "link/.." through the link, to somewhere else than the cleaned path.
+// deletedBefore is whether a local dump was marked deleted already, which a second delete finishes: a
+// restore writing into it as it went can leave its directory behind, empty.
+func deletedBefore(ctx context.Context, path string) (bool, error) {
+	cleaned := filepath.Clean(path)
+	if !filepath.IsAbs(cleaned) || cleaned == "/" {
+		return false, nil
+	}
+	storage, err := storageForPath(ctx, cleaned)
+	if err != nil {
+		return false, nil
+	}
+	if m, err := manifest.Read(ctx, storage, cleaned); err != nil || m.GetDeletedAt() == 0 {
+		return false, nil
+	}
+	if err := os.Remove(cleaned); err != nil && !os.IsNotExist(err) {
+		return true, status.Errorf(codes.Internal, "%s was deleted, but not all of it: %v", path, err)
+	}
+	return true, nil
+}
+
 func checkLocalCheckpoint(path string) (string, error) {
 	cleaned := filepath.Clean(path)
 	return cleaned, checkCleanCheckpoint(path, cleaned)

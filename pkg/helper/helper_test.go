@@ -482,3 +482,32 @@ func TestTellGPUs(t *testing.T) {
 		t.Errorf("the hello has the GPUs once the driver answers: %v", gpus)
 	}
 }
+
+// The labels a checkpoint is asked for with are kept in its dumps' manifests, so a scan of storage
+// finds them again.
+func TestCheckpointLabelsInManifest(t *testing.T) {
+	op := apiv1.Operation_builder{Id: "op1"}.Build()
+	task := apiv1.Task_builder{Id: "t1", Name: "sim"}.Build()
+	work := apiv1.CheckpointWork_builder{CheckpointId: "c1", CheckpointName: "sim-d1",
+		Labels: map[string]string{"cedana.ai/run": "r1", "cedana.ai/depth": "1"}}.Build()
+	m := daemon.Manifest_builder{Name: "sim-d1", Path: "/dir/c1", Labels: Labels(op, work, task, "n")}.Build()
+	cs := checkpointsOf("n", []*daemon.Manifest{m})
+	if len(cs) != 1 || cs[0].GetId() != "c1" || cs[0].GetLabels()["cedana.ai/run"] != "r1" || cs[0].GetLabels()["cedana.ai/depth"] != "1" {
+		t.Fatalf("checkpoints %v", cs)
+	}
+	// Asked for with none, a manifest keeps none.
+	if l := Labels(op, apiv1.CheckpointWork_builder{CheckpointId: "c2"}.Build(), task, "n"); l[manifest.LabelLabels] != "" {
+		t.Errorf("labels %v", l)
+	}
+}
+
+// A dump deleted with its manifest kept is a deleted checkpoint, which takes no room.
+func TestDeletedManifest(t *testing.T) {
+	op, task := apiv1.Operation_builder{Id: "op1"}.Build(), apiv1.Task_builder{Id: "t1"}.Build()
+	labels := Labels(op, apiv1.CheckpointWork_builder{CheckpointId: "c1", CheckpointName: "sim"}.Build(), task, "n")
+	m := daemon.Manifest_builder{Name: "sim", Path: "/dir/c1", Size: 100, Labels: labels, DeletedAt: 1}.Build()
+	cs := checkpointsOf("n", []*daemon.Manifest{m})
+	if len(cs) != 1 || cs[0].GetState() != apiv1.CheckpointState_CHECKPOINT_STATE_DELETED || cs[0].GetSizeBytes() != 0 || cs[0].GetTasks()[0].GetSizeBytes() != 0 {
+		t.Fatalf("checkpoints %v", cs)
+	}
+}

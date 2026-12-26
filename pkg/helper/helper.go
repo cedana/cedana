@@ -7,6 +7,7 @@ package helper
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -626,7 +627,7 @@ func (h *Helper) finish(ctx context.Context, op *apiv1.Operation, work *apiv1.Ch
 // it came from.
 func Labels(op *apiv1.Operation, work *apiv1.CheckpointWork, task *apiv1.Task, node string) map[string]string {
 	source, _ := protojson.Marshal(work.GetWorkload()) // a message always marshals
-	return map[string]string{
+	labels := map[string]string{
 		manifest.LabelCheckpoint:     work.GetCheckpointId(),
 		manifest.LabelCheckpointName: work.GetCheckpointName(),
 		manifest.LabelOperation:      op.GetId(),
@@ -637,6 +638,11 @@ func Labels(op *apiv1.Operation, work *apiv1.CheckpointWork, task *apiv1.Task, n
 		manifest.LabelWorkload:       string(source),
 		manifest.LabelSpec:           string(work.GetSpec()),
 	}
+	if len(work.GetLabels()) > 0 {
+		asked, _ := json.Marshal(work.GetLabels()) // a map of strings always marshals
+		labels[manifest.LabelLabels] = string(asked)
+	}
+	return labels
 }
 
 // written is the checkpoint as this node left it; nil when it wrote none of it. A dump with a
@@ -672,7 +678,7 @@ func (h *Helper) written(ctx context.Context, op *apiv1.Operation, work *apiv1.C
 		}
 		c = apiv1.Checkpoint_builder{
 			Id: work.GetCheckpointId(), Name: work.GetCheckpointName(), OperationId: op.GetId(), Policy: op.GetPolicy(),
-			CreatedAt: timestamppb.Now(), Source: source,
+			CreatedAt: timestamppb.Now(), Source: source, Labels: work.GetLabels(),
 		}.Build()
 	}
 	state := apiv1.StorageState_STORAGE_STATE_WRITING
