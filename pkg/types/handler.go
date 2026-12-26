@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"sync"
+	"syscall"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/criu"
@@ -47,6 +48,8 @@ type (
 		// The parts of the dump that plugins released on their own wrote, by plugin, each with
 		// what the plugin says of it (see manifest.New)
 		Parts map[string]*daemon.Part
+		// The user to give it to once it is complete, nil if it stays root's (see filesystem.DumpForUser)
+		Owner *syscall.Credential
 		// Set before the dump when storing outlives the request. Receives the result once.
 		Done chan error
 	}
@@ -128,39 +131,6 @@ func Log[REQ any](req *REQ) string {
 		return r.Log
 	default:
 		panic("unsupported type for Log extraction")
-	}
-}
-
-func UID[REQ any](req *REQ) uint32 {
-	switch r := any(req).(type) {
-	case *daemon.RunReq:
-		return r.UID
-	case *daemon.RestoreReq:
-		return r.UID
-	default:
-		panic("unsupported type for UID extraction")
-	}
-}
-
-func GID[REQ any](req *REQ) uint32 {
-	switch r := any(req).(type) {
-	case *daemon.RunReq:
-		return r.GID
-	case *daemon.RestoreReq:
-		return r.GID
-	default:
-		panic("unsupported type for GID extraction")
-	}
-}
-
-func Groups[REQ any](req *REQ) []uint32 {
-	switch r := any(req).(type) {
-	case *daemon.RunReq:
-		return r.Groups
-	case *daemon.RestoreReq:
-		return r.Groups
-	default:
-		panic("unsupported type for Groups extraction")
 	}
 }
 

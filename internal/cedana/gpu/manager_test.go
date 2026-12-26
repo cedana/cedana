@@ -197,6 +197,21 @@ func TestPoolSyncSkipsHeldController(t *testing.T) {
 	}
 }
 
+// A daemon that stops ends its jobs, and their controllers with them, when its own context is over already
+func TestDetachAfterShutdown(t *testing.T) {
+	m, _ := newTestPoolManager(t, 0)
+	c := newStaleController(t, &m.controllers)
+
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := m.Detach(stopped, c.AttachedPID); err != nil {
+		t.Fatal(err)
+	}
+	if m.controllers.Get(c.ID) != nil {
+		t.Fatal("the controller is still in the pool")
+	}
+}
+
 func TestPoolSyncWarnsOnceForHeldController(t *testing.T) {
 	m, _ := newTestPoolManager(t, 0)
 	c := newStaleController(t, &m.controllers)

@@ -2,8 +2,6 @@ package process
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"io"
 	"math/rand"
 	"os"
@@ -12,7 +10,6 @@ import (
 
 	cedana_io "github.com/cedana/cedana/pkg/io"
 	"github.com/cedana/cedana/pkg/types"
-	"github.com/cedana/cedana/pkg/user"
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -47,7 +44,7 @@ func SetupIO[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[REQ, RE
 				}
 			}()
 		} else if types.Log(req) != "" {
-			outFile, openErr := user.OpenFile(credentialOf(req), types.Log(req), OUT_FILE_FLAGS, OUT_FILE_PERMS)
+			outFile, openErr := os.OpenFile(types.Log(req), OUT_FILE_FLAGS, OUT_FILE_PERMS)
 			if openErr != nil {
 				return nil, status.Errorf(codes.Internal, "failed to open log file: %v", openErr)
 			}
@@ -73,20 +70,6 @@ func SetupIO[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[REQ, RE
 
 		return next(ctx, opts, resp, req)
 	}
-}
-
-// credentialOf is the user that the request is for, whose files it names
-func credentialOf[REQ any](req *REQ) *syscall.Credential {
-	return &syscall.Credential{Uid: types.UID(req), Gid: types.GID(req), Groups: types.Groups(req)}
-}
-
-func writePIDFile(as *syscall.Credential, path string, pid uint32) error {
-	file, err := user.OpenFile(as, path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintf(file, "%d", pid)
-	return errors.Join(err, file.Close())
 }
 
 // Sets up signal forwarding to the actual process for serverless mode

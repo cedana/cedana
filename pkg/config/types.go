@@ -16,10 +16,6 @@ type (
 		Address string `json:"address" key:"address" yaml:"address" mapstructure:"address"`
 		// Protocol is `unix`, or `vsock` in a virtual machine, whose host the daemon then takes as root
 		Protocol string `json:"protocol" key:"protocol" yaml:"protocol" mapstructure:"protocol"`
-		// AllowUsers lets every user of the machine run, checkpoint and restore processes of their own with
-		// the daemon, with no more rights than they have. Root may do everything either way. Off on the nodes
-		// of a cluster, where work goes through the scheduler
-		AllowUsers bool `json:"allow_users" key:"allow_users" yaml:"allow_users" mapstructure:"allow_users"`
 		// LogLevel is `trace`, `debug`, `info`, `warn` or `error`
 		LogLevel string `json:"log_level" key:"log_level" yaml:"log_level" mapstructure:"log_level"`
 		// LogLevelNoServer is the log level of a run or restore with `--no-server`, whose logs come between

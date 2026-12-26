@@ -3,6 +3,7 @@ package plugins
 // Implements a local plugin manager that searches for installable plugins from local paths.
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/style"
 	"github.com/cedana/cedana/pkg/utils"
+	"golang.org/x/sys/unix"
 )
 
 var searchPath = config.Global.Plugins.LocalSearchPath
@@ -196,6 +198,16 @@ func (m *LocalManager) Install(names []string) (chan int, chan string, chan erro
 				// Whole, or not at all: what runs from the file that was there goes on with it
 				dest := filepath.Join(dir, file.Name)
 				e := utils.CopyFile(src, dest+".new")
+				if e == nil && file.Caps {
+					// Root does without them, and not all filesystems keep them
+					capabilities, e := binaryCaps(dest + ".new")
+					if e == nil {
+						e = setFileCaps(dest+".new", capabilities...)
+					}
+					if e != nil {
+						msgs <- fmt.Sprintf("Only root can use %s: %v", file.Name, e)
+					}
+				}
 				if e == nil {
 					e = os.Rename(dest+".new", dest)
 				}
@@ -303,4 +315,19 @@ func (m *LocalManager) Remove(names []string) (chan int, chan string, chan error
 	}()
 
 	return removed, msgs, errs
+}
+
+// setFileCaps gives a file capabilities, which whoever runs it has by it (setcap's =ep).
+func setFileCaps(path string, capabilities ...int) error {
+	const revision2, effective = 0x02000000, 1 // linux/capability.h
+	var permitted [2]uint32
+	for _, c := range capabilities {
+		permitted[c/32] |= 1 << (c % 32)
+	}
+	// struct vfs_cap_data: the permitted and the inheritable ones, 32 at a time
+	data, err := binary.Append(nil, binary.LittleEndian, []uint32{revision2 | effective, permitted[0], 0, permitted[1], 0})
+	if err != nil {
+		return err
+	}
+	return unix.Setxattr(path, "security.capability", data, 0)
 }

@@ -2,7 +2,9 @@ package gpu
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"sync"
 	"time"
@@ -130,8 +132,16 @@ func (m *ManagerSimple) Detach(ctx context.Context, pid uint32) error {
 	if controller == nil {
 		return fmt.Errorf("no GPU controller found attached to PID %d", pid)
 	}
-	if acquired, _ := controller.Booking.TryLock(); !acquired {
-		return fmt.Errorf("GPU controller attached to PID %d is busy", pid)
+	// The one who started the controller and the one who dumped its process may both do this. A daemon also
+	// does it as it stops, when its context is over.
+	waitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), TERMINATE_TIMEOUT)
+	defer cancel()
+	_, err := controller.Booking.TryLockContext(waitCtx, 100*time.Millisecond)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // the other did
+	}
+	if err != nil {
+		return fmt.Errorf("GPU controller attached to PID %d is busy: %w", pid, err)
 	}
 	m.controllers.Terminate(ctx, controller.ID)
 	return nil

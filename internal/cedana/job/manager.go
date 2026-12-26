@@ -16,8 +16,8 @@ type Manager interface {
 	//// Jobs ////
 	//////////////
 
-	// New creates a new job with the given details, that is of the owner's (UID).
-	New(jid string, jobType string, owner uint32) (*Job, error)
+	// New creates a new job with the given details.
+	New(jid string, jobType string) (*Job, error)
 
 	// Get returns a job with the given JID, refreshing its in-memory state.
 	// The provided context bounds the state-refresh; pass a request-scoped ctx

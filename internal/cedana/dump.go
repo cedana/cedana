@@ -146,6 +146,7 @@ func pluginDumpMiddleware(next types.Dump) types.Dump {
 				middleware,
 				process.SetPIDForDump,
 				process.DetectShellJobForDump,
+				filesystem.DumpForUser,
 			)
 		default:
 			// Insert plugin-specific middleware
@@ -234,10 +235,10 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 			}
 			path := resp.Paths[paths]
 			err = manifest.Write(ctx, storage, manifest.New(req, resp, path, stored.Size, stored.Parts, installed))
-			if err != nil || storage.IsRemote() || strings.Contains(path, "://") {
+			if err != nil {
 				return err
 			}
-			filesystem.GiveAlong(ctx, manifest.Path(path), path)
+			filesystem.GiveToUser(ctx, manifest.Path(path), stored, resp)
 			return nil
 		}
 

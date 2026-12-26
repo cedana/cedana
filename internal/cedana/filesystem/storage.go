@@ -38,7 +38,11 @@ func OpenOwned(path string, flags int) (*os.File, error) {
 		return nil, err
 	}
 	owner := info.Sys().(*syscall.Stat_t)
-	return user.OpenFile(&syscall.Credential{Uid: owner.Uid, Gid: owner.Gid}, path, os.O_RDONLY|flags, 0)
+	err = user.As(&syscall.Credential{Uid: owner.Uid, Gid: owner.Gid}, func() (err error) {
+		file, err = os.OpenFile(path, os.O_RDONLY|flags, 0)
+		return err
+	})
+	return file, err
 }
 
 func (s *Storage) Create(_ context.Context, path string) (io.WriteCloser, error) {

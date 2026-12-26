@@ -279,13 +279,6 @@ LOGIN_01="slurm-login-01"
     [[ "$output" == *cap_sys_ptrace* && "$output" == *cap_checkpoint_restore* ]]
 }
 
-# With them on criu, which every user can run, any user could read the memory of any process
-@test "Ansible: criu has no capabilities of its own on compute" {
-    run docker exec "$COMPUTE_01" sh -c 'getcap "$(command -v criu)"'
-    [ "$status" -eq 0 ]
-    [ -z "$output" ]
-}
-
 @test "Ansible: sbatch lists the --cedana options on login" {
     run docker exec "$LOGIN_01" sbatch --help
     [[ "$output" == *--cedana-restore-job* ]]

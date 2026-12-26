@@ -29,7 +29,7 @@ func ManageRestore(jobs Manager) types.Adapter[types.Restore] {
 					jid = namegen.GetName(1)
 					req.Details.JID = proto.String(jid)
 
-					if _, err = jobs.New(jid, req.Type, req.UID); err != nil {
+					if _, err = jobs.New(jid, req.Type); err != nil {
 						return nil, status.Errorf(codes.Internal, "failed to create new job: %v", err)
 					}
 				} else {
@@ -55,7 +55,12 @@ func ManageRestore(jobs Manager) types.Adapter[types.Restore] {
 					req.Log = job.GetLog() // Use the same log file as it was before dump
 				}
 				if req.Log == "" {
-					if req.Log, err = createLog(job.JID, req.UID, req.GID); err != nil {
+					uid, gid := req.UID, req.GID
+					// A process that was not started here may be a user's
+					if state := job.GetState(); req.Type == "process" && len(state.GetUIDs()) > 0 && len(state.GetGIDs()) > 0 {
+						uid, gid = state.GetUIDs()[0], state.GetGIDs()[0]
+					}
+					if req.Log, err = createLog(job.JID, uid, gid); err != nil {
 						return nil, status.Errorf(codes.Internal, "failed to create the job's log: %v", err)
 					}
 				}

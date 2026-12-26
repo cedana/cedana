@@ -72,11 +72,37 @@ func Attach(gpus Manager) types.Adapter[types.Run] {
 			}
 
 			pid <- resp.PID
+			detachOnExit(ctx, opts, gpus, resp.PID, code)
 
 			log.Ctx(ctx).Info().Uint32("PID", resp.PID).Msg("GPU support enabled for process")
 
 			return code, nil
 		}
+	}
+}
+
+// detachOnExit clears what the process's GPU controller leaves behind: it ends by itself with the process,
+// but its lock stays, and all it had if it crashed. A daemon does that for all of them (ManagerPool): this
+// is for when there is none. The command may be done before the process is, as a runtime's is that detaches
+// from its container: then nobody is here to do it.
+func detachOnExit(ctx context.Context, opts types.Opts, gpus Manager, pid uint32, code func() <-chan int) {
+	if !opts.Serverless {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	exited := code()
+	opts.WG.Go(func() {
+		<-exited
+		if !utils.PidRunning(pid) {
+			detachGone(ctx, gpus, pid)
+		}
+	})
+}
+
+// detachGone ends the GPU controller of a process that is gone, and waits for that
+func detachGone(ctx context.Context, gpus Manager, pid uint32) {
+	if err := gpus.Detach(ctx, pid); err != nil {
+		log.Ctx(ctx).Warn().Err(err).Uint32("PID", pid).Msg("the GPU controller of a process that is gone goes on")
 	}
 }
 

@@ -79,6 +79,12 @@ func Dump(gpus Manager) types.Adapter[types.Dump] {
 				return nil, err
 			}
 
+			// It would find its process again once that is restored, which has the same PID, and a controller
+			// of its own. A daemon sees to it (ManagerPool).
+			if opts.Serverless && !req.GetCriu().GetLeaveRunning() {
+				detachGone(ctx, gpus, pid)
+			}
+
 			// The GPU dump is done by now: CRIU's finalize waited for it
 			resp.Checksum = checksum
 			if parent := hasherOf(ctx).parent; parent != "" {

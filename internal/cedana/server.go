@@ -124,16 +124,13 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 	}
 
 	server.grpcServer = grpc.NewServer(
-		grpc.Creds(peerCredentials{}),
 		grpc.ChainStreamInterceptor(
 			logging.StreamLogger(),
-			server.authorizeStream,
 		),
 		grpc.ChainUnaryInterceptor(
 			channel.UnaryLifetime(ctx.Done()),
 			metrics.UnaryOperation(),
 			logging.UnaryLogger(),
-			server.authorizeUnary,
 			profiling.UnaryProfiler(),
 		),
 		grpc.MaxSendMsgSize(client.MAX_MSG_SIZE),
@@ -152,11 +149,7 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 		if address == "" {
 			address = config.DEFAULT_SOCK_ADDR
 		}
-		perms := os.FileMode(0o600)
-		if config.Global.AllowUsers {
-			perms = 0o666 // see authorize.go for what they may do
-		}
-		listener, err = listenUnix(address, perms)
+		listener, err = listenUnix(address)
 	case "vsock":
 		if address == "" {
 			return nil, fmt.Errorf("vsock address is required")
@@ -187,7 +180,10 @@ func NewServer(ctx context.Context, opts *ServeOpts) (server *Server, err error)
 // Listens on a unix socket, creating its directory if needed. A daemon that was killed
 // leaves its socket file behind, which would fail the bind, so it is removed first,
 // unless another daemon is still serving on it.
-func listenUnix(address string, perms os.FileMode) (net.Listener, error) {
+//
+// SECURITY: the socket is for root alone, as whoever can call the daemon has root's rights. A user does
+// what is theirs without it (--no-server).
+func listenUnix(address string) (net.Listener, error) {
 	err := os.MkdirAll(filepath.Dir(address), 0o755)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create socket directory: %w", err)
@@ -225,7 +221,7 @@ func listenUnix(address string, perms os.FileMode) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = os.Chmod(address, perms)
+	err = os.Chmod(address, 0o600)
 	if err != nil {
 		listener.Close()
 		return nil, err

@@ -143,7 +143,7 @@ func NewManagerLazy(
 //// Methods ////
 /////////////////
 
-func (m *ManagerLazy) New(jid string, jobType string, owner uint32) (*Job, error) {
+func (m *ManagerLazy) New(jid string, jobType string) (*Job, error) {
 	if jid == "" {
 		return nil, fmt.Errorf("missing JID")
 	}
@@ -155,7 +155,7 @@ func (m *ManagerLazy) New(jid string, jobType string, owner uint32) (*Job, error
 		return nil, fmt.Errorf("job %s already exists", jid)
 	}
 
-	job := newJob(jid, jobType, owner, m.host)
+	job := newJob(jid, jobType, m.host)
 	m.jobs.Store(jid, job)
 
 	return job, nil

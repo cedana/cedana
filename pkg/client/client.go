@@ -15,10 +15,12 @@ import (
 	"buf.build/gen/go/cedana/cedana/grpc/go/daemon/daemongrpc"
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/pkg/flags"
 	cedana_io "github.com/cedana/cedana/pkg/io"
 	"github.com/cedana/cedana/pkg/metrics"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/utils"
+	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health/grpc_health_v1"
@@ -71,6 +73,9 @@ func New(address, protocol string) (*Client, error) {
 	case "unix":
 		if address == "" {
 			address = config.DEFAULT_SOCK_ADDR
+		}
+		if err := unix.Access(address, unix.W_OK); err == unix.EACCES {
+			return nil, fmt.Errorf("the daemon is for root only: use sudo, or --%s for a process of your own", flags.NoServerFlag.Full)
 		}
 		conn, err = grpc.NewClient(fmt.Sprintf("unix://%s", address), opts...)
 	case "vsock":

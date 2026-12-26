@@ -68,8 +68,9 @@ login_answered() {
 }
 
 @test "login: with a machine's access key, and not with one for the API" {
-    local key
-    key="$(cloud_api POST /v1/access-keys '{"name": "ci-login", "kind": "organization", "days": 1}')"
+    local key name
+    name=ci-login-$(unix_nano) # no two of an organization's have the same
+    key="$(cloud_api POST /v1/access-keys "{\"name\": \"$name\", \"kind\": \"organization\", \"days\": 1}")"
     run cedana login --with-key <<<"$(jq -r .secret <<<"$key")"
     cloud_api DELETE "/v1/access-keys/$(jq -r .id <<<"$key")" >/dev/null
     assert_failure

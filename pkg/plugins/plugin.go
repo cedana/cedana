@@ -24,6 +24,10 @@ var (
 // compares, one "name=value" each (a driver's version).
 const FormatFlag = "--checkpoint-format"
 
+// CapsFlag asks a plugin's binary which capabilities its file may have, by their numbers. Whoever runs it
+// has them then, so it names them only if it is made for that: one that doesn't know the flag gets none.
+const CapsFlag = "--file-capabilities"
+
 type (
 	Type   int
 	Status int
@@ -63,6 +67,7 @@ type Binary struct {
 	Name       string `json:"name"`
 	Checksum   string `json:"checksum"`     // CRC32
 	InstallDir string `json:"install_path"` // Fixed path where the binary must be installed
+	Caps       bool   `json:"-"`            // It is to have capabilities (see CapsFlag)
 }
 
 /////////////////
@@ -233,6 +238,22 @@ func (p *Plugin) SyncFormat() {
 	if p.External() && len(p.Binaries) > 0 && !strings.HasSuffix(p.Binaries[0].Name, ".sh") {
 		p.Format, p.Facts = BinaryFormat(p.BinaryPaths()[0])
 	}
+}
+
+// binaryCaps runs binary with CapsFlag, and returns the capabilities it names.
+func binaryCaps(binary string) (capabilities []int, err error) {
+	out, err := exec.Command(binary, CapsFlag).Output()
+	if err != nil {
+		return nil, err
+	}
+	for _, field := range strings.Fields(string(out)) {
+		c, err := strconv.ParseUint(field, 10, 6)
+		if err != nil {
+			return nil, err
+		}
+		capabilities = append(capabilities, int(c))
+	}
+	return capabilities, nil
 }
 
 // BinaryFormat runs binary (a path, or a name looked up in the PATH) with FormatFlag, and returns

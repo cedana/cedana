@@ -1,6 +1,6 @@
 # Checkpoint/restore basics
 
-The Cedana daemon is designed to checkpoint/restore processes as well as containers.
+The Cedana daemon is designed to checkpoint/restore processes as well as containers. It is for root only, so the commands need `sudo`, except [without it](#without-daemon).
 
 ## Checkpoint
 
@@ -26,8 +26,6 @@ See [CLI reference](../references/cli/cedana_dump_process.md) for all available 
 
 ## Restore
 
-### Using daemon
-
 ```sh
 cedana restore <type> ...
 ```
@@ -42,19 +40,21 @@ cedana restore process --path <path-to-dump>
 
 Notice that for restore the flag is called `--path` instead of `--dir` (as in dump), this is because it can be a path to a compressed file, or to a directory if not compressed.
 
-### Without daemon
+## Without daemon
 
 {% hint style="warning" %}
-Not all plugins support restoring without the daemon. Please check [features](../get-started/features.md) for details.
+Not all plugins support this. Please check [features](../get-started/features.md) for details.
 {% endhint %}
 
-It's also possible to restore directly as a child of the current shell command without the daemon:
+With `--no-server`, the command does the work itself, as the user who runs it:
 
 ```sh
+cedana run process --no-server -- <command>
+cedana dump process <PID> --no-server
 cedana restore process --path <path-to-dump> --no-server
 ```
 
-This is useful for scenarios where you want to restore a process as a child of the current shell, for example, to restore a shell process and interact with it directly.
+It needs no `sudo` for a process that is all your own, with [GPU support](gpu.md) or not (see [security](security.md#users-who-are-not-root)). What it runs or restores is a child of the command, which goes on until that exits. So you can also restore a shell process, for example, and interact with it directly.
 
 {% hint style="info" %}
 See [CLI reference](../references/cli/cedana_restore_process.md) for all available options for process restore.

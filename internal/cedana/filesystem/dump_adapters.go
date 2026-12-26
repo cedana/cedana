@@ -7,9 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
@@ -190,9 +188,7 @@ func DumpFilesystem(next types.Dump) types.Dump {
 					io.DeleteFailed(ctx, storage, path)
 					return fmt.Errorf("failed to create tarball: %w", err)
 				}
-				if !storage.IsRemote() && !strings.Contains(req.Dir, "://") && key == nil {
-					GiveToUser(ctx, path, resp)
-				}
+				GiveToUser(ctx, path, opts.Stored, resp)
 
 				log.Ctx(ctx).Debug().Str("path", path).Str("compression", compression).Msg("created tarball")
 
@@ -256,8 +252,8 @@ func DumpFilesystem(next types.Dump) types.Dump {
 				size := utils.SizeFromPath(imagesDirectory)
 				profiling.AddIO(ctx, size)
 				opts.Stored.Size = size
-				if err == nil && key == nil {
-					GiveToUser(ctx, imagesDirectory, resp)
+				if err == nil {
+					GiveToUser(ctx, imagesDirectory, opts.Stored, resp)
 				}
 			}()
 
@@ -305,41 +301,6 @@ func isFuseFS(path string, stat bool) (bool, error) {
 	}
 
 	return false, nil
-}
-
-// GiveToUser gives a checkpoint to the user of its processes, once it is complete: until then root writes
-// in it, where that user could put a link in the way. For the same reason a directory goes after what is in
-// it. The processes may be gone by now, so if it fails the checkpoint stays, as root's.
-func GiveToUser(ctx context.Context, path string, resp *daemon.DumpResp) {
-	uids, gids := resp.GetState().GetUIDs(), resp.GetState().GetGIDs()
-	if len(uids) == 0 || len(gids) == 0 {
-		return
-	}
-	var paths []string
-	err := filepath.WalkDir(path, func(path string, _ fs.DirEntry, err error) error {
-		paths = append(paths, path)
-		return err
-	})
-	for _, path := range slices.Backward(paths) {
-		err = errors.Join(err, os.Lchown(path, int(uids[0]), int(gids[0])))
-	}
-	if err != nil {
-		log.Ctx(ctx).Error().Err(err).Str("path", path).Msg("failed to give the checkpoint to its user")
-		resp.Messages = append(resp.Messages, fmt.Sprintf("Only root can restore %s, as it could not be given to its user: %v", path, err))
-	}
-}
-
-// GiveAlong gives a file that belongs to a checkpoint to whoever the checkpoint was given to. If it fails,
-// the file stays root's, as the checkpoint does then (GiveToUser).
-func GiveAlong(ctx context.Context, path, checkpoint string) {
-	info, err := os.Lstat(checkpoint)
-	if err == nil {
-		owner := info.Sys().(*syscall.Stat_t)
-		err = os.Lchown(path, int(owner.Uid), int(owner.Gid))
-	}
-	if err != nil {
-		log.Ctx(ctx).Error().Err(err).Str("path", path).Msg("failed to give the file to the checkpoint's user")
-	}
 }
 
 // makeRootOnly gives the checkpoint in dir, and everything in it, to root, writable by root

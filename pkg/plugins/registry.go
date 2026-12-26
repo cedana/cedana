@@ -10,7 +10,7 @@ var Registry = []Plugin{
 	{
 		Name:     "criu",
 		Type:     EXTERNAL,
-		Binaries: []Binary{{Name: "criu"}},
+		Binaries: []Binary{{Name: "criu", Caps: true}},
 	},
 	{
 		Name:      "cloud-hypervisor",

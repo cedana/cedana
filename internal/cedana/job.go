@@ -31,9 +31,6 @@ func (s *Server) List(ctx context.Context, req *daemon.ListReq) (*daemon.ListRes
 
 	jobProtos := []*daemon.Job{}
 	for _, job := range jobs {
-		if u := callerOf(ctx); u != nil && !owns(u, job) {
-			continue
-		}
 		proto := job.GetProto()
 		if job.IsRunning() && cedana_io.GetIOSlave(job.GetPID()) != nil {
 			proto.Log = LOG_ATTACHABLE

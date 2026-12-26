@@ -25,8 +25,7 @@ const (
 	SECRET_PERM = 0o600
 	ENV_PREFIX  = "CEDANA"
 
-	DEFAULT_SOCK_ADDR   = "/run/cedana.sock"
-	DEFAULT_ALLOW_USERS = true
+	DEFAULT_SOCK_ADDR = "/run/cedana.sock"
 
 	DEFAULT_PROTOCOL            = "unix"
 	DEFAULT_LOG_LEVEL           = "info"
@@ -101,7 +100,6 @@ var Defaults = Config{
 	// NOTE: Don't specify default address here as it depends on default protocol.
 	// Use above constants for default address for each protocol.
 	Protocol:         DEFAULT_PROTOCOL,
-	AllowUsers:       DEFAULT_ALLOW_USERS,
 	LogLevel:         DEFAULT_LOG_LEVEL,
 	LogLevelNoServer: DEFAULT_LOG_LEVEL_NO_SERVER,
 	Metrics:          DEFAULT_METRICS,
