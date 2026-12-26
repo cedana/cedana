@@ -2,7 +2,9 @@ package gpu
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"sync"
 	"time"
@@ -130,7 +132,11 @@ func (m *ManagerSimple) Detach(ctx context.Context, pid uint32) error {
 	if controller == nil {
 		return fmt.Errorf("no GPU controller found attached to PID %d", pid)
 	}
-	if acquired, _ := controller.Booking.TryLock(); !acquired {
+	acquired, err := controller.Booking.TryLock()
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil // terminated by whoever started it
+	}
+	if !acquired {
 		return fmt.Errorf("GPU controller attached to PID %d is busy", pid)
 	}
 	m.controllers.Terminate(ctx, controller.ID)

@@ -149,6 +149,10 @@ var dumpCmd = &cobra.Command{
 		ctx := context.WithValue(cmd.Context(), keys.DUMP_REQ_CONTEXT_KEY, req)
 		cmd.SetContext(ctx)
 
+		if noServer, _ := cmd.Flags().GetBool(flags.NoServerFlag.Full); noServer {
+			return nil
+		}
+
 		client, err := client.New(config.Global.Address, config.Global.Protocol)
 		if err != nil {
 			return fmt.Errorf("failed to create client: %v", err)

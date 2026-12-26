@@ -29,7 +29,7 @@ func ManageRestore(jobs Manager) types.Adapter[types.Restore] {
 					jid = namegen.GetName(1)
 					req.Details.JID = proto.String(jid)
 
-					if _, err = jobs.New(jid, req.Type, req.UID); err != nil {
+					if _, err = jobs.New(jid, req.Type); err != nil {
 						return nil, status.Errorf(codes.Internal, "failed to create new job: %v", err)
 					}
 				} else {

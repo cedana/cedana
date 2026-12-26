@@ -42,13 +42,19 @@ func Manage(jobs Manager) types.Adapter[types.Run] {
 				req.JID = namegen.GetName(1)
 			}
 
-			job, err := jobs.New(req.JID, req.Type, req.UID)
+			job, err := jobs.New(req.JID, req.Type)
 			if err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to create new job: %v", err)
 			}
 
 			if !req.Attachable && req.Log == "" {
-				if req.Log, err = createLog(job.JID, req.UID, req.GID); err != nil {
+				uid, gid := req.UID, req.GID
+				if req.Action != daemon.RunAction_START_NEW { // it may be another user's, who writes to it once restored
+					if info, err := os.Stat(fmt.Sprintf("/proc/%d", req.GetDetails().GetProcess().GetPID())); err == nil {
+						uid, gid = info.Sys().(*syscall.Stat_t).Uid, info.Sys().(*syscall.Stat_t).Gid
+					}
+				}
+				if req.Log, err = createLog(job.JID, uid, gid); err != nil {
 					jobs.Delete(job.JID)
 					return nil, status.Errorf(codes.Internal, "failed to create the job's log: %v", err)
 				}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cedana/cedana/pkg/caps"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/style"
 	"github.com/cedana/cedana/pkg/utils"
@@ -196,6 +197,16 @@ func (m *LocalManager) Install(names []string) (chan int, chan string, chan erro
 				// Whole, or not at all: what runs from the file that was there goes on with it
 				dest := filepath.Join(dir, file.Name)
 				e := utils.CopyFile(src, dest+".new")
+				if e == nil && file.Caps {
+					// Root does without them, and not all filesystems keep them
+					capabilities, e := binaryCaps(dest + ".new")
+					if e == nil {
+						e = caps.SetFile(dest+".new", capabilities...)
+					}
+					if e != nil {
+						msgs <- fmt.Sprintf("Only root can use %s: %v", file.Name, e)
+					}
+				}
 				if e == nil {
 					e = os.Rename(dest+".new", dest)
 				}

@@ -92,6 +92,7 @@ func Restore(gpus Manager) types.Adapter[types.Restore] {
 			}
 
 			pid <- resp.PID
+			detachOnExit(ctx, opts, gpus, resp.PID, code)
 
 			// The GPU restore is done by now: CRIU's finalize waited for it
 			resp.Checksum = checksum

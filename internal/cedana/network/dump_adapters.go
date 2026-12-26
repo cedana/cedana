@@ -52,7 +52,12 @@ func DetectNetworkOptionsForDump(next types.Dump) types.Dump {
 			req.Criu = &criu_proto.CriuOpts{}
 		}
 
-		req.Criu.TcpEstablished = proto.Bool(hasTCP || req.GetCriu().GetTcpEstablished())
+		if hasTCP && !utils.IsRootUser() {
+			// Only root can hold open connections still, and take them on again in a restore
+			log.Ctx(ctx).Warn().Msg("open TCP connections, if there are any, are closed after a restore: only root can keep them")
+			req.Criu.TcpClose = proto.Bool(true)
+		}
+		req.Criu.TcpEstablished = proto.Bool(hasTCP && !req.GetCriu().GetTcpClose() || req.GetCriu().GetTcpEstablished())
 		req.Criu.ExtUnixSk = proto.Bool(hasExtUnixSocket || req.GetCriu().GetExtUnixSk())
 
 		return next(ctx, opts, resp, req)

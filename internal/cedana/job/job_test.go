@@ -38,7 +38,7 @@ func TestSyncDeepRespectsContextDeadline(t *testing.T) {
 	parentPID, cleanup := spawnWideTree(t, numChildren)
 	defer cleanup()
 
-	j := newJob("test", "process", 0, &daemon.Host{ID: ""})
+	j := newJob("test", "process", &daemon.Host{ID: ""})
 	j.proto.State.PID = parentPID
 	j.proto.State.IsRunning = true
 	// HostID empty -> latestState skips the "remote" branch.

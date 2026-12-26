@@ -4,11 +4,11 @@ This page describes what the daemon protects, what it expects from the host it r
 
 ## What the daemon trusts
 
-The daemon runs as root. On its socket, the kernel tells it which user is calling. Root may do everything. Any other user may do only what they could do themselves (see [below](#users-who-are-not-root)).
+The daemon runs as root and does what it is asked as root, so only root can ask. A user does what is theirs [without it](#users-who-are-not-root).
 
 | | Who may use it |
 |---|---|
-| Daemon socket (`/run/cedana.sock`) | Every user of the machine, for processes of their own. With [`allow_users`](../get-started/configuration.md) `false`, root only (`0600`): the installers set that on the nodes of a cluster, where work goes through the scheduler. |
+| Daemon socket (`/run/cedana.sock`) | Root only (`0600`). Whoever could use it would have root's rights. |
 | VSOCK address | The host of the virtual machine that the daemon runs in, as root. The daemon has no network address. |
 | Door socket (`/run/cedana/door.sock`, on a node of a cluster) | Root only (`0600`). Cedana reaches the cluster's spoke through it. |
 | Config (`/etc/cedana/config.json`) | Root writes it, every user can read it. If you put storage credentials in it, make it readable by root alone. |
@@ -16,16 +16,18 @@ The daemon runs as root. On its socket, the kernel tells it which user is callin
 
 ## Users who are not root
 
-Without `sudo`, a user can run a process as a job (`cedana run process`), hand over one that already runs (`cedana manage process`), and list, attach to, checkpoint, restore, kill and delete their own jobs. The daemon does it with that user's rights:
+With `--no-server`, `cedana run process`, `cedana dump process` and `cedana restore process` do the work themselves, as the user who runs them, with [GPU support](gpu.md) too. The kernel lets them do what that user may, and what they run stays within that user's session, control group and limits.
 
-- A process runs as its user and in its user's groups, whatever the request says. The files a user names, such as a log, are opened with that user's rights.
-- A checkpoint holds everything its processes had in memory, so all of them must be the user's. The daemon checks that once they are stopped, and refuses a job in which, say, `sudo` is running. The checkpoint then belongs to the user, and nobody else can read it (`0700`). It goes to `checkpoint.dir`.
-- A restore runs in a process that has only the user's rights and the one capability CRIU needs, `CAP_CHECKPOINT_RESTORE`. It opens files by name, and those names are the user's to change, so it opens only what the user can. Open TCP connections come back closed.
-- Another user's jobs look as if they did not exist.
+Only CRIU has more: `cedana plugin install criu` gives its file `CAP_CHECKPOINT_RESTORE`, to restore a process with the PID it had, and `CAP_SYS_PTRACE`, as many systems let a user trace only what they started ([Yama](https://docs.kernel.org/admin-guide/LSM/Yama.html)). Cedana's CRIU gives none of it away:
 
-Containers, processes with GPU support, open TCP connections that must survive, checkpoints in remote storage, `--dir`, `--name`, CRIU's other options, plugins and health checks need `sudo`.
+- It takes a process only if all of it is the user's. Once the processes are stopped it asks the kernel, without its capabilities, whether the user may read each of them. Another user's process is refused, and so is a program that runs `sudo`.
+- It gives up `CAP_SYS_PTRACE` before it reads a checkpoint, and loads plugins only from `/usr/lib/criu`.
 
-Root restores a process's checkpoint with the rights of the user it belongs to, for the same reason. To have it restored as root, give it to root first (`chown -R root:root <path>`).
+Two things take root: containers, and open TCP connections that must survive a restore. For a user they are closed.
+
+A checkpoint belongs to the user of the process, and nobody else can read it (`0700`).
+
+When root checkpoints a user's process, the same holds: it is refused unless all of it is that user's. When root restores a user's checkpoint, the daemon does it with `--no-server`, as that user. A restore opens files by name, and those names are the user's to change, so it opens only what the user can. To have it restored as root, give it to root first (`chown -R root:root <path>`).
 
 ## Credentials
 

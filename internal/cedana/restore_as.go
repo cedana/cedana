@@ -1,11 +1,10 @@
 package cedana
 
-// Restores with a user's rights.
+// Restores of a user's checkpoint, which are not root's to do.
 //
-// SECURITY: a restore opens files by the names they had, and gives processes the rights they had. Done by
-// root for a user, who can change what those names lead to and what the checkpoint says, it would give
-// that user any file and any rights. So it is done by a process that has only the user's, and the one
-// capability that CRIU needs for it.
+// SECURITY: a restore opens files by the names they had, and gives processes the rights they had. The user
+// can change what those names lead to and what the checkpoint says, so done as root it would give that user
+// any file and any rights. It is what the user would do: a restore with --no-server, as them.
 
 import (
 	"context"
@@ -26,30 +25,22 @@ import (
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/flags"
 	"github.com/cedana/cedana/pkg/types"
-	"github.com/cedana/cedana/pkg/user"
 	"github.com/cedana/cedana/pkg/utils"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
 )
 
-// restoreAsOwner restores a process with the rights of the user who asks for it or, when root does, of
-// the user whose checkpoint it is.
+// restoreAsOwner restores a process with the rights of the user whose checkpoint it is
 func restoreAsOwner(next types.Restore) types.Restore {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req *daemon.RestoreReq) (code func() <-chan int, err error) {
-		as := user.Caller(ctx)
-		if strings.Contains(req.Path, "://") {
-			if as != nil {
-				return nil, onlyRoot("restore from %s", req.Path)
-			}
+		if req.Type != "process" || strings.Contains(req.Path, "://") {
 			return next(ctx, opts, resp, req)
 		}
-		if as == nil && req.Type == "process" {
-			if as, err = ownerOf(req.Path); err != nil {
-				return nil, err
-			}
+		as, err := ownerOf(req.Path)
+		if err != nil {
+			return nil, err
 		}
 		if as == nil {
 			return next(ctx, opts, resp, req)
@@ -105,8 +96,6 @@ func restoreAs(as *syscall.Credential) types.Restore {
 		if req.Criu == nil {
 			req.Criu = &criu_proto.CriuOpts{}
 		}
-		// Taking on open TCP connections needs more rights than a user has: the process finds them closed
-		req.Criu.TcpEstablished, req.Criu.TcpClose = nil, proto.Bool(true)
 		criuOpts, err := json.Marshal(req.Criu)
 		if err != nil {
 			return nil, status.Error(codes.Internal, err.Error())

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/features"
@@ -72,12 +73,40 @@ func Attach(gpus Manager) types.Adapter[types.Run] {
 			}
 
 			pid <- resp.PID
+			detachOnExit(ctx, opts, gpus, resp.PID, code)
 
 			log.Ctx(ctx).Info().Uint32("PID", resp.PID).Msg("GPU support enabled for process")
 
 			return code, nil
 		}
 	}
+}
+
+// detachOnExit ends the process's GPU controller after it. A daemon does that for all of them
+// (ManagerPool): this is for when there is none.
+func detachOnExit(ctx context.Context, opts types.Opts, gpus Manager, pid uint32, code func() <-chan int) {
+	if !opts.Serverless {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	exited := code()
+	opts.WG.Go(func() {
+		<-exited
+		detachGone(ctx, gpus, pid)
+	})
+}
+
+// detachGone ends the GPU controller of a process that is gone, and with it its shared memory, and waits
+// for that. The one who started it and the one who dumped the process may do so at the same time.
+func detachGone(ctx context.Context, gpus Manager, pid uint32) {
+	var err error
+	for range 100 {
+		if err = gpus.Detach(ctx, pid); err == nil || !gpus.IsAttached(pid) {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	log.Ctx(ctx).Warn().Err(err).Uint32("PID", pid).Msg("the GPU controller of a process that is gone goes on")
 }
 
 ///////////////////////////////////////

@@ -96,7 +96,7 @@ func find(t *testing.T, list []Plugin, name string) Plugin {
 	return Plugin{}
 }
 
-func install(m *RegistryManager, names ...string) (installed int, errs []error) {
+func install(m Manager, names ...string) (installed int, errs []error) {
 	i, msgs, e := m.Install(names)
 	for i != nil || msgs != nil || e != nil {
 		select {

@@ -14,7 +14,6 @@ Every setting has an environment variable, listed with it below: `CEDANA_`, then
 | --- | --- | --- |
 | `address`<br>`CEDANA_ADDRESS` |  | Where the daemon listens, and commands reach it: a socket's path for `unix`, `<cid>:<port>` for `vsock`. Empty is `/run/cedana.sock` for `unix`. |
 | `protocol`<br>`CEDANA_PROTOCOL` | `unix` | `unix`, or `vsock` in a virtual machine, whose host the daemon then takes as root |
-| `allow_users`<br>`CEDANA_ALLOW_USERS` | `true` | Lets every user of the machine run, checkpoint and restore processes of their own with the daemon, with no more rights than they have. Root may do everything either way. Off on the nodes of a cluster, where work goes through the scheduler. |
 | `log_level`<br>`CEDANA_LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn` or `error` |
 | `log_level_no_server`<br>`CEDANA_LOG_LEVEL_NO_SERVER` | `warn` | The log level of a run or restore with `--no-server`, whose logs come between the process's own output |
 | `metrics`<br>`CEDANA_METRICS` | `false` | Whether to send the logs and traces of every checkpoint and restore to the spoke, which keeps them in the cluster |

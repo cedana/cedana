@@ -3,8 +3,8 @@
 # This file assumes its being run from the same directory as the Makefile
 # bats file_tags=base,users
 
-# What a user who isn't root may do with the daemon: everything with processes of their own, and nothing
-# that they could not do themselves.
+# What a user who isn't root does with processes of their own: all of it with --no-server, as the daemon
+# is root's. The kernel says what they may, and nothing here gives them more.
 
 load ../helpers/utils
 load ../helpers/daemon
@@ -23,26 +23,29 @@ setup_file() {
 
 setup() {
     setup_daemon
-    ALICE_HOME=$(getent passwd "$ALICE" | cut -d: -f6)
-    ALICE_UID=$(id -u "$ALICE")
     JID=$(unix_nano)
-    # Counts, in a file of its own that it keeps open and in its output
-    cat >"$ALICE_HOME/count.sh" <<'EOF'
+    # Of the test alone, so that nothing of another one is in it
+    DIR=$(mktemp -d /tmp/cedana-users-XXXXXX)
+    mkdir "$DIR/checkpoints"
+    chown "$ALICE" "$DIR" "$DIR/checkpoints"
+    chmod 755 "$DIR"
+    # Counts, in a file of its own that it keeps open and in its output, beside a child with threads
+    cat >"$DIR/count.sh" <<'EOF'
 #!/bin/bash
 exec 7>>count
+python3 -c 'import threading, time; [threading.Thread(target=time.sleep, args=(600,)).start() for _ in range(3)]' &
 for ((i = 1; ; i++)); do
     echo "$i" >&7
     echo "$i"
     sleep 0.2
 done
 EOF
-    chmod 755 "$ALICE_HOME/count.sh"
-    rm -f "$ALICE_HOME"/{count,secret,out}
+    chmod 755 "$DIR/count.sh"
 }
 
 teardown() {
     pkill -KILL -u "$ALICE" || true
-    stop_other_daemon
+    pkill -KILL -u "$BOB" || true
     teardown_daemon
 }
 
@@ -52,85 +55,95 @@ teardown_file() {
     userdel -rf "$BOB" || true
 }
 
-# Runs a command as the user, in their home: as <user> <command...>
+# Runs a command as the user: as <user> <command...>
 as() {
     local user=$1
     shift
-    (cd "$(getent passwd "$user" | cut -d: -f6)" &&
+    (cd "$DIR" && HOME=$(getent passwd "$user" | cut -d: -f6) \
         setpriv --reuid "$user" --regid "$user" --init-groups --inh-caps=-all "$@")
 }
 
+# Starts a command as the user in the background, with its output in the file "out"
+start_as() {
+    local user=$1
+    shift
+    install -o "$user" /dev/null "$DIR/out"
+    # shellcheck disable=SC2016
+    as "$user" setsid sh -c 'exec "$@" >out 2>&1 </dev/null' _ "$@" 3>&- 4>&- &
+}
+
 counted() {
-    tail -n 1 "$ALICE_HOME/count"
+    tail -n 1 "$DIR/count"
 }
 
-run_count() {
-    as "$ALICE" cedana run process --jid "$JID" ./count.sh
-    wait_for_file "$ALICE_HOME/count"
+start_count() {
+    start_as "$ALICE" "$@" ./count.sh
+    wait_for_file "$DIR/count"
     sleep 1
+    pid=$(pgrep -o -u "$ALICE" -x count.sh)
 }
 
-dump_path() {
-    as "$ALICE" cedana dump job "$JID" "$@" | awk '/Dumped to/ {print $NF}'
+# Sets path to the checkpoint
+dump() {
+    run as "$ALICE" cedana dump process --no-server "$pid" "$@"
+    assert_success
+    path=$(awk '/Dumped to/ {print $NF}' <<<"$output")
+}
+
+# In the background, as the restored process is the command's until it exits
+restore() {
+    start_as "$ALICE" cedana restore process --no-server --path "$path"
+    for _ in $(seq 50); do
+        pid_exists "$pid" && return
+        sleep 0.2
+    done
+    cat "$DIR/out"
+    return 1
 }
 
 # bats test_tags=dump,restore
-@test "users: run, dump and restore a process of one's own" {
-    run_count
-    pid=$(pid_for_jid "$JID")
+@test "users: run, dump and restore a process of one's own, without root" {
+    start_count cedana run process --no-server
     assert_equal "$(stat -c %U "/proc/$pid")" "$ALICE"
 
-    path=$(dump_path)
-    assert_equal "$(stat -c '%U %a' "$path")" "$ALICE 700"
-    assert_equal "$(stat -c '%U %a' "$path.manifest.json")" "$ALICE 600"
-    run as "$BOB" ls "$path"
-    assert_failure
-    dumped=$(counted)
-
-    as "$ALICE" cedana restore job "$JID"
-    sleep 1
-    [ "$(counted)" -gt "$dumped" ]
-    assert_equal "$(awk -v n="$((dumped + 1))" 'NR == n' "$ALICE_HOME/count")" "$((dumped + 1))"
-    pid=$(pid_for_jid "$JID")
-    assert_equal "$(awk '/^Uid:/ {print $2, $3, $4, $5}' "/proc/$pid/status")" "$ALICE_UID $ALICE_UID $ALICE_UID $ALICE_UID"
-    assert_equal "$(awk '/^Cap(Prm|Eff|Amb):/ {print $2}' "/proc/$pid/status" | sort -u)" 0000000000000000
-
     # As often as one likes
-    path=$(dump_path)
-    as "$ALICE" cedana restore job "$JID"
+    for _ in 1 2 3; do
+        dump
+        assert_equal "$(stat -c '%U %a' "$path")" "$ALICE 700"
+        assert_equal "$(stat -c '%U %a' "$path.manifest.json")" "$ALICE 600"
+        run as "$BOB" ls "$path"
+        assert_failure
+        run pid_exists "$pid"
+        assert_failure
+        dumped=$(counted)
 
-    as "$ALICE" cedana job kill "$JID"
-    wait_for_no_pid "$(pid_for_jid "$JID")"
-    as "$ALICE" cedana job delete "$JID"
-    run as "$ALICE" cedana ps
-    refute_output --partial "$JID"
+        restore
+        sleep 1
+        [ "$(counted)" -gt "$dumped" ]
+        assert_equal "$(awk -v n="$((dumped + 1))" 'NR == n' "$DIR/count")" "$((dumped + 1))"
+        assert_equal "$(awk '/^Uid:/ {print $2, $3, $4, $5}' "/proc/$pid/status")" "$(id -u "$ALICE" | awk '{print $1, $1, $1, $1}')"
+        assert_equal "$(awk '/^Cap(Prm|Eff|Amb):/ {print $2}' "/proc/$pid/status" | sort -u)" 0000000000000000
+    done
 }
 
 # bats test_tags=dump,restore
-@test "users: dump and restore a process, compressed" {
-    as "$ALICE" setsid sh -c 'exec ./count.sh >out 2>&1 </dev/null' 3>&- 4>&- &
-    wait_for_file "$ALICE_HOME/count"
-    sleep 0.5
-    path=$(as "$ALICE" cedana dump process "$(pgrep -o -u "$ALICE" count.sh)" --compression lz4 | awk '/Dumped to/ {print $NF}')
+@test "users: dump a process that cedana did not start, compressed" {
+    start_count env
+    dump --dir "$DIR/checkpoints" --compression lz4
     assert_equal "$(stat -c '%U %a' "$path")" "$ALICE 600"
-    assert_equal "$(stat -c '%U %a' "$path.manifest.json")" "$ALICE 600"
     dumped=$(counted)
-    as "$ALICE" cedana restore process --path "$path"
+    restore
     sleep 1
     [ "$(counted)" -gt "$dumped" ]
 }
 
-# bats test_tags=manage,dump,restore
-@test "users: manage a process that one started" {
-    as "$ALICE" setsid sh -c 'exec ./count.sh >out 2>&1 </dev/null' 3>&- 4>&- &
-    wait_for_file "$ALICE_HOME/count"
-    as "$ALICE" cedana manage process "$(pgrep -o -u "$ALICE" count.sh)" --jid "$JID"
-    dump_path
-    as "$ALICE" cedana restore job "$JID"
-
-    run as "$ALICE" cedana manage process 1
-    assert_failure
-    assert_output --partial "belongs to another user"
+# bats test_tags=dump
+@test "users: a process that is dumped goes on, if asked" {
+    start_count cedana run process --no-server
+    dump --leave-running
+    dumped=$(counted)
+    sleep 1
+    [ "$(counted)" -gt "$dumped" ]
 }
 
 # bats test_tags=dump,restore
@@ -142,7 +155,7 @@ s = socket.create_server(('127.0.0.1', $port)); c, _ = s.accept()
 while c.recv(10): pass
 time.sleep(600)" 3>&- &
     server=$!
-    cat >"$ALICE_HOME/client.py" <<EOF
+    cat >"$DIR/client.py" <<EOF
 import socket, time
 s = socket.create_connection(("127.0.0.1", $port))
 while True:
@@ -153,138 +166,139 @@ while True:
     time.sleep(0.2)
 EOF
     sleep 0.5
-    as "$ALICE" cedana run process --jid "$JID" python3 client.py
-    log=/var/log/cedana-output-$JID.log
+    start_as "$ALICE" python3 client.py
     sleep 1
-    assert_equal "$(tail -n 1 "$log")" sent
-    dump_path
-    as "$ALICE" cedana restore job "$JID"
+    pid=$(pgrep -u "$ALICE" -f client.py)
+    assert_equal "$(tail -n 1 "$DIR/out")" sent
+    dump
+    restore
     sleep 1
-    assert_equal "$(tail -n 1 "$log")" closed
+    assert_equal "$(tail -n 1 "$DIR/out")" closed
     kill "$server"
 }
 
-@test "users: others' jobs are not there" {
-    run_count
-    for cmd in "job inspect $JID" "job kill $JID" "job delete $JID" "job checkpoint list $JID" "dump job $JID" "restore job $JID" "job attach $JID"; do
+@test "users: the daemon is for root only" {
+    assert_equal "$(stat -c '%U %a' "$CEDANA_ADDRESS")" "root 600"
+    for cmd in ps "run process true" "dump process $$" "restore process --path /tmp"; do
         # shellcheck disable=SC2086
-        run as "$BOB" cedana $cmd
+        run as "$ALICE" cedana $cmd
         assert_failure
-        assert_output --partial "not found"
+        assert_output --partial "the daemon is for root only"
+        assert_output --partial "--no-server"
     done
-    run as "$BOB" cedana ps
-    refute_output --partial "$JID"
-
-    # Nor is a log that an earlier job of theirs left
-    cedana job kill "$JID"
-    wait_for_no_pid "$(pid_for_jid "$JID")"
-    cedana job delete "$JID"
-    as "$BOB" cedana run process --jid "$JID" sleep 60
-    run as "$BOB" cat /var/log/cedana-output-"$JID".log
-    assert_success
-    assert_output ""
-    cedana job kill "$JID"
-    wait_for_no_pid "$(pid_for_jid "$JID")"
-    cedana job delete "$JID"
-    run_count
-
-    # Root sees and does all
-    run cedana ps
-    assert_output --partial "$JID"
-    cedana job kill "$JID"
 }
 
+# criu could trace any process, whoever runs it
 # bats test_tags=dump
-@test "users: only root can do what takes more than a user's rights" {
+@test "users: only processes that are all one's own are dumped" {
+    as "$ALICE" mkdir "$DIR/images"
     refused() {
-        run as "$ALICE" cedana "$@"
+        run as "$ALICE" cedana dump process --no-server "$1" --dir "$DIR/checkpoints"
         assert_failure
-        assert_output --partial "only root can"
+        assert_output --partial "ermission denied"
+        run as "$ALICE" criu dump --unprivileged --tree "$1" --images-dir "$DIR/images" --leave-running
+        assert_failure
+        assert_output --partial "only root may dump it"
+        run find "$DIR" -name 'pages*'
+        assert_output ""
+        pid_exists "$1"
     }
-    refused run process --as-root id
-    refused run process --gpu-enabled id
-    refused daemon check
 
-    run_count
-    refused dump job "$JID" --dir "$ALICE_HOME"
-    refused dump job "$JID" --name x
-    refused dump job "$JID" --link-remap
-    refused dump job "$JID" --external 'mnt[/]:x'
-    refused restore job "$JID" --criu-opts '{"root": "/"}'
-    refused restore process --path cedana://x
+    start_as "$BOB" sleep 600
+    sleep 0.5
+    refused "$(pgrep -u "$BOB" -x sleep)"
 
-    # Nor have it write or read a file that they can't
-    for flag in --out --pid-file; do
-        as "$ALICE" cedana run process "$flag" /etc/cedana-test-"$JID" true || true
-        assert_not_exists /etc/cedana-test-"$JID"
-    done
-    run as "$ALICE" cedana run process --jid "x/../../etc/$JID" true
-    assert_failure
+    sleep 600 3>&- &
+    refused $!
+    kill $!
 
-    run as "$ALICE" cedana dump process $$
-    assert_failure
+    # Nor one's own that has another with more rights
+    install -o root -m 4755 "$(command -v sleep)" "$DIR/setuid-sleep"
+    start_as "$ALICE" bash -c './setuid-sleep 600 & wait'
+    sleep 1
+    refused "$(pgrep -u "$ALICE" -x bash)"
+    pid_exists "$(pgrep -x setuid-sleep)"
+    pkill -KILL setuid-sleep
 }
 
-# A process with more rights than its user, which that user started, holds what the user may not see
 # bats test_tags=dump
-@test "users: a job with a process that has more rights isn't dumped" {
-    install -o root -m 4755 "$(command -v sleep)" "$ALICE_HOME/setuid-sleep"
-    as "$ALICE" cedana run process --jid "$JID" -- bash -c './setuid-sleep 600 & wait'
+@test "users: criu runs no code of theirs with its capabilities" {
+    cat >"$BATS_TEST_TMPDIR/code.c" <<'EOF'
+#include <stdio.h>
+__attribute__((constructor)) static void run(void) { fprintf(stderr, "CODE RAN\n"); }
+EOF
+    as "$ALICE" mkdir "$DIR/lib" "$DIR/images"
+    gcc -shared -fPIC -o "$DIR/lib/code.so" "$BATS_TEST_TMPDIR/code.c"
+    printf '#!/bin/sh\ngrep CapEff /proc/self/status >>%s\n' "$DIR/caps" >"$DIR/action.sh"
+    chmod 755 "$DIR/action.sh" "$DIR/lib/code.so"
+
+    start_as "$ALICE" sleep 600
+    sleep 0.5
+    criu=(criu dump --unprivileged --tree "$(pgrep -u "$ALICE" -x sleep)" --images-dir "$DIR/images" --leave-running)
+    for with in "CRIU_LIBS_DIR=$DIR/lib" "LD_PRELOAD=$DIR/lib/code.so"; do
+        run as "$ALICE" sh -c "$with ${criu[*]}"
+        assert_success
+        refute_output --partial "CODE RAN"
+    done
+    run as "$ALICE" "${criu[@]}" --libdir "$DIR/lib"
+    assert_success
+    refute_output --partial "CODE RAN"
+    run as "$ALICE" "${criu[@]}" --action-script "$DIR/action.sh"
+    assert_equal "$(sort -u "$DIR/caps")" "$(printf 'CapEff:\t0000000000000000')"
+}
+
+# bats test_tags=dump,restore,manage
+@test "users: root dumps a user's process, and restores it as that user" {
+    start_count env
+    cedana manage process "$pid" --jid "$JID"
+    run cedana dump job "$JID"
+    assert_success
+    path=$(awk '/Dumped to/ {print $NF}' <<<"$output")
+    assert_equal "$(stat -c '%U %a' "$path")" "$ALICE 700"
+    dumped=$(counted)
+    cedana restore job "$JID"
     sleep 1
-    run as "$ALICE" cedana dump job "$JID"
-    assert_failure
-    assert_output --partial "belongs to another user"
-    run cedana dump job "$JID" # what root takes of it would be the user's too
-    assert_failure
-    assert_output --partial "belongs to another user"
+    [ "$(counted)" -gt "$dumped" ]
+    assert_equal "$(stat -c %U "/proc/$(pid_for_jid "$JID")")" "$ALICE"
+    cedana job kill "$JID"
+}
+
+# What root takes of it would be the user's to read
+# bats test_tags=dump,manage
+@test "users: root dumps no process of a user's that has more rights" {
+    install -o root -m 4755 "$(command -v sleep)" "$DIR/setuid-sleep"
+    start_as "$ALICE" bash -c './setuid-sleep 600 & wait'
+    sleep 1
+    pid=$(pgrep -u "$ALICE" -x bash)
+    cedana manage process "$pid" --jid "$JID"
+    for what in "job $JID" "process $pid"; do
+        # shellcheck disable=SC2086
+        run cedana dump $what
+        assert_failure
+        assert_output --partial "belongs to another user"
+    done
     run bash -c "ls -d /tmp/dump-process-$JID-*"
     assert_failure # nothing of it was kept
-    pid_exists "$(pid_for_jid "$JID")"
+    pid_exists "$pid"
     pkill -KILL setuid-sleep
 }
 
 # A restore opens the files that a process had open by their names, which its user can change
-# bats test_tags=dump,restore
-@test "users: a restore opens only what its user can" {
-    run_count
-    dump_path
-    size=$(stat -c %s "$ALICE_HOME/count")
+# bats test_tags=dump,restore,manage
+@test "users: a restore by root opens only what the process's user can" {
+    start_count env
+    cedana manage process "$pid" --jid "$JID"
+    cedana dump job "$JID"
+    size=$(stat -c %s "$DIR/count")
     head -c "$size" /dev/zero >"$BATS_TEST_TMPDIR/secret"
-    install -o root -m "$(stat -c %a "$ALICE_HOME/count")" "$BATS_TEST_TMPDIR/secret" "/root/secret-$JID"
-    ln -sf "/root/secret-$JID" "$ALICE_HOME/count"
+    install -o root -m "$(stat -c %a "$DIR/count")" "$BATS_TEST_TMPDIR/secret" "/root/secret-$JID"
+    ln -sf "/root/secret-$JID" "$DIR/count"
 
-    # Nor when root restores it: the checkpoint is its user's
-    run as "$ALICE" cedana restore job "$JID"
-    assert_failure
-    assert_output --partial "Permission denied"
     run cedana restore job "$JID"
     assert_failure
     assert_output --partial "Permission denied"
     assert_equal "$(stat -c %s "/root/secret-$JID")" "$size"
     rm "/root/secret-$JID"
-}
-
-# bats test_tags=dump,restore
-@test "users: root restores a user's checkpoint as that user" {
-    run_count
-    dump_path
-    cedana restore job "$JID"
-    sleep 0.5
-    assert_equal "$(stat -c %U "/proc/$(pid_for_jid "$JID")")" "$ALICE"
-}
-
-@test "users: attach to a job of one's own" {
-    run as "$ALICE" cedana run process --attach -- bash -c 'echo hello; exit 7'
-    assert_equal "$status" 7
-    assert_output --partial hello
-}
-
-@test "users: none where allow_users is off" {
-    start_other_daemon CEDANA_ALLOW_USERS=false
-    assert_equal "$(stat -c %a "$OTHER_SOCK")" 600
-    run env CEDANA_ADDRESS="$OTHER_SOCK" setpriv --reuid "$ALICE" --regid "$ALICE" --init-groups cedana ps
-    assert_failure
-    CEDANA_ADDRESS="$OTHER_SOCK" cedana ps
 }
 
 @test "users: the daemon takes no database that a user made" {
