@@ -3,7 +3,8 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"math"
+	"os"
+	"strconv"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/internal/cedana"
@@ -42,8 +43,14 @@ var startDaemonCmd = &cobra.Command{
 		}
 
 		// What the daemon was started with open is not for the processes it starts
-		if err := unix.CloseRange(3, math.MaxUint32, unix.CLOSE_RANGE_CLOEXEC); err != nil {
+		files, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
 			return fmt.Errorf("failed to keep open files from jobs: %w", err)
+		}
+		for _, file := range files {
+			if fd, err := strconv.Atoi(file.Name()); err == nil && fd > 2 {
+				unix.CloseOnExec(fd)
+			}
 		}
 
 		ctx, cancel := context.WithCancel(cmd.Context())
