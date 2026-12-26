@@ -21,13 +21,15 @@ With `--no-server`, `cedana run process`, `cedana dump process` and `cedana rest
 Only CRIU has more: `cedana plugin install criu` gives its file `CAP_CHECKPOINT_RESTORE`, to restore a process with the PID it had, and `CAP_SYS_PTRACE`, as many systems let a user trace only what they started ([Yama](https://docs.kernel.org/admin-guide/LSM/Yama.html)). Cedana's CRIU gives none of it away:
 
 - It takes a process only if all of it is the user's. Once the processes are stopped it asks the kernel, without its capabilities, whether the user may read each of them. Another user's process is refused, and so is a program that runs `sudo`.
-- It gives up `CAP_SYS_PTRACE` before it reads a checkpoint, and loads plugins only from `/usr/lib/criu`.
+- It gives up `CAP_SYS_PTRACE` before it reads a checkpoint, gives what it restores no capability, and loads plugins only from `/usr/lib/criu`.
 
 Two things take root: containers, and open TCP connections that must survive a restore. For a user they are closed.
 
 A checkpoint belongs to the user of the process, and nobody else can read it (`0700`).
 
-When root checkpoints a user's process, the same holds: it is refused unless all of it is that user's. When root restores a user's checkpoint, the daemon does it with `--no-server`, as that user. A restore opens files by name, and those names are the user's to change, so it opens only what the user can. To have it restored as root, give it to root first (`chown -R root:root <path>`).
+When root checkpoints a user's process, the kernel is asked the same of that user, as the checkpoint becomes theirs. That also refuses a service that starts as root and then changes to a user by itself. A container's checkpoint stays root's, whichever user the container runs as.
+
+When root restores a user's checkpoint, Cedana does it as that user, with `--no-server`. A restore opens files by name, and those names are the user's to change, so it opens only what the user can. To have it restored as root, give it to root first (`chown -R root:root <path>`). A checkpoint in remote storage and a [signed](#checkpoint-signing) one are root's, so they are restored as root: restore one of a user's process only if you trust that user.
 
 ## Credentials
 

@@ -51,8 +51,8 @@ func NewSqliteDB(ctx context.Context, path string) (*SqliteDB, error) {
 	}, nil
 }
 
-// ownFile creates the database's file if there is none, for us alone to read. The daemon believes what
-// it says about whose job is whose, so it takes none that another user made, as one could in /tmp.
+// ownFile creates the database's file if there is none, for us alone to read. The daemon does as root what
+// it says of the jobs, so it takes none that another user made, as one could in /tmp.
 func ownFile(path string) error {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {

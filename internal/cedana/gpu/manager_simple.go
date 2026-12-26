@@ -132,12 +132,15 @@ func (m *ManagerSimple) Detach(ctx context.Context, pid uint32) error {
 	if controller == nil {
 		return fmt.Errorf("no GPU controller found attached to PID %d", pid)
 	}
-	acquired, err := controller.Booking.TryLock()
+	// The one who started the controller and the one who dumped its process may both do this
+	waitCtx, cancel := context.WithTimeout(ctx, TERMINATE_TIMEOUT)
+	defer cancel()
+	_, err := controller.Booking.TryLockContext(waitCtx, 100*time.Millisecond)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil // terminated by whoever started it
+		return nil // the other did
 	}
-	if !acquired {
-		return fmt.Errorf("GPU controller attached to PID %d is busy", pid)
+	if err != nil {
+		return fmt.Errorf("GPU controller attached to PID %d is busy: %w", pid, err)
 	}
 	m.controllers.Terminate(ctx, controller.ID)
 	return nil

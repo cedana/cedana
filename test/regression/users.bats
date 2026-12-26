@@ -47,6 +47,7 @@ EOF
 teardown() {
     pkill -KILL -u "$ALICE" || true
     pkill -KILL -u "$BOB" || true
+    pkill -KILL setuid-sleep || true # as root
     teardown_daemon
 }
 
@@ -220,6 +221,12 @@ EOF
     refused "$(pgrep -u "$ALICE" -x bash)"
     pid_exists "$(pgrep -x setuid-sleep)"
     pkill -KILL setuid-sleep
+
+    # Nor one that runs what its user can't read
+    install -o root -m 711 "$(command -v sleep)" "$DIR/secret-sleep"
+    start_as "$ALICE" ./secret-sleep 600
+    sleep 0.5
+    refused "$(pgrep -u "$ALICE" -x secret-sleep)"
 }
 
 # bats test_tags=dump
@@ -264,24 +271,54 @@ EOF
     cedana job kill "$JID"
 }
 
+# bats test_tags=dump,restore
+@test "users: root does so without the daemon too, compressed" {
+    start_count env
+    run cedana dump process --no-server "$pid" --dir "$DIR/checkpoints" --compression lz4
+    assert_success
+    path=$(awk '/Dumped to/ {print $NF}' <<<"$output")
+    assert_equal "$(stat -c '%U %a' "$path" "$path.manifest.json")" "$ALICE 600"$'\n'"$ALICE 600"
+    dumped=$(counted)
+    cedana restore process --no-server --path "$path" --pid-file "$BATS_TEST_TMPDIR/pid" >/dev/null 2>&1 </dev/null 3>&- &
+    restoring=$!
+    wait_for_file "$BATS_TEST_TMPDIR/pid"
+    sleep 1
+    [ "$(counted)" -gt "$dumped" ]
+    assert_equal "$(cat "$BATS_TEST_TMPDIR/pid")" "$pid"
+    assert_equal "$(stat -c %U "/proc/$pid")" "$ALICE"
+    kill "$restoring" # it passes signals on to the process
+    wait "$restoring" || true
+    run pid_exists "$pid"
+    assert_failure
+}
+
 # What root takes of it would be the user's to read
 # bats test_tags=dump,manage
 @test "users: root dumps no process of a user's that has more rights" {
+    refused() {
+        cedana manage process "$1" --jid "$JID-$1"
+        for what in "job $JID-$1" "process $1"; do
+            # shellcheck disable=SC2086
+            run cedana dump $what
+            assert_failure
+            assert_output --partial "is not all its user's"
+        done
+        run bash -c "ls -d /tmp/dump-process-$JID-$1-*"
+        assert_failure # nothing of it was kept
+        pid_exists "$1"
+    }
+
     install -o root -m 4755 "$(command -v sleep)" "$DIR/setuid-sleep"
     start_as "$ALICE" bash -c './setuid-sleep 600 & wait'
     sleep 1
-    pid=$(pgrep -u "$ALICE" -x bash)
-    cedana manage process "$pid" --jid "$JID"
-    for what in "job $JID" "process $pid"; do
-        # shellcheck disable=SC2086
-        run cedana dump $what
-        assert_failure
-        assert_output --partial "belongs to another user"
-    done
-    run bash -c "ls -d /tmp/dump-process-$JID-*"
-    assert_failure # nothing of it was kept
-    pid_exists "$pid"
+    refused "$(pgrep -u "$ALICE" -x bash)"
     pkill -KILL setuid-sleep
+
+    # Nor one that runs what its user can't read
+    install -o root -m 711 "$(command -v sleep)" "$DIR/secret-sleep"
+    start_as "$ALICE" ./secret-sleep 600
+    sleep 0.5
+    refused "$(pgrep -u "$ALICE" -x secret-sleep)"
 }
 
 # A restore opens the files that a process had open by their names, which its user can change
@@ -295,9 +332,13 @@ EOF
     install -o root -m "$(stat -c %a "$DIR/count")" "$BATS_TEST_TMPDIR/secret" "/root/secret-$JID"
     ln -sf "/root/secret-$JID" "$DIR/count"
 
-    run cedana restore job "$JID"
-    assert_failure
-    assert_output --partial "Permission denied"
+    path=$(find /tmp -maxdepth 1 -name "dump-process-$JID-*" -type d)
+    for how in "job $JID" "process --no-server --path $path"; do
+        # shellcheck disable=SC2086
+        run timeout 60 cedana restore $how
+        assert_failure
+        assert_output --partial "Permission denied"
+    done
     assert_equal "$(stat -c %s "/root/secret-$JID")" "$size"
     rm "/root/secret-$JID"
 }

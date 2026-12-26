@@ -35,7 +35,7 @@ import (
 // restoreAsOwner restores a process with the rights of the user whose checkpoint it is
 func restoreAsOwner(next types.Restore) types.Restore {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req *daemon.RestoreReq) (code func() <-chan int, err error) {
-		if req.Type != "process" || strings.Contains(req.Path, "://") {
+		if !utils.IsRootUser() || req.Type != "process" || strings.Contains(req.Path, "://") {
 			return next(ctx, opts, resp, req)
 		}
 		as, err := ownerOf(req.Path)
@@ -45,11 +45,10 @@ func restoreAsOwner(next types.Restore) types.Restore {
 		if as == nil {
 			return next(ctx, opts, resp, req)
 		}
-		req.UID, req.GID, req.Groups = as.Uid, as.Gid, as.Groups
-
 		return restoreAs(as).With(
 			process.WritePIDFileForRestore,
 			process.SetupIO[daemon.RestoreReq, daemon.RestoreResp],
+			process.ForwardSignals[daemon.RestoreReq, daemon.RestoreResp],
 		)(ctx, opts, resp, req)
 	}
 }
@@ -118,6 +117,7 @@ func restoreAs(as *syscall.Credential) types.Restore {
 			"--"+flags.ConfigFlag.Full, string(settings),
 			"restore", "process", "--"+flags.NoServerFlag.Full,
 			"--"+flags.PathFlag.Full, req.Path,
+			"--"+flags.ChecksumFlag.Full, req.Checksum,
 			"--"+flags.CriuOptsFlag.Full, string(criuOpts),
 			"--"+flags.ResultFileFlag.Full, "/dev/fd/3",
 			"--"+flags.ErrorFileFlag.Full, "/dev/fd/4")
@@ -128,7 +128,7 @@ func restoreAs(as *syscall.Credential) types.Restore {
 		cmd.SysProcAttr = &syscall.SysProcAttr{
 			Setsid:      true,
 			Credential:  as,
-			AmbientCaps: []uintptr{unix.CAP_CHECKPOINT_RESTORE},
+			AmbientCaps: []uintptr{unix.CAP_CHECKPOINT_RESTORE}, // for a criu whose file has it not
 		}
 		if err := cmd.Start(); err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to start the restore: %v", err)

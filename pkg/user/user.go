@@ -2,14 +2,11 @@
 package user
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -17,27 +14,52 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// OpenFile is os.OpenFile with the rights of the user: a file that user can't open fails, and one that is
-// created is that user's. For anyone but root, whose rights are that user's already, it is os.OpenFile.
-func OpenFile(user *syscall.Credential, name string, flag int, perm os.FileMode) (file *os.File, err error) {
-	if os.Geteuid() != 0 || user.Uid == 0 {
-		return os.OpenFile(name, flag, perm)
+// OwnsTree returns why the user may not have what the process and its descendants hold in memory, nil if
+// the kernel lets that user read all of it. Processes may change while it looks, unless they are stopped.
+func OwnsTree(user *syscall.Credential, pid uint32) error {
+	return As(user, func() error { return readable(fmt.Sprint(pid)) })
+}
+
+func readable(pid string) error {
+	threads, err := filepath.Glob("/proc/" + pid + "/task/*")
+	if err != nil || len(threads) == 0 {
+		return fmt.Errorf("process %s does not exist", pid)
 	}
+	for _, thread := range threads {
+		// The kernel shows this to who may read the memory. Of a zombie, too, which has none
+		if _, err := os.Readlink(thread + "/ns/pid"); err != nil {
+			return fmt.Errorf("process %s is not all its user's: %w", pid, err)
+		}
+		children, err := os.ReadFile(thread + "/children")
+		if err != nil {
+			return err
+		}
+		for _, child := range strings.Fields(string(children)) {
+			if err := readable(child); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// As does something with the user's rights to files and processes, and none of root's
+func As(user *syscall.Credential, do func() error) (err error) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		// The kernel keeps the rights to files by thread. This one ends with the goroutine, as it is never
-		// unlocked, so nothing else runs with them.
+		// The kernel keeps rights by thread. This one ends with the goroutine, as it is never unlocked, so
+		// nothing else runs with them.
 		runtime.LockOSThread()
 		if err = become(user); err == nil {
-			file, err = os.OpenFile(name, flag, perm)
+			err = do()
 		}
 	}()
 	<-done
-	return file, err
+	return err
 }
 
-// become gives this thread the user's rights to files, and takes root's from it
+// become gives this thread the user's rights, and takes root's from it
 func become(user *syscall.Credential) error {
 	groups := append([]uint32{user.Gid}, user.Groups...)
 	if _, _, errno := unix.RawSyscall(unix.SYS_SETGROUPS, uintptr(len(groups)), uintptr(unsafe.Pointer(&groups[0])), 0); errno != 0 {
@@ -51,80 +73,6 @@ func become(user *syscall.Credential) error {
 	if uint32(uid) != user.Uid || uint32(gid) != user.Gid {
 		return errors.New("failed to take on the user's rights")
 	}
-	return nil
-}
-
-// OwnsTree returns why the user may not have what the process and its descendants hold in memory, nil if
-// that is all the user's: the rule by which the kernel lets a user debug a process. Processes may change
-// while it looks, unless they are stopped.
-func OwnsTree(user *syscall.Credential, pid uint32) error {
-	threads, err := filepath.Glob(fmt.Sprintf("/proc/%d/task/*", pid))
-	if err != nil || len(threads) == 0 {
-		return fmt.Errorf("process %d does not exist", pid)
-	}
-	for _, thread := range threads {
-		if err := owns(user, thread); err != nil {
-			return fmt.Errorf("process %d %w", pid, err)
-		}
-		children, err := os.ReadFile(thread + "/children")
-		if err != nil {
-			return err
-		}
-		for _, child := range strings.Fields(string(children)) {
-			child, err := strconv.ParseUint(child, 10, 32)
-			if err != nil {
-				return err
-			}
-			if err := OwnsTree(user, uint32(child)); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// owns is OwnsTree for the thread with that directory in /proc
-func owns(user *syscall.Credential, thread string) error {
-	// The kernel gives root the files of a process that may hold what its user must not see, such as one
-	// that began with more rights
-	var stat unix.Stat_t
-	if err := unix.Stat(thread, &stat); err != nil {
-		return err
-	}
-	if stat.Uid != user.Uid {
-		return errors.New("belongs to another user, or keeps its memory from its own")
-	}
-	status, err := os.ReadFile(thread + "/status")
-	if err != nil {
-		return err
-	}
-	groups := []uint64{uint64(user.Gid)}
-	for _, gid := range user.Groups {
-		groups = append(groups, uint64(gid))
-	}
-	allowed := map[string][]uint64{"Uid:": {uint64(user.Uid)}, "Gid:": groups, "Groups:": groups, "CapPrm:": {0}}
-	for line := range bytes.Lines(status) {
-		fields := strings.Fields(string(line))
-		if len(fields) == 0 || allowed[fields[0]] == nil {
-			continue
-		}
-		base := 10
-		if fields[0] == "CapPrm:" {
-			base = 16
-		}
-		for _, value := range fields[1:] {
-			id, err := strconv.ParseUint(value, base, 64)
-			if err != nil {
-				return err
-			}
-			if !slices.Contains(allowed[fields[0]], id) {
-				return fmt.Errorf("has more rights than its user (%s %s)", fields[0], strings.Join(fields[1:], " "))
-			}
-		}
-		delete(allowed, fields[0])
-	}
-	if len(allowed) > 0 {
-		return errors.New("does not say what rights it has")
-	}
-	return nil
+	none := [2]unix.CapUserData{}
+	return unix.Capset(&unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}, &none[0])
 }

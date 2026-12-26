@@ -225,6 +225,26 @@ teardown_file() {
     run runc delete "$id"
 }
 
+# Whoever has its UID on this machine has nothing to do with it
+# bats test_tags=dump
+@test "dump container (that runs as a user)" {
+    id=$(unix_nano)
+    bundle="$(create_workload_bundle "date-loop.sh")"
+    chmod 755 "$(use_private_rootfs "$bundle")"
+    jq '.process.user = {uid: 1000, gid: 1000}' "$bundle/config.json" >"$bundle/config.json.new"
+    mv "$bundle/config.json.new" "$bundle/config.json"
+
+    runc run --bundle "$bundle" "$id" --detach
+    run cedana dump runc "$id"
+    assert_success
+
+    dump_file=$(awk '/Dumped to/ {print $NF}' <<<"$output")
+    assert_equal "$(find "$dump_file" ! -user root)" ""
+
+    run runc kill "$id" KILL
+    run runc delete "$id"
+}
+
 # bats test_tags=dump
 @test "dump container (detached)" {
     jid=$(unix_nano)

@@ -108,7 +108,7 @@ func (s *Cedana) Restore(req *daemon.RestoreReq) (exitCode <-chan int, resp *dae
 		criu.CheckOptsForRestore,
 	}
 
-	restore := pluginRestoreHandler().With(middleware...)
+	restore := pluginRestoreHandler().With(middleware...).With(restoreAsOwner)
 	restore = restore.With(criu.New[daemon.RestoreReq, daemon.RestoreResp](s.plugins))
 
 	opts := types.Opts{

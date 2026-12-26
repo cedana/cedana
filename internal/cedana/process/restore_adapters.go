@@ -28,7 +28,7 @@ func WritePIDFileForRestore(next types.Restore) types.Restore {
 		}
 
 		if req.PidFile != "" {
-			if err := writePIDFile(credentialOf(req), req.PidFile, resp.PID); err != nil {
+			if err := os.WriteFile(req.PidFile, fmt.Append(nil, resp.PID), 0o644); err != nil {
 				log.Ctx(ctx).Warn().Err(err).Msg("failed to write the PID file")
 				resp.Messages = append(resp.Messages, fmt.Sprintf("Failed to write the PID file: %v", err))
 			}
