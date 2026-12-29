@@ -86,7 +86,7 @@ func (m *ManagerSimple) Attach(ctx context.Context, pid <-chan uint32) (id strin
 	}
 
 	start := time.Now()
-	controller := m.controllers.Book()
+	controller := m.controllers.Book(ctx)
 
 	if controller == nil {
 		controller, err = m.controllers.Spawn(ctx, binary)

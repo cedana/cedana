@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
+	"github.com/cedana/cedana/pkg/manifest"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -162,6 +163,43 @@ func TestReadAndListManifestsOfDirectory(t *testing.T) {
 	}
 	if err := s.ReadPath(&daemon.ReadPathReq{Path: filepath.Join(root, "link.manifest.json")}, &readPathStream{}); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("read of a link named like a manifest = %v", err)
+	}
+}
+
+// Deleting a dump with its manifest kept removes the data and marks the manifest.
+func TestDeletePathKeepsManifest(t *testing.T) {
+	ctx := context.Background()
+	dump := filepath.Join(t.TempDir(), "c1")
+	if err := os.MkdirAll(dump, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dump, "inventory.img"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	storage, err := storageForPath(ctx, dump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manifest.Write(ctx, storage, &daemon.Manifest{Name: "sim", Path: dump, Size: 1}); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{}
+	if _, err := s.DeletePath(ctx, &daemon.DeletePathReq{Path: dump, KeepManifest: true}); err != nil {
+		t.Fatal(err)
+	}
+	// Asked again, it is done; and an empty directory a restore left behind goes with it.
+	if err := os.MkdirAll(dump, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DeletePath(ctx, &daemon.DeletePathReq{Path: dump, KeepManifest: true}); err != nil {
+		t.Fatalf("deleting it again = %v", err)
+	}
+	if _, err := os.Stat(dump); !os.IsNotExist(err) {
+		t.Errorf("the dump is still there: %v", err)
+	}
+	m, err := manifest.Read(ctx, storage, dump)
+	if err != nil || m.GetDeletedAt() == 0 || m.GetName() != "sim" {
+		t.Fatalf("manifest %v, %v", m, err)
 	}
 }
 
