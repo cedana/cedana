@@ -466,6 +466,54 @@ func TestCheckpointCancelled(t *testing.T) {
 	<-done
 }
 
+// saysDump is a dumper that passes on where a user says the dump is.
+type saysDump struct{ paths []string }
+
+func (d saysDump) Dump(_ context.Context, _ *apiv1.Operation, work *apiv1.CheckpointWork) ([]Dumped, []*apiv1.Stage, error) {
+	task := work.GetWorkload().GetExecutions()[0].GetTasks()[0]
+	return []Dumped{{Task: task, Resp: &daemon.DumpResp{Paths: d.paths}}}, nil, nil
+}
+
+func TestDumpIsTheCheckpoints(t *testing.T) {
+	for _, tc := range []struct {
+		paths []string
+		taken bool
+	}{
+		{[]string{"/ckpt/c-1"}, true},
+		{[]string{"/ckpt/c-1.tar.lz4"}, true},
+		{[]string{"cedana:///c-1.tar"}, true},
+		{[]string{"/ckpt/c-2.tar"}, false}, // another's
+		{[]string{"/ckpt/c-1/.."}, false},
+		{nil, false},
+	} {
+		h := &Helper{Daemon: forgedManifests{}, Dumper: saysDump{tc.paths}, Node: "c1"}
+		s, done := serve(h)
+		s.wait(t, 1)
+		workload := apiv1.Workload_builder{Id: "7", Executions: []*apiv1.Execution{apiv1.Execution_builder{Tasks: []*apiv1.Task{apiv1.Task_builder{Id: "7.batch"}.Build()}}.Build()}}.Build()
+		s.work <- apiv1.Work_builder{
+			Operation:  apiv1.Operation_builder{Id: "op-1", State: apiv1.OperationState_OPERATION_STATE_RUNNING}.Build(),
+			Checkpoint: apiv1.CheckpointWork_builder{CheckpointId: "c-1", Workload: workload}.Build(),
+		}.Build()
+		var op *apiv1.Operation
+		var c *apiv1.Checkpoint
+		for n := 2; op == nil; n++ {
+			m := s.wait(t, n)[n-1]
+			op = m.GetOperation()
+			if m.HasCheckpoint() {
+				c = m.GetCheckpoint()
+			}
+		}
+		if (op.GetState() == apiv1.OperationState_OPERATION_STATE_SUCCEEDED) != tc.taken || (c != nil) != tc.taken {
+			t.Errorf("%q: %v (%s), %v", tc.paths, op.GetState(), op.GetMessage(), c)
+		}
+		if tc.taken && c.GetTasks()[0].GetPath() != tc.paths[0] {
+			t.Errorf("%q is reported to be at %q", tc.paths[0], c.GetTasks()[0].GetPath())
+		}
+		close(s.stop)
+		<-done
+	}
+}
+
 func TestTellGPUs(t *testing.T) {
 	calls := 0
 	h := &Helper{Daemon: noStorage{}, Node: "n1", GPUs: func(context.Context) ([]*apiv1.Gpu, error) {

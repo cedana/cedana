@@ -13,6 +13,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -594,6 +595,14 @@ func (h *Helper) checkpoint(ctx context.Context, op *apiv1.Operation, work *apiv
 func (h *Helper) finish(ctx context.Context, op *apiv1.Operation, work *apiv1.CheckpointWork, dumps []Dumped, stages []*apiv1.Stage, err error) {
 	id := op.GetId()
 	log := log.With().Str("operation_id", id).Str("checkpoint_id", work.GetCheckpointId()).Logger()
+	// SECURITY: the workload's own user may be the one who says where a dump is, and root deletes what is there
+	// when they delete the checkpoint. It is named after the checkpoint, so it can't be another's.
+	for _, d := range dumps {
+		if paths := d.Resp.GetPaths(); len(paths) == 0 || !names(path.Base(manifest.Path(paths[0])), work.GetCheckpointId()) {
+			dumps, err = nil, errors.Join(err, fmt.Errorf("the dump of %s is not where checkpoint %s goes: %q", d.Task.GetName(), work.GetCheckpointId(), paths))
+			break
+		}
+	}
 	report := proto.CloneOf(op)
 	report.SetCheckpointId(work.GetCheckpointId())
 	report.SetStages(stages)
@@ -659,6 +668,7 @@ func (h *Helper) written(ctx context.Context, op *apiv1.Operation, work *apiv1.C
 		// SECURITY: what it is of is what this node was asked for, not what the manifest says: a dump taken as
 		// the workload's own user is theirs to write in.
 		m.Labels = Labels(op, work, d.Task, h.Node)
+		m.Path = d.Resp.GetPaths()[0]
 		manifests = append(manifests, m)
 	}
 	var c *apiv1.Checkpoint
