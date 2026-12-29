@@ -1428,7 +1428,7 @@ setup_slurm_unprivileged_user() {
     for c in "${all_nodes[@]}"; do
         docker exec "$c" bash -c "
             id '$user' &>/dev/null || useradd -m -u '$uid' -U -s /bin/bash '$user'
-            chmod -R a+rwX /data/cedana-samples 2>/dev/null || true
+            chmod -R a+rwX /data/cedana-samples /data/venv 2>/dev/null || true # samples install what they need
         " || {
             error_log "Failed to create submit user '$user' in $c"
             return 1

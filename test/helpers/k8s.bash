@@ -82,6 +82,12 @@ setup_samples() {
     debug_log "SAMPLES_DIR is set to $SAMPLES_DIR"
 }
 
+# Skips a test whose image has no build for the cluster's nodes
+require_amd64_nodes() {
+    kubectl get nodes -o jsonpath='{.items[*].status.nodeInfo.architecture}' | grep -qw amd64 ||
+        skip "the sample's image is for amd64 only"
+}
+
 # Use an existing pod spec file, modify its namespace to the
 # test namespace, and return the new spec path.
 # Optional third parameter: workload name to include in the pod name
