@@ -59,25 +59,16 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 			imagesDirectory := filepath.Join(dir, req.Name)
 
 			// Create the directory
-			if err := os.Mkdir(imagesDirectory, filesystem.DUMP_DIR_PERMS); err != nil {
-				return nil, status.Errorf(codes.Internal, "failed to create dump dir: %v", err)
+			f, err := filesystem.MakeDumpDir(imagesDirectory)
+			if err != nil {
+				return nil, err
 			}
+			defer f.Close()
 			defer func() {
 				if err != nil || (storage.IsRemote() && !async) {
 					os.RemoveAll(imagesDirectory)
 				}
 			}()
-			err = os.Chmod(imagesDirectory, filesystem.DUMP_DIR_PERMS)
-			if err != nil {
-				return nil, status.Errorf(codes.Internal, "failed to chmod dump dir: %v", err)
-			}
-
-			f, err := os.Open(imagesDirectory)
-			if err != nil {
-				return nil, status.Errorf(codes.Internal, "failed to open dump dir: %v", err)
-			}
-			defer f.Close()
-
 			if req.GetCriu() == nil {
 				req.Criu = &criu_proto.CriuOpts{}
 			}
@@ -232,7 +223,7 @@ func DumpFilesystem(streams int32) types.Adapter[types.Dump] {
 					if err != nil && storage.IsRemote() { // a local one goes with its directory
 						deleteFailed(ctx, storage, imgPaths(path, images))
 					} else if err == nil {
-						filesystem.GiveToUser(ctx, imagesDirectory, opts.Stored, resp)
+						filesystem.GiveToUser(ctx, imagesDirectory, f, opts.Stored, resp)
 					}
 				}()
 			}

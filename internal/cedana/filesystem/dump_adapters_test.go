@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
@@ -111,5 +112,46 @@ func TestFailedDump(t *testing.T) {
 				t.Errorf("images kept: %v, want %v", err == nil, c.kept)
 			}
 		})
+	}
+}
+
+// Root may be asked for a dump of a user's process in a directory of theirs, where they can put another
+// directory in place of the dump's at any time. Root goes on with its own.
+func TestDumpIntoAUsersDirectory(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("needs root")
+	}
+	const user = 65534
+	dir, secret := t.TempDir(), filepath.Join(t.TempDir(), "secret")
+	if err := errors.Join(os.Chown(dir, user, user), os.WriteFile(secret, []byte("root's"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	path, aside := filepath.Join(dir, "dump"), filepath.Join(dir, "aside")
+	stored := &types.Stored{Owner: &syscall.Credential{Uid: user, Gid: user}}
+	opts := types.Opts{Storage: &Storage{}, Stored: stored, CRIUCallback: &criu_client.NotifyCallbackMulti{}}
+	_, err := DumpFilesystem(func(_ context.Context, opts types.Opts, _ *daemon.DumpResp, _ *daemon.DumpReq) (func() <-chan int, error) {
+		if err := errors.Join(os.Rename(path, aside), os.Mkdir(path, 0o755), os.Symlink(secret, path+"/state")); err != nil {
+			return nil, err
+		}
+		file, err := opts.DumpFs.Create("state")
+		if err != nil {
+			return nil, err
+		}
+		return nil, file.Close()
+	})(t.Context(), opts, &daemon.DumpResp{}, &daemon.DumpReq{Dir: dir, Name: "dump", Compression: "none", Criu: &criu_proto.CriuOpts{LeaveRunning: proto.Bool(true)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(secret); string(got) != "root's" {
+		t.Error("root wrote through the user's link")
+	}
+	for _, given := range []string{aside, aside + "/state"} {
+		info, err := os.Lstat(given)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Sys().(*syscall.Stat_t).Uid != user {
+			t.Errorf("%s was not given to the user", filepath.Base(given))
+		}
 	}
 }

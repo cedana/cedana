@@ -238,7 +238,7 @@ func pluginDumpStorage(next types.Dump) types.Dump {
 			if err != nil {
 				return err
 			}
-			filesystem.GiveToUser(ctx, manifest.Path(path), stored, resp)
+			filesystem.GiveToUser(ctx, manifest.Path(path), nil, stored, resp)
 			return nil
 		}
 

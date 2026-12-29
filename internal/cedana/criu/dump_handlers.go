@@ -2,8 +2,8 @@ package criu
 
 import (
 	"context"
+	"fmt"
 	"math"
-	"path/filepath"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/channel"
@@ -52,7 +52,7 @@ func Dump(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daem
 
 	end()
 
-	logFromFile(log, filepath.Join(criuOpts.GetImagesDir(), CRIU_DUMP_LOG_FILE))
+	logFromFile(log, fmt.Sprintf("/proc/self/fd/%d/%s", criuOpts.GetImagesDirFd(), CRIU_DUMP_LOG_FILE))
 
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed CRIU dump: %v", err)

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
@@ -79,25 +80,16 @@ func DumpFilesystem(next types.Dump) types.Dump {
 		async := (req.Async || config.Global.Checkpoint.Async) && storage.IsRemote()
 
 		// Create the directory
-		if err := os.Mkdir(imagesDirectory, DUMP_DIR_PERMS); err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to create dump dir: %v", err)
+		f, err := MakeDumpDir(imagesDirectory)
+		if err != nil {
+			return nil, err
 		}
+		defer f.Close()
 		defer func() {
 			if err != nil || (storage.IsRemote() && !async) {
 				os.RemoveAll(imagesDirectory)
 			}
 		}()
-		err = os.Chmod(imagesDirectory, DUMP_DIR_PERMS) // XXX: Because for some reason mkdir is not applying perms
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to chmod dump dir: %v", err)
-		}
-
-		f, err := os.Open(imagesDirectory)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to open dump dir: %v", err)
-		}
-		defer f.Close()
-
 		if req.GetCriu() == nil {
 			req.Criu = &criu_proto.CriuOpts{}
 		}
@@ -107,7 +99,7 @@ func DumpFilesystem(next types.Dump) types.Dump {
 
 		// Setup dump fs that can be used by future adapters to directly read write/extra files
 		// to the dump directory
-		opts.DumpFs = afero.NewBasePathFs(afero.NewOsFs(), imagesDirectory)
+		opts.DumpFs = afero.NewBasePathFs(afero.NewOsFs(), PathOf(f, imagesDirectory))
 
 		// Loaded before anything is dumped: a key that is missing or unusable fails here,
 		// with the process untouched
@@ -188,7 +180,7 @@ func DumpFilesystem(next types.Dump) types.Dump {
 					io.DeleteFailed(ctx, storage, path)
 					return fmt.Errorf("failed to create tarball: %w", err)
 				}
-				GiveToUser(ctx, path, opts.Stored, resp)
+				GiveToUser(ctx, path, nil, opts.Stored, resp)
 
 				log.Ctx(ctx).Debug().Str("path", path).Str("compression", compression).Msg("created tarball")
 
@@ -253,7 +245,7 @@ func DumpFilesystem(next types.Dump) types.Dump {
 				profiling.AddIO(ctx, size)
 				opts.Stored.Size = size
 				if err == nil {
-					GiveToUser(ctx, imagesDirectory, opts.Stored, resp)
+					GiveToUser(ctx, imagesDirectory, f, opts.Stored, resp)
 				}
 			}()
 
@@ -282,6 +274,35 @@ func DumpFilesystem(next types.Dump) types.Dump {
 
 		return next(ctx, opts, resp, req)
 	}
+}
+
+// MakeDumpDir makes the directory that a dump is written in, and opens it.
+//
+// SECURITY: the directory it is in may be a user's, of whose process root takes the dump. They can put
+// another in its place at any time, so root writes in it by what is open here (PathOf, CRIU's images_dir_fd).
+func MakeDumpDir(path string) (*os.File, error) {
+	if err := os.Mkdir(path, DUMP_DIR_PERMS); err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to create dump dir: %v", err)
+	}
+	dir, err := os.OpenFile(path, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		os.Remove(path)
+		return nil, status.Errorf(codes.Internal, "failed to open dump dir: %v", err)
+	}
+	info, err := dir.Stat()
+	// Storage that machines share may have what root makes be another user's (root_squash)
+	if err == nil && info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) && Tier(PathOf(dir, path)) != io.TierNFS {
+		err = errors.New("another user put theirs in its place")
+	}
+	if err == nil {
+		err = dir.Chmod(DUMP_DIR_PERMS) // whatever the umask
+	}
+	if err != nil {
+		dir.Close()
+		os.Remove(path)
+		return nil, status.Errorf(codes.Internal, "failed to set up dump dir: %v", err)
+	}
+	return dir, nil
 }
 
 func isFuseFS(path string, stat bool) (bool, error) {

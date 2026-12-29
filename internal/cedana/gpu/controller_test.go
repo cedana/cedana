@@ -406,11 +406,16 @@ func TestDumpRefusesLinksOfTheControllersUser(t *testing.T) {
 			c.ControllerClient = &plantingControllerClient{plant: tc.plant}
 			dir := t.TempDir()
 			callback := p.CRIUCallback(c.ID)
-			opts := &criu_proto.CriuOpts{ImagesDir: &dir}
+			open, err := os.Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer open.Close()
+			opts := &criu_proto.CriuOpts{ImagesDir: &dir, ImagesDirFd: proto.Int32(int32(open.Fd()))}
 			if err := errors.Join(callback.InitializeDumpFunc(t.Context(), opts), callback.PreDumpFunc(t.Context(), opts)); err != nil {
 				t.Fatal(err)
 			}
-			err := callback.PostDumpFunc(t.Context(), opts)
+			err = callback.PostDumpFunc(t.Context(), opts)
 			if (err != nil) != tc.refuse {
 				t.Errorf("the dump's result is %v, want an error: %v", err, tc.refuse)
 			}

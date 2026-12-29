@@ -72,13 +72,18 @@ func canGive(dir string, owner *syscall.Credential) error {
 
 // GiveToUser gives what a dump stored in path to its owner, if it has one, once it is complete: until then
 // root writes in it, where that user could put a link in the way. For the same reason a directory goes
-// after what is in it. The processes may be gone by now, so if it fails, that and what is left stays root's.
-func GiveToUser(ctx context.Context, path string, stored *types.Stored, resp *daemon.DumpResp) {
+// after what is in it, and is given as dir, which has it open (nil for a file). The processes may be gone by
+// now, so if it fails, that and what is left stays root's.
+func GiveToUser(ctx context.Context, path string, dir *os.File, stored *types.Stored, resp *daemon.DumpResp) {
 	if stored.Owner == nil {
 		return
 	}
+	from := path
+	if dir != nil {
+		from = PathOf(dir, path) + "/." // the directory, not the link to it
+	}
 	var paths []string
-	err := filepath.WalkDir(path, func(path string, _ fs.DirEntry, err error) error {
+	err := filepath.WalkDir(from, func(path string, _ fs.DirEntry, err error) error {
 		paths = append(paths, path)
 		return err
 	})

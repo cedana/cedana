@@ -2,8 +2,8 @@ package criu
 
 import (
 	"context"
+	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"syscall"
@@ -134,7 +134,7 @@ func Restore(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req
 
 	end()
 
-	logFromFile(log, filepath.Join(criuOpts.GetImagesDir(), CRIU_RESTORE_LOG_FILE))
+	logFromFile(log, fmt.Sprintf("/proc/self/fd/%d/%s", criuOpts.GetImagesDirFd(), CRIU_RESTORE_LOG_FILE))
 
 	if err != nil {
 		if pid := resp.GetState().GetPID(); pid != 0 {
