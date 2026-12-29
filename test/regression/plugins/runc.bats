@@ -321,6 +321,9 @@ teardown_file() {
     id=$(unix_nano)
     jid=$(unix_nano)
     bundle="$(create_workload_bundle "date-loop.sh")"
+    # So that runc is seen setting it up, with a process of its own as the init
+    jq '.hooks.createRuntime = [{path: "/bin/sleep", args: ["sleep", "0.6"]}]' "$bundle"/config.json >"$bundle"/config.json.tmp
+    mv "$bundle"/config.json.tmp "$bundle"/config.json
 
     run cedana manage runc "$id" --jid "$jid" --bundle "$bundle" --upcoming &
 

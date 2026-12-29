@@ -109,6 +109,7 @@ func CreateContainer(next types.Run) types.Run {
 			}
 
 		case daemon.RunAction_MANAGE_UPCOMING:
+			timeout := time.After(waitForManageUpcomingTimeout)
 		loop:
 			for {
 				select {
@@ -122,7 +123,7 @@ func CreateContainer(next types.Run) types.Run {
 						break loop
 					}
 					log.Ctx(ctx).Trace().Str("id", details.ID).Msg("waiting for upcoming container to start managing")
-				case <-time.After(waitForManageUpcomingTimeout):
+				case <-timeout:
 					return nil, status.Errorf(codes.DeadlineExceeded, "timed out waiting for upcoming container %s", details.ID)
 				}
 			}
