@@ -169,7 +169,7 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 
 		// Setup dump fs that can be used by future adapters to directly read files
 		// to the dump directory
-		opts.DumpFs = afero.NewBasePathFs(afero.NewOsFs(), imagesDirectory)
+		opts.DumpFs = afero.NewBasePathFs(afero.NewOsFs(), PathOf(dir, imagesDirectory))
 
 		return next(ctx, opts, resp, req)
 	}
