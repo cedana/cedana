@@ -91,6 +91,7 @@ For all available CLI options, see [CLI reference](references/cli/cedana.md). Di
 - [Checkpoint/restore podman](guides/podman.md)
 - [Checkpoint/restore streamer](guides/streamer.md)
 - [Checkpoint/restore kubernetes](guides/kubernetes.md)
+- [Security](guides/security.md)
 
 ### Storage
 
