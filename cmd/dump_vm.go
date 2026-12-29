@@ -36,7 +36,7 @@ var dumpVMCmd = &cobra.Command{
 	Short: "Dump a VM",
 	Args:  cobra.ArbitraryArgs,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		dir, _ := cmd.Flags().GetString(flags.DirFlag.Full)
+		dir := pathOf(cmd, flags.DirFlag)
 
 		// Create half-baked request
 		req := &daemon.DumpVMReq{Dir: dir}

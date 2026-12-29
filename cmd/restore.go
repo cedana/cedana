@@ -107,11 +107,11 @@ var restoreCmd = &cobra.Command{
 	Short: "Restore a container/process",
 	Args:  cobra.ArbitraryArgs,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		path, _ := cmd.Flags().GetString(flags.PathFlag.Full)
-		log, _ := cmd.Flags().GetString(flags.OutFlag.Full)
+		path := pathOf(cmd, flags.PathFlag)
+		log := pathOf(cmd, flags.OutFlag)
 		attach, _ := cmd.Flags().GetBool(flags.AttachFlag.Full)
 		attachable, _ := cmd.Flags().GetBool(flags.AttachableFlag.Full)
-		pidFile, _ := cmd.Flags().GetString(flags.PidFileFlag.Full)
+		pidFile := pathOf(cmd, flags.PidFileFlag)
 		noServer, _ := cmd.Flags().GetBool(flags.NoServerFlag.Full)
 		gpuID, _ := cmd.Flags().GetString(flags.GpuIdFlag.Full)
 		checksum, _ := cmd.Flags().GetString(flags.ChecksumFlag.Full)

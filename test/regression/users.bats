@@ -279,7 +279,7 @@ EOF
     path=$(awk '/Dumped to/ {print $NF}' <<<"$output")
     assert_equal "$(stat -c '%U %a' "$path" "$path.manifest.json")" "$ALICE 600"$'\n'"$ALICE 600"
     dumped=$(counted)
-    cedana restore process --no-server --path "$path" --pid-file "$BATS_TEST_TMPDIR/pid" >/dev/null 2>&1 </dev/null 3>&- &
+    (cd "$DIR" && exec cedana restore process --no-server --path "${path#"$DIR/"}" --pid-file "$BATS_TEST_TMPDIR/pid") >/dev/null 2>&1 </dev/null 3>&- &
     restoring=$!
     wait_for_file "$BATS_TEST_TMPDIR/pid"
     sleep 1

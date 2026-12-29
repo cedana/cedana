@@ -3,16 +3,19 @@ package cmd
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
+	"github.com/cedana/cedana/pkg/flags"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/style"
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/jedib0t/go-pretty/v6/text"
+	"github.com/spf13/cobra"
 )
 
 func GetRevision() string {
@@ -24,6 +27,19 @@ func GetRevision() string {
 		}
 	}
 	return ""
+}
+
+// pathOf is the path that a flag names from where the command runs: the daemon, which opens it, runs
+// somewhere else. One in a storage plugin (<scheme>://) is left as it is.
+func pathOf(cmd *cobra.Command, flag flags.Flag) string {
+	path, _ := cmd.Flags().GetString(flag.Full)
+	if path == "" || strings.Contains(path, "://") {
+		return path
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
 }
 
 // showProfiling prints the profiling data if profiling is enabled, and writes it as JSON to the

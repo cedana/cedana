@@ -51,7 +51,7 @@ var manageCmd = &cobra.Command{
 		jid, _ := cmd.Flags().GetString(flags.JidFlag.Full)
 		gpuEnabled, _ := cmd.Flags().GetBool(flags.GpuEnabledFlag.Full)
 		gpuTracing, _ := cmd.Flags().GetBool(flags.GpuTracingFlag.Full)
-		pidFile, _ := cmd.Flags().GetString(flags.PidFileFlag.Full)
+		pidFile := pathOf(cmd, flags.PidFileFlag)
 		upcoming, _ := cmd.Flags().GetBool(flags.UpcomingFlag.Full)
 
 		action := daemon.RunAction_MANAGE_EXISTING

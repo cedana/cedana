@@ -94,7 +94,7 @@ var dumpCmd = &cobra.Command{
 	Short: "Dump a container/process",
 	Args:  cobra.ArbitraryArgs,
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		dir, _ := cmd.Flags().GetString(flags.DirFlag.Full)
+		dir := pathOf(cmd, flags.DirFlag)
 		name, _ := cmd.Flags().GetString(flags.NameFlag.Full)
 		compression, _ := cmd.Flags().GetString(flags.CompressionFlag.Full)
 		streams, _ := cmd.Flags().GetInt32(flags.StreamsFlag.Full)

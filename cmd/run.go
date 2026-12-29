@@ -71,10 +71,10 @@ var runCmd = &cobra.Command{
 		gpuEnabled, _ := cmd.Flags().GetBool(flags.GpuEnabledFlag.Full)
 		gpuTracing, _ := cmd.Flags().GetBool(flags.GpuTracingFlag.Full)
 		gpuID, _ := cmd.Flags().GetString(flags.GpuIdFlag.Full)
-		out, _ := cmd.Flags().GetString(flags.OutFlag.Full)
+		out := pathOf(cmd, flags.OutFlag)
 		attach, _ := cmd.Flags().GetBool(flags.AttachFlag.Full)
 		attachable, _ := cmd.Flags().GetBool(flags.AttachableFlag.Full)
-		pidFile, _ := cmd.Flags().GetString(flags.PidFileFlag.Full)
+		pidFile := pathOf(cmd, flags.PidFileFlag)
 		noServer, _ := cmd.Flags().GetBool(flags.NoServerFlag.Full)
 
 		if noServer && (out != "" || attach || attachable) {

@@ -100,7 +100,7 @@ teardown_file() {
     jid=$(unix_nano)
     log_file="/tmp/$jid.log"
 
-    cedana run process echo hello --jid "$jid" --out "$log_file"
+    (cd /tmp && cedana run process echo hello --jid "$jid" --out "$jid.log") # from here, not the daemon's directory
 
     assert_exists "$log_file"
     assert_file_contains "$log_file" "hello"
