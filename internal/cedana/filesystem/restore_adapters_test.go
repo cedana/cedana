@@ -2,13 +2,16 @@ package filesystem
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
+	cedana_io "github.com/cedana/cedana/pkg/io"
 	"github.com/cedana/cedana/pkg/types"
 )
 
@@ -108,5 +111,40 @@ func TestRestoreTakesOnlyRootsAsRoot(t *testing.T) {
 	}
 	if _, err := restore(); err == nil {
 		t.Error("a user's checkpoint was restored as root")
+	}
+}
+
+// named finds what it stores by name, as CSX does, and gives a path of its own for it
+type named struct {
+	Storage
+	dir string
+}
+
+func (n named) ReadPath(_ context.Context, path string) (string, func() error, error) {
+	return filepath.Join(n.dir, filepath.Base(path)), nil, nil
+}
+
+func (n named) Open(ctx context.Context, path string) (io.ReadCloser, error) {
+	return n.Storage.Open(ctx, filepath.Join(n.dir, filepath.Base(path)))
+}
+
+func TestRestoreFromAStorageThatGoesByName(t *testing.T) {
+	images, storage := t.TempDir(), named{dir: t.TempDir()}
+	if err := os.WriteFile(filepath.Join(images, "inventory.img"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Create(filepath.Join(storage.dir, "dump.tar"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(cedana_io.Tar(images, file, "tar", false), file.Close()); err != nil {
+		t.Fatal(err)
+	}
+	restore := RestoreFilesystem(func(_ context.Context, opts types.Opts, _ *daemon.RestoreResp, _ *daemon.RestoreReq) (func() <-chan int, error) {
+		_, err := opts.DumpFs.Stat("inventory.img")
+		return nil, err
+	})
+	if _, err := restore(t.Context(), types.Opts{Storage: &storage}, &daemon.RestoreResp{}, &daemon.RestoreReq{Type: "process", Path: "named://dump.tar"}); err != nil {
+		t.Fatal(err)
 	}
 }

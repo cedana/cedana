@@ -89,7 +89,7 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 				}
 
 				from := path
-				if opened != nil {
+				if opened != nil && !strings.Contains(req.Path, "://") { // a storage plugin finds it by its name
 					from = PathOf(opened, path)
 				}
 				tarball, err := storage.Open(ctx, from)
