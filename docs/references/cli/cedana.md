@@ -21,7 +21,7 @@ Property of Cedana, Corp.
 ### Options
 
 ```
-      --address string          address to use (host:port for TCP, path for UNIX, cid:port for VSOCK)
+      --address string          address to use (a path for unix, cid:port for vsock)
       --config string           one-time config JSON string (merge with existing config)
       --config-dir string       custom config directory
   -h, --help                    help for cedana
@@ -29,7 +29,7 @@ Property of Cedana, Corp.
       --merge-config            same as --init-config but does not overwrite existing config file, only merges new values into it
       --profiling               enable profiling/show profiling data
       --profiling-path string   path to write profiling JSON to
-      --protocol string         protocol to use (TCP, UNIX, VSOCK)
+      --protocol string         protocol to use (unix, vsock)
 ```
 
 ### SEE ALSO

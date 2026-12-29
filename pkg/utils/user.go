@@ -19,14 +19,6 @@ func GetCredentials() (*syscall.Credential, error) {
 	}, nil
 }
 
-func GetRootCredentials() *syscall.Credential {
-	return &syscall.Credential{
-		Uid:    0,
-		Gid:    0,
-		Groups: []uint32{0},
-	}
-}
-
 func IsRootUser() bool {
 	return os.Geteuid() == 0
 }

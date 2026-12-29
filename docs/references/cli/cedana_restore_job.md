@@ -54,10 +54,10 @@ cedana restore job <JID> [flags]
       --pid-file string         file to write PID to
       --profiling               enable profiling/show profiling data
       --profiling-path string   path to write profiling JSON to
-      --protocol string         protocol to use (TCP, UNIX, VSOCK)
+      --protocol string         protocol to use (unix, vsock)
       --result-file string      with --no-server, write the restore result (RestoreResp) as JSON to this file once restored, before the restored process exits
       --shell-job               process is not session leader (shell job)
-      --tcp-close               allow listening TCP sockets to exist on restore
+      --tcp-close               restore open TCP connections as closed
       --tcp-established         restore tcp established connections
 ```
 

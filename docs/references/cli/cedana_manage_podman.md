@@ -15,7 +15,7 @@ cedana manage podman <container> [flags]
 ### Options inherited from parent commands
 
 ```
-      --address string          address to use (host:port for TCP, path for UNIX, cid:port for VSOCK)
+      --address string          address to use (a path for unix, cid:port for vsock)
       --config string           one-time config JSON string (merge with existing config)
       --config-dir string       custom config directory
   -g, --gpu-enabled             enable GPU support
@@ -27,7 +27,7 @@ cedana manage podman <container> [flags]
       --pid-file string         file to write PID to
       --profiling               enable profiling/show profiling data
       --profiling-path string   path to write profiling JSON to
-      --protocol string         protocol to use (TCP, UNIX, VSOCK)
+      --protocol string         protocol to use (unix, vsock)
       --upcoming                wait for upcoming process/container
 ```
 

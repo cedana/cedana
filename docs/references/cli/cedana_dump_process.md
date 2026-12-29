@@ -15,7 +15,7 @@ cedana dump process <PID> [flags]
 ### Options inherited from parent commands
 
 ```
-      --address string          address to use (host:port for TCP, path for UNIX, cid:port for VSOCK)
+      --address string          address to use (a path for unix, cid:port for vsock)
       --compression string      compression algorithm (none, tar, gzip, lz4, zlib)
       --config string           one-time config JSON string (merge with existing config)
       --config-dir string       custom config directory
@@ -32,7 +32,7 @@ cedana dump process <PID> [flags]
       --no-server               run without server
       --profiling               enable profiling/show profiling data
       --profiling-path string   path to write profiling JSON to
-      --protocol string         protocol to use (TCP, UNIX, VSOCK)
+      --protocol string         protocol to use (unix, vsock)
       --result-file string      write the dump result (DumpResp) as JSON to this file
       --shell-job               process is not session leader (shell job)
       --skip-in-flight          skip in-flight tcp connections

@@ -54,9 +54,9 @@ func init() {
 		Bool(flags.MergeConfig.Full, false, "same as --init-config but does not overwrite existing config file, only merges new values into it")
 	rootCmd.MarkFlagsMutuallyExclusive(flags.ConfigFlag.Full, flags.ConfigDirFlag.Full)
 	rootCmd.PersistentFlags().
-		StringP(flags.ProtocolFlag.Full, flags.ProtocolFlag.Short, "", "protocol to use (TCP, UNIX, VSOCK)")
+		StringP(flags.ProtocolFlag.Full, flags.ProtocolFlag.Short, "", "protocol to use (unix, vsock)")
 	rootCmd.PersistentFlags().
-		StringP(flags.AddressFlag.Full, flags.AddressFlag.Short, "", "address to use (host:port for TCP, path for UNIX, cid:port for VSOCK)")
+		StringP(flags.AddressFlag.Full, flags.AddressFlag.Short, "", "address to use (a path for unix, cid:port for vsock)")
 	rootCmd.PersistentFlags().
 		BoolP(flags.ProfilingFlag.Full, flags.ProfilingFlag.Short, false, "enable profiling/show profiling data")
 	rootCmd.PersistentFlags().

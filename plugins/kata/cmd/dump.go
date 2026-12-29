@@ -16,7 +16,6 @@ func init() {
 	DumpCmd.MarkFlagRequired(kata_flags.DirFlag.Full)
 
 	DumpCmd.Flags().StringP(kata_flags.VmTypeFlag.Full, kata_flags.VmTypeFlag.Short, "cloud-hypervisor", "vm type for full vm snapshot")
-	DumpCmd.Flags().Uint32P(kata_flags.PortFlag.Full, kata_flags.PortFlag.Short, 8080, "port for cedana daemon")
 
 	DumpCmd.Flags().StringP(kata_flags.VmSocketFlag.Full, kata_flags.VmSocketFlag.Short, "", "socket path for full vm snapshot")
 	DumpCmd.MarkFlagRequired(kata_flags.VmSocketFlag.Full)
@@ -36,7 +35,6 @@ var DumpCmd = &cobra.Command{
 		}
 
 		dir, _ := cmd.Flags().GetString(kata_flags.DirFlag.Full)
-		port, _ := cmd.Flags().GetUint32(kata_flags.PortFlag.Full)
 		vmType, _ := cmd.Flags().GetString(kata_flags.VmTypeFlag.Full)
 		vmSocket, _ := cmd.Flags().GetString(kata_flags.VmSocketFlag.Full)
 		vmID, _ := cmd.Flags().GetString(kata_flags.VmIDFlag.Full)
@@ -44,7 +42,6 @@ var DumpCmd = &cobra.Command{
 		req.Type = vmType
 		req.Details = &daemon.Details{Kata: &kata.Kata{
 			Dir:      dir,
-			Port:     port,
 			VmType:   vmType,
 			VmSocket: vmSocket,
 			VmID:     vmID,

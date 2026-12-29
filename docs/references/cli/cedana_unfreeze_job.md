@@ -24,7 +24,7 @@ cedana unfreeze job <JID> [flags]
       --merge-config            same as --init-config but does not overwrite existing config file, only merges new values into it
       --profiling               enable profiling/show profiling data
       --profiling-path string   path to write profiling JSON to
-      --protocol string         protocol to use (TCP, UNIX, VSOCK)
+      --protocol string         protocol to use (unix, vsock)
 ```
 
 ### SEE ALSO

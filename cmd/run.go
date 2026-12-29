@@ -43,9 +43,6 @@ func init() {
 		flags.OutFlag.Full,
 	) // only one of these can be set
 
-	processRunCmd.PersistentFlags().
-		BoolP(flags.AsRootFlag.Full, flags.AsRootFlag.Short, false, "run as root")
-
 	// Add aliases
 	rootCmd.AddCommand(utils.AliasOf(processRunCmd, "exec"))
 
@@ -207,8 +204,6 @@ var processRunCmd = &cobra.Command{
 			return fmt.Errorf("invalid request in context")
 		}
 
-		asRoot, _ := cmd.Flags().GetBool(flags.AsRootFlag.Full)
-
 		path := args[0]
 		if fullPath, err := exec.LookPath(path); err == nil {
 			path = fullPath
@@ -229,13 +224,6 @@ var processRunCmd = &cobra.Command{
 				Args:       args,
 				WorkingDir: wd,
 			},
-		}
-
-		if asRoot {
-			user := utils.GetRootCredentials()
-			req.UID = user.Uid
-			req.GID = user.Gid
-			req.Groups = user.Groups
 		}
 
 		return nil

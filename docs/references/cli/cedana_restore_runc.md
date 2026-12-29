@@ -28,7 +28,7 @@ cedana restore runc [flags]
 ### Options inherited from parent commands
 
 ```
-      --address string          address to use (host:port for TCP, path for UNIX, cid:port for VSOCK)
+      --address string          address to use (a path for unix, cid:port for vsock)
   -a, --attach                  attach stdin/out/err
       --attachable              make it attachable, but don't attach
       --checksum string         expected GPU state checksum from the dump; a mismatch fails a strict restore
@@ -50,10 +50,10 @@ cedana restore runc [flags]
       --pid-file string         file to write PID to
       --profiling               enable profiling/show profiling data
       --profiling-path string   path to write profiling JSON to
-      --protocol string         protocol to use (TCP, UNIX, VSOCK)
+      --protocol string         protocol to use (unix, vsock)
       --result-file string      with --no-server, write the restore result (RestoreResp) as JSON to this file once restored, before the restored process exits
       --shell-job               process is not session leader (shell job)
-      --tcp-close               allow listening TCP sockets to exist on restore
+      --tcp-close               restore open TCP connections as closed
       --tcp-established         restore tcp established connections
 ```
 

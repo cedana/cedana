@@ -29,7 +29,7 @@ cedana manage containerd <container-id> [flags]
       --pid-file string         file to write PID to
       --profiling               enable profiling/show profiling data
       --profiling-path string   path to write profiling JSON to
-      --protocol string         protocol to use (TCP, UNIX, VSOCK)
+      --protocol string         protocol to use (unix, vsock)
       --upcoming                wait for upcoming process/container
 ```
 

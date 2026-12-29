@@ -40,7 +40,6 @@ var (
 	PingFlag         = Flag{Full: "ping"}
 	ErrorsFlag       = Flag{Full: "errors"}
 	CompressionFlag  = Flag{Full: "compression"}
-	AsRootFlag       = Flag{Full: "as-root"}
 	UpcomingFlag     = Flag{Full: "upcoming"}
 	TreeFlag         = Flag{Full: "tree", Short: "t"}
 	InspectFlag      = Flag{Full: "inspect", Short: "i"}
