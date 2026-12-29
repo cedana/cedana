@@ -2,10 +2,10 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
-	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/flags"
 	"github.com/cedana/cedana/pkg/keys"
@@ -24,6 +24,8 @@ func init() {
 	pluginCmd.AddCommand(pluginFeaturesCmd)
 
 	// Subcommand flags
+	pluginInstallCmd.Flags().
+		Bool(flags.ExactFlag.Full, false, "Fail for a plugin that can't be brought to the version asked for, rather than keep the installed one")
 	pluginRemoveCmd.Flags().
 		BoolP(flags.AllFlag.Full, flags.AllFlag.Short, false, "Remove all installed plugins")
 	pluginFeaturesCmd.Flags().
@@ -39,7 +41,7 @@ var pluginCmd = &cobra.Command{
 	Use:   "plugin",
 	Short: "Manage plugins",
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) (err error) {
-		manager := plugins.NewPropagatorManager(config.Global.Connection, rootCmd.Version)
+		manager := plugins.NewRegistryManager(rootCmd.Version)
 
 		ctx := context.WithValue(cmd.Context(), keys.PLUGIN_MANAGER_CONTEXT_KEY, manager)
 		cmd.SetContext(ctx)
@@ -132,12 +134,13 @@ var pluginInstallCmd = &cobra.Command{
 	Args:              cobra.MinimumNArgs(1),
 	ValidArgsFunction: ValidPlugins,
 	RunE: func(cmd *cobra.Command, names []string) error {
-		manager, ok := cmd.Context().Value(keys.PLUGIN_MANAGER_CONTEXT_KEY).(plugins.Manager)
+		manager, ok := cmd.Context().Value(keys.PLUGIN_MANAGER_CONTEXT_KEY).(*plugins.RegistryManager)
 		if !ok {
 			return fmt.Errorf("failed to get plugin manager")
 		}
+		manager.Exact, _ = cmd.Flags().GetBool(flags.ExactFlag.Full)
 
-		installed := 0
+		installed, leftOut := 0, 0
 		anyErrors := false
 		install, msgs, errs := manager.Install(names)
 
@@ -160,6 +163,11 @@ var pluginInstallCmd = &cobra.Command{
 					errs = nil
 					break
 				}
+				if refused := (*plugins.NotEntitledError)(nil); errors.As(err, &refused) && len(names) > 1 {
+					leftOut++
+					fmt.Fprintln(os.Stderr, "NOTICE:", err)
+					break
+				}
 				anyErrors = true
 				fmt.Println(err)
 			}
@@ -168,8 +176,8 @@ var pluginInstallCmd = &cobra.Command{
 			}
 		}
 
-		if anyErrors && installed < len(names) {
-			return fmt.Errorf("Installed %d plugin(s), %d failed", installed, len(names)-installed)
+		if anyErrors && installed < len(names)-leftOut {
+			return fmt.Errorf("installed %d plugin(s), %d failed", installed, len(names)-leftOut-installed)
 		} else {
 			fmt.Printf("Installed %d plugin(s)\n", installed)
 			return nil
@@ -234,7 +242,7 @@ var pluginRemoveCmd = &cobra.Command{
 		}
 
 		if removed < len(args) {
-			return fmt.Errorf("Removed %d plugins, %d failed", removed, len(args)-removed)
+			return fmt.Errorf("removed %d plugins, %d failed", removed, len(args)-removed)
 		} else {
 			fmt.Printf("Removed %d plugins\n", removed)
 			return nil
@@ -275,13 +283,13 @@ var pluginFeaturesCmd = &cobra.Command{
 		}
 
 		if len(list) == 0 {
-			fmt.Println("No plugins available")
+			fmt.Fprintln(cmd.OutOrStdout(), "No plugins available")
 			return nil
 		}
 
 		tableWriter := table.NewWriter()
 		tableWriter.SetStyle(style.TableStyle)
-		tableWriter.SetOutputMirror(os.Stdout)
+		tableWriter.SetOutputMirror(cmd.OutOrStdout())
 		tableWriter.SetStyle(style.TableStyle)
 		columnConfigs := []table.ColumnConfig{
 			{
@@ -362,22 +370,22 @@ var pluginFeaturesCmd = &cobra.Command{
 			tableWriter.AppendRow(featureRow(manager, features.HealthChecks, pluginNames, &errs))
 
 			tableWriter.Render()
-			fmt.Println()
-			fmt.Println(featureLegend())
+			fmt.Fprintln(cmd.OutOrStdout())
+			fmt.Fprintln(cmd.OutOrStdout(), featureLegend())
 		}
 
 		if len(externalPlugins) > 0 {
-			fmt.Printf("Not showing external plugins: %s\n", utils.StrList(externalPlugins))
+			fmt.Fprintf(cmd.OutOrStdout(), "Not showing external plugins: %s\n", utils.StrList(externalPlugins))
 		}
 
 		showErrors, _ := cmd.Flags().GetBool(flags.ErrorsFlag.Full)
 
 		if showErrors && len(errs) > 0 {
-			fmt.Println()
+			fmt.Fprintln(cmd.OutOrStdout())
 			for _, err := range errs {
-				fmt.Println(style.NegativeColors.Sprint(err))
+				fmt.Fprintln(cmd.OutOrStdout(), style.NegativeColors.Sprint(err))
 			}
-			return fmt.Errorf("Found %d issue(s). Try updating.", len(errs))
+			return fmt.Errorf("found %d issue(s), try updating", len(errs))
 		}
 
 		return nil
@@ -392,7 +400,7 @@ func featureRow[T any](manager plugins.Manager, feature plugins.Feature[T], plug
 	row := table.Row{feature.Description}
 
 	for _, name := range pluginNames {
-		if manager.IsInstalled(name) == false {
+		if !manager.IsInstalled(name) {
 			row = append(row, style.DisabledColors.Sprint(style.DashMark))
 			continue
 		}

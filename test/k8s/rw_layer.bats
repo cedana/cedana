@@ -6,7 +6,7 @@ load ../helpers/utils
 load ../helpers/daemon
 load ../helpers/k8s
 load ../helpers/helm
-load ../helpers/propagator
+load ../helpers/spoke
 
 setup_file() {
     # This test only applies when the pod rootfs is an overlay mount (the only
@@ -22,13 +22,11 @@ setup_file() {
 # The bug: on restore the container's RW (upper) layer must be repopulated into
 # the fresh snapshot's upperdir.
 #
-# Previously that write happened after the shim had already mounted the overlay
-# (post-mount, in the runc CRIU pre-restore callback).
-# overlayfs does not guarantee that a file created in the upperdir of
-# an already-mounted overlay is visible through the merged mount, so the restored
-# container kept reading the pristine image copy of /etc/ld.so.cache -> the
-# loader resolved the wrong libcuda. The fix populates the upperdir before the
-# overlay is mounted (in the containerd shim / daemon).
+# It used to be written into the upperdir of the already-mounted overlay. overlayfs
+# does not guarantee that a file created in the upperdir of a mounted overlay is
+# visible through the merged mount, so the restored container kept reading the
+# pristine image copy of /etc/ld.so.cache -> the loader resolved the wrong libcuda.
+# The runc plugin now unmounts the overlay, populates the upperdir and mounts it again.
 
 # bats test_tags=dump,restore,rwlayer
 @test "Restore: RW-layer file shadows image copy (overlay coherence)" {
@@ -49,7 +47,7 @@ EOF
     local spec
     spec=$(cmd_pod_spec "debian:stable-slim" "$script")
 
-    local name original_name pod_id action_id restore_action_id restored
+    local name original_name operation_id restore_id restored
 
     kubectl apply -f "$spec"
     name=$(get_created_pod "$spec" "$NAMESPACE" 30)
@@ -58,17 +56,15 @@ EOF
     original_name="$name"
     wait_for_log_trigger "$name" "RW_TEST_READY" 120 "$NAMESPACE"
 
-    pod_id=$(get_pod_id "$name" "$NAMESPACE")
-    action_id=$(checkpoint_pod "$pod_id")
-    validate_action_id "$action_id"
-    poll_action_status "$action_id" "checkpoint" 120
+    operation_id=$(checkpoint_pod "$name")
+    poll_operation "$operation_id" "checkpoint" 120
 
     kubectl delete pod "$name" -n "$NAMESPACE" --wait=true
-    restore_action_id=$(restore_pod "$action_id" "$CLUSTER_ID")
-    validate_action_id "$restore_action_id"
+    restore_id=$(restore_pod "$operation_id")
     restored=$(wait_for_cmd 60 get_restored_pod "$original_name" "$NAMESPACE")
     [ -n "$restored" ]
     validate_pod "$restored" 120
+    poll_operation "$restore_id" "restore" 120 # restored, not started fresh
 
     # A fresh exec reads the file through the merged overlay
     run kubectl exec "$restored" -n "$NAMESPACE" -- cat /etc/debian_version

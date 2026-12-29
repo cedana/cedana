@@ -23,14 +23,6 @@ func (n *NotifyCallbackMulti) Include(nfy *NotifyCallback) {
 	n.callbacks = append(n.callbacks, nfy)
 }
 
-func (n *NotifyCallbackMulti) IncludeMulti(nfy *NotifyCallbackMulti) {
-	if nfy == nil {
-		return
-	}
-
-	n.callbacks = append(n.callbacks, nfy.callbacks...)
-}
-
 func (n NotifyCallbackMulti) Initialize(ctx context.Context, criuPid int32) error {
 	for i := len(n.callbacks) - 1; i >= 0; i-- {
 		err := n.callbacks[i].Initialize(ctx, criuPid)
@@ -76,7 +68,7 @@ func (n NotifyCallbackMulti) InitializeRestore(ctx context.Context, opts *criu.C
 }
 
 // Every callback is finalized, even after one fails: a callback left out keeps what it
-// holds, such as the GPU controller's termination lock.
+// holds.
 func (n NotifyCallbackMulti) FinalizeDump(ctx context.Context, opts *criu.CriuOpts, dumpErr error) error {
 	var errs error
 	for i := len(n.callbacks) - 1; i >= 0; i-- {

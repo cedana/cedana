@@ -2,8 +2,10 @@ package cedana
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"github.com/cedana/cedana/internal/cedana/filesystem"
 	"github.com/cedana/cedana/pkg/features"
 	cedana_io "github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/manifest"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -30,12 +33,25 @@ func (s *Server) DeletePath(ctx context.Context, req *daemon.DeletePathReq) (*da
 	if !strings.Contains(checkpointPath, "://") {
 		var err error
 		if checkpointPath, err = checkLocalCheckpoint(checkpointPath); err != nil {
+			// Gone already but for its manifest, which would have it listed again
+			if left := manifest.Path(checkpointPath); status.Code(err) == codes.NotFound && isManifest(left) {
+				os.Remove(left)
+			}
 			return nil, err
 		}
 	}
 	storage, err := storageForPath(ctx, checkpointPath)
 	if err != nil {
 		return nil, status.Error(codes.Unavailable, err.Error())
+	}
+
+	// The manifest goes first: without it what is left is known to be incomplete.
+	manifestPath := manifest.Path(checkpointPath)
+	if err := storage.Delete(ctx, manifestPath); err != nil {
+		if file, openErr := storage.Open(ctx, manifestPath); openErr == nil {
+			file.Close()
+			return nil, status.Errorf(codes.Internal, "failed to delete %s: %v", manifestPath, err)
+		}
 	}
 
 	err = storage.Delete(ctx, checkpointPath)
@@ -64,7 +80,7 @@ func checkCleanCheckpoint(path, cleaned string) error {
 	// Not followed if a link: one named like a tarball could point at any file
 	info, err := os.Lstat(cleaned)
 	if err != nil {
-		return status.Errorf(codes.NotFound, "failed to stat %s: %v", path, err)
+		return status.Errorf(missing(err, codes.Unavailable), "failed to stat %s: %v", path, err)
 	}
 	if !info.IsDir() {
 		if _, ok := cedana_io.TarCompressionFromPath(cleaned); !ok || !info.Mode().IsRegular() {
@@ -76,6 +92,13 @@ func checkCleanCheckpoint(path, cleaned string) error {
 		return status.Errorf(codes.InvalidArgument, "%s is not a checkpoint directory", path)
 	}
 	return nil
+}
+
+// isManifest reports whether a local path is a dump's manifest: a regular file named like one, and
+// not a link, which could point at any file.
+func isManifest(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular() && strings.HasSuffix(path, manifest.Suffix)
 }
 
 // isDumpDir reports whether a directory holds CRIU images or image streamer shards. stat
@@ -96,17 +119,26 @@ func isDumpDir(stat func(name string) error) bool {
 }
 
 // ListPath lists the entries of a path. For a checkpoint tarball these are the
-// archive's members, for a directory its children, otherwise the file itself.
+// archive's members, for a directory its children, otherwise the file itself. A local directory
+// that is not a checkpoint shows only the manifests in it.
 func (s *Server) ListPath(ctx context.Context, req *daemon.ListPathReq) (*daemon.ListPathResp, error) {
 	path := req.GetPath()
 	if path == "" {
 		return nil, status.Errorf(codes.InvalidArgument, "Path must be provided")
 	}
+	manifestsOnly := false
 	if !strings.Contains(path, "://") {
-		var err error
-		if path, err = checkLocalCheckpoint(path); err != nil {
+		checked, err := checkLocalCheckpoint(path)
+		if status.Code(err) == codes.InvalidArgument && filepath.IsAbs(checked) {
+			// Not a checkpoint. It may be a directory of them, or a link to one, of which only the
+			// manifests are listed: the names of other files are not the daemon's to tell.
+			info, statErr := os.Stat(checked)
+			manifestsOnly = statErr == nil && info.IsDir()
+		}
+		if err != nil && !manifestsOnly {
 			return nil, err
 		}
+		path = checked
 	}
 	storage, err := storageForPath(ctx, path)
 	if err != nil {
@@ -147,11 +179,17 @@ func (s *Server) ListPath(ctx context.Context, req *daemon.ListPathReq) (*daemon
 	}
 
 	names, err := storage.ReadDir(ctx, path)
+	if errors.Is(err, errors.ErrUnsupported) {
+		return nil, status.Errorf(codes.Unimplemented, "failed to read %s: %v", path, err)
+	}
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to read %s: %v", path, err)
 	}
 	_, local := storage.(*filesystem.Storage)
 	for _, name := range names {
+		if manifestsOnly && !isManifest(filepath.Join(path, name)) {
+			continue
+		}
 		entry := &daemon.PathEntry{Name: filepath.Base(name)}
 		if local {
 			// Only the local filesystem gives us sizes cheaply
@@ -180,9 +218,13 @@ func (s *Server) ReadPath(req *daemon.ReadPathReq, stream daemongrpc.Daemon_Read
 	}
 	local := !strings.Contains(path, "://")
 	if local {
-		var err error
-		if path, err = checkLocalCheckpoint(path); err != nil {
-			return err
+		if cleaned := filepath.Clean(path); filepath.IsAbs(cleaned) && isManifest(cleaned) {
+			path = cleaned
+		} else {
+			var err error
+			if path, err = checkLocalCheckpoint(path); err != nil {
+				return err
+			}
 		}
 	}
 	storage, err := storageForPath(ctx, path)
@@ -195,12 +237,12 @@ func (s *Server) ReadPath(req *daemon.ReadPathReq, stream daemongrpc.Daemon_Read
 	if isTar && entry != "" {
 		file, err := storage.Open(ctx, path)
 		if err != nil {
-			return status.Errorf(codes.NotFound, "failed to open %s: %v", path, err)
+			return status.Errorf(missing(err, codes.Unavailable), "failed to open %s: %v", path, err)
 		}
 		defer file.Close()
 		reader, err = cedana_io.OpenTarEntry(file, compression, entry)
 		if err != nil {
-			return status.Errorf(codes.NotFound, "failed to open %s in %s: %v", entry, path, err)
+			return status.Errorf(missing(err, codes.Internal), "failed to open %s in %s: %v", entry, path, err)
 		}
 	} else if local && entry != "" {
 		// The dump directory belongs to the dumped process's user, so a symlink in it
@@ -228,12 +270,12 @@ func (s *Server) ReadPath(req *daemon.ReadPathReq, stream daemongrpc.Daemon_Read
 		var file io.ReadCloser
 		if local {
 			// The check above saw a regular file; a link swapped in since is not followed
-			file, err = os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+			file, err = filesystem.OpenOwned(path, syscall.O_NOFOLLOW)
 		} else {
 			file, err = storage.Open(ctx, path)
 		}
 		if err != nil {
-			return status.Errorf(codes.NotFound, "failed to open %s: %v", path, err)
+			return status.Errorf(missing(err, codes.Unavailable), "failed to open %s: %v", path, err)
 		}
 		defer file.Close()
 		reader = file
@@ -251,9 +293,18 @@ func (s *Server) ReadPath(req *daemon.ReadPathReq, stream daemongrpc.Daemon_Read
 			return nil
 		}
 		if err != nil {
-			return status.Errorf(codes.Internal, "failed to read %s: %v", path, err)
+			return status.Errorf(missing(err, codes.Internal), "failed to read %s: %v", path, err)
 		}
 	}
+}
+
+// missing is NotFound for a path that is not there, which storage says with fs.ErrNotExist (a
+// remote file may only say so once read), and otherwise code: a failed read is not a missing file.
+func missing(err error, code codes.Code) codes.Code {
+	if errors.Is(err, fs.ErrNotExist) {
+		return codes.NotFound
+	}
+	return code
 }
 
 // storageForPath returns the storage plugin for a `scheme://` path, or the
@@ -279,4 +330,35 @@ func storageForPath(ctx context.Context, path string) (cedana_io.Storage, error)
 		return nil, fmt.Errorf("plugin '%s' is not available", pluginName)
 	}
 	return storage, nil
+}
+
+// Compatibility says whether this machine can restore the dump at the path, by the same check a
+// restore makes.
+func (s *Server) Compatibility(ctx context.Context, req *daemon.CompatibilityReq) (*daemon.CompatibilityResp, error) {
+	storage, err := storageForPath(ctx, req.GetPath())
+	if err != nil {
+		return nil, status.Error(codes.Unavailable, err.Error())
+	}
+	m, err := manifest.Read(ctx, storage, req.GetPath())
+	if err != nil {
+		return nil, status.Errorf(codes.NotFound, "no manifest for %s: %v", req.GetPath(), err)
+	}
+	installed, err := s.plugins.List(false)
+	if err != nil {
+		return nil, status.Error(codes.Internal, err.Error())
+	}
+	blocks, warnings := manifest.Check(m, manifest.Machine(installed), partRules)
+	return &daemon.CompatibilityResp{Blocks: blocks, Warnings: warnings}, nil
+}
+
+// Deprecate marks the dump at the path as deprecated.
+func (s *Server) Deprecate(ctx context.Context, req *daemon.DeprecateReq) (*daemon.DeprecateResp, error) {
+	storage, err := storageForPath(ctx, req.GetPath())
+	if err != nil {
+		return nil, status.Error(codes.Unavailable, err.Error())
+	}
+	if err := manifest.Deprecate(ctx, storage, req.GetPath(), req.GetBy()); err != nil {
+		return nil, status.Errorf(codes.Internal, "deprecate %s: %v", req.GetPath(), err)
+	}
+	return &daemon.DeprecateResp{}, nil
 }

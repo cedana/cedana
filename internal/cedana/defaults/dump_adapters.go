@@ -29,7 +29,7 @@ func FillMissingDumpDefaults(next types.Dump) types.Dump {
 		}
 
 		// Only override if unset
-		if req.Criu.GetLeaveRunning() == false {
+		if !req.Criu.GetLeaveRunning() {
 			req.Criu.LeaveRunning = proto.Bool(config.Global.CRIU.LeaveRunning)
 		}
 

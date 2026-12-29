@@ -6,7 +6,7 @@ load ../helpers/utils
 load ../helpers/daemon # required for config env vars
 load ../helpers/k8s
 load ../helpers/helm
-load ../helpers/propagator
+load ../helpers/spoke
 
 setup_file() {
     if [ "${GPU:-0}" != "1" ]; then
@@ -107,7 +107,6 @@ teardown() {
 # A restore that fails must not leave a GPU controller or its workers holding the GPU.
 # bats test_tags=restore,cleanup
 @test "A failed GPU restore leaves nothing holding the GPU" {
-    # The checkpoint must be on this host, to corrupt it, and nvidia-smi must see the GPU
     if [ "$PROVIDER" != "k3s" ] || [[ "$CEDANA_CHECKPOINT_DIR" != /* ]]; then
         skip "needs local checkpoint storage on a K3s node"
     fi
@@ -125,50 +124,24 @@ teardown() {
     validate_pod "$name" 600
     wait_for_cmd 60 "[ -n \"\$(comm -13 <(echo \"$baseline\") <(gpu_compute_pids))\" ]"
 
-    CHECKPOINT_DIR_OVERRIDE="$CEDANA_CHECKPOINT_DIR/cedana-gpu-cleanup-$(unix_nano)"
-    mkdir -p "$CHECKPOINT_DIR_OVERRIDE"
-    local pod_id action_id
-    pod_id=$(get_pod_id "$name" "$NAMESPACE")
-    action_id=$(checkpoint_pod "$pod_id" "$CHECKPOINT_DIR_OVERRIDE")
-    validate_action_id "$action_id"
-    poll_action_status "$action_id" "checkpoint" 600
+    CHECKPOINT_DIR_OVERRIDE=$(mktemp -d "$CEDANA_CHECKPOINT_DIR/cedana-gpu-cleanup-XXXXXXXX")
+    local operation_id
+    operation_id=$(checkpoint_pod "$name" "$NAMESPACE" "$CHECKPOINT_DIR_OVERRIDE")
+    poll_operation "$operation_id" "checkpoint" 600
 
-    # Cut every file of the checkpoint in half
-    find "$CHECKPOINT_DIR_OVERRIDE" -type f -exec sh -c 'truncate -s $(($(stat -c %s "$1") / 2)) "$1"' _ {} \;
+    withhold_test_dump "$CHECKPOINT_DIR_OVERRIDE"
 
     # --grace-period=1: sh -c, the pod's PID 1, ignores SIGTERM, so the default 30s grace
     # only delays the SIGKILL it ends in
     kubectl delete pod "$name" -n "$NAMESPACE" --wait=true --grace-period=1
 
-    local restore_id restored status=""
-    restore_id=$(restore_pod "$action_id" "$CLUSTER_ID")
-    validate_action_id "$restore_id"
-    restored=$(wait_for_cmd 120 get_restored_pod "$name" "$NAMESPACE") || true
-    if [ -n "$restored" ]; then TEST_PODS+=("$restored"); fi
-
-    local start=$SECONDS
-    while [ $((SECONDS - start)) -lt 600 ]; do
-        status=$(get_restore_status "$restore_id")
-        case "$status" in
-            success)
-                error_log "Restore $restore_id of a corrupted checkpoint reported success"
-                return 1
-                ;;
-            fallback | error | failed) break ;;
-        esac
-        sleep 5
-    done
-    case "$status" in
-        fallback | error | failed) debug_log "Restore of the corrupted checkpoint ended as '$status'" ;;
-        *)
-            error_log "Restore $restore_id of a corrupted checkpoint didn't end in 600s (status '${status:-not recorded}')"
-            return 1
-            ;;
-    esac
-
-    if [ -n "$restored" ]; then
-        kubectl delete pod "$restored" -n "$NAMESPACE" --wait=true --grace-period=1
-    fi
+    local restore_id restored
+    restore_id=$(restore_pod "$operation_id")
+    restored=$(wait_for_cmd 120 get_restored_pod "$name" "$NAMESPACE")
+    TEST_PODS+=("$restored")
+    wait_for_fallback "$restore_id" 600
+    validate_pod "$restored" 120
+    kubectl delete pod "$restored" -n "$NAMESPACE" --wait=true --grace-period=1
 
     if ! wait_for_cmd "$budget" "[ -z \"\$(comm -13 <(echo \"$baseline\") <(gpu_compute_pids))\" ]"; then
         error_log "Processes still hold the GPU ${budget}s after the failed restore's pods were deleted:"

@@ -1,6 +1,7 @@
 package main
 
 import (
+	base_filesystem "github.com/cedana/cedana/internal/cedana/filesystem"
 	"github.com/cedana/cedana/pkg/style"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/jedib0t/go-pretty/v6/text"
@@ -55,6 +56,7 @@ var (
 		filesystem.DumpScratchDir,
 
 		network.LockNetworkBeforeDump,
+		base_filesystem.DumpForUser,
 	}
 
 	RestoreMiddleware types.Middleware[types.Restore] = types.Middleware[types.Restore]{

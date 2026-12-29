@@ -17,6 +17,7 @@ cedana run runc [optional-id] [flags]
       --log-format string       log format to use if --no-server (json, text) (default "text")
       --no-new-keyring          do not create a new session keyring.
       --no-pivot                do not use pivot root to jail process inside rootfs.
+      --no-start                only create the container, to be started by the runtime's start (needs --no-server)
       --no-subreaper            disable the use of the subreaper used to reap reparented processes
       --preserve-fds int32      pass N additional file descriptors to the container (stdio + $LISTEN_FDS + N in total)
       --root string             root
@@ -27,7 +28,7 @@ cedana run runc [optional-id] [flags]
 ### Options inherited from parent commands
 
 ```
-      --address string          address to use (host:port for TCP, path for UNIX, cid:port for VSOCK)
+      --address string          address to use (a path for unix, cid:port for vsock)
   -a, --attach                  attach stdin/out/err
       --attachable              make it attachable, but don't attach
       --config string           one-time config JSON string (merge with existing config)
@@ -42,8 +43,8 @@ cedana run runc [optional-id] [flags]
   -o, --out string              file to forward stdout/err
       --pid-file string         file to write PID to
       --profiling               enable profiling/show profiling data
-      --profiling-path string   path to write profiling JSON to (if enabled)
-      --protocol string         protocol to use (TCP, UNIX, VSOCK)
+      --profiling-path string   path to write profiling JSON to
+      --protocol string         protocol to use (unix, vsock)
 ```
 
 ### SEE ALSO

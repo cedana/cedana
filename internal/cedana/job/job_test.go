@@ -26,10 +26,9 @@ func spawnWideTree(t *testing.T, n int) (parentPID uint32, cleanup func()) {
 	}
 }
 
-// Regression test: SyncDeep on a wide process tree must honor the request's
-// context deadline. Previously latestState passed context.TODO() down to
-// FillProcessState, dropping the deadline; that caused gRPC Get/Kill/Dump on
-// trtllm-class workloads (~256 descendants) to hang.
+// SyncDeep on a wide process tree must honor the request's context deadline:
+// latestState passes it down to FillProcessState, or gRPC Get/Kill/Dump on
+// trtllm-class workloads (~256 descendants) hang.
 func TestSyncDeepRespectsContextDeadline(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping process-tree test in short mode")

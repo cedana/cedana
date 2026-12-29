@@ -2,15 +2,14 @@
 
 ## Prerequisites
 
-1. Create an account with Cedana, to get access to the podman plugin. See [authentication](../get-started/authentication.md).
-2. Set the Cedana URL & authentication token in the [configuration](../get-started/configuration.md).
-3. Install the **podman** plugin with `sudo cedana plugin install podman`.
-4. Install the **oci-runtime** plugin with `sudo cedana plugin install oci-runtime`. This is the OCI runtime podman uses for containers run or restored by Cedana (see [How it works](#how-it-works)).
-5. Install the lower-level plugin for podman's OCI runtime (see [Supported runtimes](#supported-runtimes)):
+1. A machine that can install plugins: a node of a cluster, or one that is logged in (see [authentication](../get-started/authentication.md)).
+2. Install the **podman** plugin with `sudo cedana plugin install podman`.
+3. Install the **oci-runtime** plugin with `sudo cedana plugin install oci-runtime`. This is the OCI runtime podman uses for containers run or restored by Cedana (see [How it works](#how-it-works)).
+4. Install the lower-level plugin for podman's OCI runtime (see [Supported runtimes](#supported-runtimes)):
    - If the runtime is `crun` (default), install the **crun** plugin with `sudo cedana plugin install crun`.
    - If the runtime is `runc`, install the **runc** plugin with `sudo cedana plugin install runc`.
-6. Ensure the daemon is running, see [installation](../get-started/installation.md).
-7. Do a health check to ensure the plugin is ready, see [health checks](../get-started/health.md).
+5. Ensure the daemon is running, see [installation](../get-started/installation.md).
+6. Do a health check to ensure the plugin is ready, see [health checks](../get-started/health.md).
 
 Only rootful podman is supported.
 
@@ -25,14 +24,14 @@ sudo podman run -d --name <container> docker.io/library/nginx:latest
 2. Checkpoint:
 
 ```sh
-cedana dump podman <container> --dir <dump-dir>
+sudo cedana dump podman <container> --dir <dump-dir>
 ```
 
 3. Restore, as a new container (use `--id` to name it):
 
 ```sh
 sudo podman rm <container>
-cedana restore podman --path <dump-dir>/<dump> --id <container>
+sudo cedana restore podman --path <dump-dir>/<dump> --id <container>
 ```
 
 The restored container is a regular podman container, so `podman ps/logs/exec/stop` etc. work on it as usual.
@@ -42,19 +41,19 @@ The restored container is a regular podman container, so `podman ps/logs/exec/st
 1. Run a new managed podman container:
 
 ```sh
-cedana run podman --attach --jid <job_id> docker.io/library/nginx:latest
+sudo cedana run podman --attach --jid <job_id> docker.io/library/nginx:latest
 ```
 
 2. Checkpoint:
 
 ```sh
-cedana dump job <job_id>
+sudo cedana dump job <job_id>
 ```
 
 3. Restore:
 
 ```sh
-cedana restore job --attach <job_id>
+sudo cedana restore job --attach <job_id>
 ```
 
 Existing (or upcoming) podman containers can also be managed with `cedana manage podman <container>`, see [managed process/container](managed.md).
@@ -66,7 +65,7 @@ Just like for processes, as explained in [checkpoint/restore with GPUs](gpu.md),
 1. Run a new managed podman container with GPU support:
 
 ```sh
-cedana run podman --attach --gpu-enabled --gpus <gpus> --jid <job_id> <image> [command] [args...]
+sudo cedana run podman --attach --gpu-enabled --gpus <gpus> --jid <job_id> <image> [command] [args...]
 ```
 
 `--gpus` adds the given GPUs to the container (e.g. `--gpus 0,1`), like podman's `--gpus`.
@@ -74,13 +73,13 @@ cedana run podman --attach --gpu-enabled --gpus <gpus> --jid <job_id> <image> [c
 2. Checkpoint:
 
 ```sh
-cedana dump job <job_id>
+sudo cedana dump job <job_id>
 ```
 
 3. Restore:
 
 ```sh
-cedana restore job --attach <job_id>
+sudo cedana restore job --attach <job_id>
 ```
 
 The restored container gets the same GPUs as the job was run with.
@@ -117,7 +116,7 @@ The container runs on the real runtime (`crun`, or `runc` if `crun` is not insta
 ### Checkpoint
 
 ```sh
-cedana dump podman <container> --dir <dump-dir>
+sudo cedana dump podman <container> --dir <dump-dir>
 ```
 
 The container exits after the checkpoint, unless `--leave-running` is passed.
@@ -146,7 +145,7 @@ sudo podman run -d --runtime cedana --gpus <gpus> --name <container> <cuda-image
 2. Checkpoint:
 
 ```sh
-cedana dump podman <container> --dir <dump-dir>
+sudo cedana dump podman <container> --dir <dump-dir>
 ```
 
 3. Restore:
@@ -166,7 +165,7 @@ Instead of podman's `--gpus` (podman 5.0+), GPUs can also be added with CDI, e.g
 
 Checkpointing is delegated to the plugin of the container's OCI runtime, as a rootful podman container is just a regular **crun** (or **runc**) container.
 
-Running and restoring however must go through podman, as podman owns the container's sandbox: its network namespace, rootfs mount, and the `conmon` process that monitors it. For this, the container is created with the Cedana OCI runtime (`cedana-oci-runtime`, from the **oci-runtime** plugin), which podman invokes in place of **crun**/**runc**. It routes the container creation to `cedana run <runtime>`, or `cedana restore <runtime>` for a restore, and passes every other command through to the real runtime. This is podman's equivalent of the Cedana containerd runtime (shim).
+Running and restoring however must go through podman, as podman owns the container's sandbox: its network namespace, rootfs mount, and the `conmon` process that monitors it. For this, the container is created with the Cedana OCI runtime (`cedana-oci-runtime`, from the **oci-runtime** plugin), which podman invokes in place of **crun**/**runc**. It routes the container creation to `cedana run <runtime>`, or `cedana restore <runtime>` for a restore, and passes every other command through to the real runtime. Cedana's containerd and Kubernetes support work the same way, with containerd's runc shim running the Cedana OCI runtime.
 
 ### Annotations
 

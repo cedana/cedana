@@ -75,7 +75,7 @@ func DumpSlurmScript(next types.Dump) types.Dump {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (code func() <-chan int, err error) {
 		state := resp.GetState()
 		if state == nil {
-			log.Warn().Msg("no process info found. it should have been set by an adapter")
+			log.Ctx(ctx).Warn().Msg("no process info found. it should have been set by an adapter")
 			return next(ctx, opts, resp, req)
 		}
 
@@ -123,7 +123,7 @@ func saveSpoolScript(opts types.Opts, pid uint32, fd uint64, path string) error 
 				err = saveSpoolScriptRecord(dumpFs, spoolScriptRecord{Path: path, Offset: offset})
 			}
 			if err != nil {
-				log.Warn().Err(err).Str("path", path).Msg("failed to record the slurm script's offset: only the same job can restore this dump")
+				log.Ctx(ctx).Warn().Err(err).Str("path", path).Msg("failed to record the slurm script's offset: only the same job can restore this dump")
 			}
 			return nil
 		},

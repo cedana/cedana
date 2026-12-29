@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -14,9 +15,8 @@ import (
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/io"
-	"github.com/cedana/cedana/pkg/keys"
-	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/profiling"
+	"github.com/cedana/cedana/pkg/signing"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/rs/zerolog/log"
@@ -34,7 +34,8 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 		path := req.GetPath()
 
 		var isDir bool
-		var extracted bool // from an archive, to a temporary directory
+		var opened *os.File // what is at the path
+		var extracted bool  // from an archive, to a temporary directory
 		var imagesDirectory string
 
 		path, cleanup, err := storage.ReadPath(ctx, path)
@@ -49,11 +50,11 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 		}
 
 		if !storage.IsRemote() {
-			stat, err := os.Stat(path)
+			opened, isDir, err = OpenForRestore(path, req)
 			if err != nil {
-				return nil, status.Errorf(codes.NotFound, "path error: %s", path)
+				return nil, err
 			}
-			isDir = stat.IsDir()
+			defer opened.Close()
 		}
 
 		// If not remote storage, and path is directory, we can directly use it for CRIU
@@ -78,13 +79,20 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 			defer os.RemoveAll(imagesDirectory)
 
 			decompress := func(ctx context.Context) (err error) {
+				start := time.Now()
+				defer func() { profiling.AddStep(ctx, "storage read", start, io.Moved(storage), err) }()
+
 				// Detect compression from path
 				compression, err := io.CompressionFromExt(path)
 				if err != nil {
 					return err
 				}
 
-				tarball, err := storage.Open(ctx, path)
+				from := path
+				if opened != nil && !strings.Contains(req.Path, "://") { // a storage plugin finds it by its name
+					from = PathOf(opened, path)
+				}
+				tarball, err := storage.Open(ctx, from)
 				if err != nil {
 					return fmt.Errorf("failed to open dump file: %v", err)
 				}
@@ -92,7 +100,7 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 					err = errors.Join(err, tarball.Close())
 				}()
 
-				log.Debug().Str("path", path).Str("compression", compression).Msg("decompressing tarball")
+				log.Ctx(ctx).Debug().Str("path", path).Str("compression", compression).Msg("decompressing tarball")
 
 				tarball = profiling.IOCategory(ctx, tarball, "storage", io.Untar, compression)
 				err = io.Untar(tarball, imagesDirectory, compression)
@@ -100,7 +108,7 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 					return fmt.Errorf("failed to decompress dump: %v", err)
 				}
 
-				log.Debug().Str("path", path).Str("compression", compression).Msg("decompressed tarball")
+				log.Ctx(ctx).Debug().Str("path", path).Str("compression", compression).Msg("decompressed tarball")
 
 				return nil
 			}
@@ -116,7 +124,7 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 			// Whoever else can write to the checkpoint could change a file between its check
 			// and its use. A signed dump leaves it root's (makeRootOnly); one extracted above
 			// is as its archive had it, in a directory of the daemon's own.
-			var signed *manifest.Manifest
+			var signed *signing.Manifest
 			var err error
 			if extracted {
 				err = makeRootOnly(imagesDirectory)
@@ -125,28 +133,32 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 				err = fmt.Errorf("checkpoint %s is not a directory only root can change", imagesDirectory)
 			}
 			if err == nil {
-				// An incremental GPU checkpoint is restored on top of the ones before it, which
-				// stay where they were dumped: those are verified as well
-				signed, err = manifest.VerifyChain(imagesDirectory, config.Global.Checkpoint.TrustedKeys, true, rootOnly)
+				// A checkpoint made on top of others is restored on top of them, where they were
+				// dumped: those are verified as well
+				signed, err = signing.VerifyChain(imagesDirectory, config.Global.Checkpoint.TrustedKeys, opts.Hasher, rootOnly)
 			}
 			if err == nil {
-				ctx = context.WithValue(ctx, keys.GPU_EXPECTED_FILES_CONTEXT_KEY, signed.GPUFiles)
-				log.Info().Str("name", signed.Name).Str("host", signed.Host).Time("created", signed.Created).Msg("checkpoint signature verified")
+				if signed.Proof != "" {
+					opts.Hasher.Expect(signed.Proof)
+				}
+				log.Ctx(ctx).Info().Str("name", signed.Name).Str("host", signed.Host).Time("created", signed.Created).Msg("checkpoint signature verified")
 			} else if mode == "require" {
 				return nil, status.Errorf(codes.PermissionDenied, "refusing to restore: %v", err)
 			} else {
-				log.Warn().Err(err).Msg("checkpoint failed verification, restoring anyway (checkpoint.signing is \"warn\")")
+				log.Ctx(ctx).Warn().Err(err).Msg("checkpoint failed verification, restoring anyway (checkpoint.signing is \"warn\")")
 			}
 		} else if mode != "" && mode != "off" {
 			return nil, status.Errorf(codes.InvalidArgument, "invalid checkpoint.signing %q (off, warn, require)", mode)
 		}
 
-		dir, err := os.Open(imagesDirectory)
-		if err != nil {
-			os.RemoveAll(imagesDirectory)
-			return nil, status.Errorf(codes.Internal, "failed to open dump dir: %v", err)
+		dir := opened
+		if extracted {
+			dir, err = os.Open(imagesDirectory)
+			if err != nil {
+				return nil, status.Errorf(codes.Internal, "failed to open dump dir: %v", err)
+			}
+			defer dir.Close()
 		}
-		defer dir.Close()
 
 		if req.GetCriu() == nil {
 			req.Criu = &criu_proto.CriuOpts{}
@@ -157,16 +169,48 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 
 		// Setup dump fs that can be used by future adapters to directly read files
 		// to the dump directory
-		opts.DumpFs = afero.NewBasePathFs(afero.NewOsFs(), imagesDirectory)
+		opts.DumpFs = afero.NewBasePathFs(afero.NewOsFs(), PathOf(dir, imagesDirectory))
 
 		return next(ctx, opts, resp, req)
 	}
 }
 
+// OpenForRestore opens the checkpoint at a local path.
+//
+// SECURITY: a user's process is not restored as root (restoreAsOwner). In a directory of theirs, a checkpoint of
+// that user can have taken the place of the one of root's that was at the path when that was decided, and can
+// still do so. So it is refused here, and read from here on by PathOf what was opened.
+func OpenForRestore(path string, req *daemon.RestoreReq) (checkpoint *os.File, isDir bool, err error) {
+	checkpoint, err = OpenOwned(path, 0)
+	if err != nil {
+		return nil, false, status.Errorf(codes.NotFound, "path error: %v", err)
+	}
+	info, err := checkpoint.Stat()
+	if err != nil {
+		checkpoint.Close()
+		return nil, false, status.Error(codes.Internal, err.Error())
+	}
+	uid := info.Sys().(*syscall.Stat_t).Uid
+	if uid != 0 && utils.IsRootUser() && req.Type == "process" && !strings.Contains(req.Path, "://") {
+		checkpoint.Close()
+		return nil, false, status.Errorf(codes.PermissionDenied, "refusing to restore %s as root: it became UID %d's", path, uid)
+	}
+	return checkpoint, info.IsDir(), nil
+}
+
+// PathOf is a path of an open checkpoint that leads to it whatever is put at its own. A storage plugin's keeps
+// its own, which only the plugin knows.
+func PathOf(checkpoint *os.File, path string) string {
+	if strings.Contains(path, "://") {
+		return path
+	}
+	return fmt.Sprintf("/proc/self/fd/%d", checkpoint.Fd())
+}
+
 // rootOnly reports whether only root can change the checkpoint in dir: the directory (see
-// manifest.RootOnly) and everything in it. A link in it is judged by manifest.Verify.
+// signing.RootOnly) and everything in it. A link in it is judged by signing.Verify.
 func rootOnly(dir string) bool {
-	if !manifest.RootOnly(dir) {
+	if !signing.RootOnly(dir) {
 		return false
 	}
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -179,7 +223,7 @@ func rootOnly(dir string) bool {
 		}
 		stat, ok := info.Sys().(*syscall.Stat_t)
 		writable := info.Mode().Perm()&0o022 != 0 && info.Mode()&fs.ModeSymlink == 0
-		if !ok || !manifest.OwnUser(stat.Uid) || writable {
+		if !ok || !signing.OwnUser(stat.Uid) || writable {
 			return fs.ErrPermission
 		}
 		return nil

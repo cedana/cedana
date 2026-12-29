@@ -44,7 +44,8 @@ flip_byte() {
 
 random_free_port() {
     while true; do
-        PORT=$(( ( RANDOM % 64511 ) + 1024 ));
+        # Below the ports the kernel gives outgoing connections, which could take it before it is used
+        PORT=$(( ( RANDOM % 28000 ) + 2000 ));
         if ! ss -lntu | grep -q ":$PORT"; then
             echo $PORT; break;
         fi;
@@ -55,32 +56,10 @@ random_sock() {
     echo "/tmp/$(unix_nano)"
 }
 
-pid_from_port() {
-    local port=$1
-    lsof -t -i:"$port"
-}
-
-kill_at_port() {
-    local port=$1
-    local signal=${2:-9}
-    pid=$(pid_from_port "$port")
-    kill -"$signal" "$pid"
-}
-
-pid_from_sock() {
-    local sock=$1
-    fuser "$sock" | awk '{print $2}'
-}
-
 kill_at_sock() {
     local sock=$1
     local signal=${2:-9}
     fuser "$sock" -k -"$signal"
-}
-
-path_exists() {
-    local path=$1
-    [ -e "$path" ]
 }
 
 env_exists() {
@@ -133,24 +112,6 @@ pid_exists() {
         return 1
     fi
     kill -0 "$pid" 2>/dev/null
-}
-
-# Wait for a PID to exist, with a timeout (default 60 seconds)
-wait_for_pid() {
-    local pid=$1
-    local timeout=${2:-60}
-    local interval=1
-    local elapsed=0
-
-    while ! kill -0 "$pid" 2>/dev/null; do
-        if (( elapsed >= timeout )); then
-            return 1
-        fi
-        sleep "$interval"
-        ((elapsed += interval))
-    done
-
-    return 0
 }
 
 # Wait for a PID to not exist, with a timeout (default 60 seconds)

@@ -11,7 +11,6 @@ import (
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/flags"
 	"github.com/cedana/cedana/pkg/keys"
-	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/spf13/cobra"
 )
 
@@ -52,7 +51,7 @@ var manageCmd = &cobra.Command{
 		jid, _ := cmd.Flags().GetString(flags.JidFlag.Full)
 		gpuEnabled, _ := cmd.Flags().GetBool(flags.GpuEnabledFlag.Full)
 		gpuTracing, _ := cmd.Flags().GetBool(flags.GpuTracingFlag.Full)
-		pidFile, _ := cmd.Flags().GetString(flags.PidFileFlag.Full)
+		pidFile := pathOf(cmd, flags.PidFileFlag)
 		upcoming, _ := cmd.Flags().GetBool(flags.UpcomingFlag.Full)
 
 		action := daemon.RunAction_MANAGE_EXISTING
@@ -84,7 +83,7 @@ var manageCmd = &cobra.Command{
 	PersistentPostRunE: func(cmd *cobra.Command, args []string) (err error) {
 		client, err := client.New(config.Global.Address, config.Global.Protocol)
 		if err != nil {
-			return fmt.Errorf("Error creating client: %v", err)
+			return fmt.Errorf("failed to create client: %v", err)
 		}
 		defer client.Close()
 
@@ -99,12 +98,7 @@ var manageCmd = &cobra.Command{
 			return err
 		}
 
-		if config.Global.Profiling.Enabled && data != nil {
-			profiling.Print(data, features.Theme())
-			if config.Global.Profiling.Path != "" {
-				profiling.WriteJSON(config.Global.Profiling.Path, data)
-			}
-		}
+		showProfiling(data)
 
 		for _, message := range resp.GetMessages() {
 			fmt.Println(message)
@@ -120,7 +114,7 @@ var manageCmd = &cobra.Command{
 
 var processManageCmd = &cobra.Command{
 	Use:   "process <PID> [args...]",
-	Short: "Managed existing process (job)",
+	Short: "Manage an existing process (create a job)",
 	Args:  cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		req, ok := cmd.Context().Value(keys.RUN_REQ_CONTEXT_KEY).(*daemon.RunReq)

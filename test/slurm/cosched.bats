@@ -5,7 +5,6 @@
 load ../helpers/utils
 load ../helpers/slurm
 load ../helpers/slurm_setup
-load ../helpers/slurm_propagator
 
 #############################
 # Multi-user co-scheduling  #
@@ -70,14 +69,12 @@ teardown() {
     [ -n "$host_a" ]
     [ "$host_a" = "$host_b" ]
 
-    # RUNNING is set when a job is allocated, before its cedana monitor has
-    # subscribed to checkpoint requests. A request sent earlier is lost.
-    sleep 5
+    # The spoke takes a checkpoint of a job once its monitor has registered with the node's helper,
+    # a moment after the job starts: checkpoint_slurm_job retries until then.
+    local op_a op_b
+    op_a=$(checkpoint_slurm_job "$job_a")
+    op_b=$(checkpoint_slurm_job "$job_b")
 
-    local action_a action_b
-    action_a=$(checkpoint_slurm_job "$job_a")
-    action_b=$(checkpoint_slurm_job "$job_b")
-
-    poll_slurm_action_status "$action_a" checkpoint 180
-    poll_slurm_action_status "$action_b" checkpoint 180
+    wait_for_slurm_operation "$op_a" 180
+    wait_for_slurm_operation "$op_b" 180
 }

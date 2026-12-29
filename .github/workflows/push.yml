@@ -48,12 +48,11 @@ jobs:
       gpu_version: main
       streamer_version: main
       helm_chart_version: main
-      controller_version: main
-      containerd_runtime_version: cedana
       oci_runtime_version: main
       slurm_version: main
       csx_version: main
       propagator_version: main
+      ui_version: main
 
   publish:
     name: Publish
@@ -62,8 +61,8 @@ jobs:
     secrets: inherit
     with:
       debug: ${{ startsWith(github.event_name, 'workflow') && inputs.debug_publish }}
-      propagator: true
-      propagator_repo: cedana-alpha
+      registry: true
+      registry_build: alpha
       dockerhub: true
       post_summary: false
 

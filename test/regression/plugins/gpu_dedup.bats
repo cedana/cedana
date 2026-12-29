@@ -89,5 +89,4 @@ teardown_file() {
     refute_output --partial "halted"
 
     run cedana job kill "$jid"
-    rm -rf "$dump_file"
 }

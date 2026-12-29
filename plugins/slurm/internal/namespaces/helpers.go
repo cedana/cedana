@@ -26,9 +26,6 @@ const (
 	// trace of it. The restore has to run from inside the new job's as well, or CRIU would
 	// restore into ours. Only for mnt: CRIU has no notion of an external mount namespace.
 	HandlingInside Handling = "inside"
-	// Recorded by earlier dumps for a mount namespace CRIU was put inside of. The same thing
-	// to a restore as HandlingInside. Still read, for those dumps.
-	HandlingEnter Handling = "enter"
 )
 
 type ExternalNamespace struct {
@@ -188,28 +185,19 @@ func loadExternalNamespaces(fs afero.Fs) ([]ExternalNamespace, error) {
 		return nil, err
 	}
 
-	var raw []json.RawMessage
-	if err := json.Unmarshal(contents, &raw); err != nil {
+	var entries []externalNamespaceJSON
+	if err := json.Unmarshal(contents, &entries); err != nil {
 		return nil, err
 	}
 
-	namespaces := make([]ExternalNamespace, 0, len(raw))
-	for _, r := range raw {
-		var entry externalNamespaceJSON
-
-		// Used to be a plain list of names, from when --external was the only handling
-		if err := json.Unmarshal(r, &entry.Type); err == nil {
-			entry.Handling = HandlingExternal
-		} else if err := json.Unmarshal(r, &entry); err != nil {
-			return nil, err
-		}
-
+	namespaces := make([]ExternalNamespace, 0, len(entries))
+	for _, entry := range entries {
 		t, ok := nsTypeFromName(entry.Type)
 		if !ok {
 			return nil, fmt.Errorf("unknown namespace type %q", entry.Type)
 		}
 		switch entry.Handling {
-		case HandlingExternal, HandlingInside, HandlingEnter:
+		case HandlingExternal, HandlingInside:
 		default:
 			return nil, fmt.Errorf("unknown handling %q for %s namespace", entry.Handling, entry.Type)
 		}

@@ -7,6 +7,7 @@ import (
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
+	"github.com/cedana/cedana/internal/cedana/filesystem"
 	"github.com/cedana/cedana/pkg/plugins"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
@@ -15,23 +16,28 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func RestoreFilesystem(streams int32) types.Adapter[types.Restore] {
+// images are the dump's, as StreamedImages names them.
+func RestoreFilesystem(images []string) types.Adapter[types.Restore] {
 	return func(next types.Restore) types.Restore {
 		return func(ctx context.Context, opts types.Opts, resp *daemon.RestoreResp, req *daemon.RestoreReq) (code func() <-chan int, err error) {
 			storage := opts.Storage
 			path := req.GetPath()
 
 			var imagesDirectory string
+			var dir *os.File
 
 			if !storage.IsRemote() {
-				stat, err := os.Stat(path)
+				var isDir bool
+				dir, isDir, err = filesystem.OpenForRestore(path, req)
 				if err != nil {
-					return nil, status.Errorf(codes.NotFound, "path error: %s", path)
+					return nil, err
 				}
-				if !stat.IsDir() {
+				defer dir.Close()
+				if !isDir {
 					return nil, status.Errorf(codes.InvalidArgument, "path must be a directory containing streamed images")
 				}
 				imagesDirectory = path
+				path = filesystem.PathOf(dir, path)
 			} else {
 				// For remote storage, we create a temporary directory for CRIU
 				imagesDirectory, err = os.MkdirTemp("", "restore-\\*")
@@ -39,6 +45,11 @@ func RestoreFilesystem(streams int32) types.Adapter[types.Restore] {
 					return nil, status.Errorf(codes.Internal, "failed to create temp restore dir: %v", err)
 				}
 				defer os.RemoveAll(imagesDirectory)
+				dir, err = os.Open(imagesDirectory)
+				if err != nil {
+					return nil, status.Errorf(codes.Internal, "failed to open dump dir: %v", err)
+				}
+				defer dir.Close()
 			}
 
 			// Streamer also requires Cedana's CRIU version until the Stream proto option
@@ -49,13 +60,6 @@ func RestoreFilesystem(streams int32) types.Adapter[types.Restore] {
 					"Streaming C/R requires the CRIU plugin to be installed. Default CRIU is not supported yet.",
 				)
 			}
-
-			dir, err := os.Open(imagesDirectory)
-			if err != nil {
-				os.RemoveAll(imagesDirectory)
-				return nil, status.Errorf(codes.Internal, "failed to open dump dir: %v", err)
-			}
-			defer dir.Close()
 
 			if req.GetCriu() == nil {
 				req.Criu = &criu_proto.CriuOpts{}
@@ -82,10 +86,9 @@ func RestoreFilesystem(streams int32) types.Adapter[types.Restore] {
 			opts.DumpFs, waitForIO, err = NewStreamingFs(
 				ctx,
 				imgStreamer.BinaryPaths()[0],
-				imagesDirectory,
+				socketDir(dir),
 				storage,
-				req.Path,
-				streams,
+				imgPaths(path, images),
 				READ_ONLY,
 			)
 			if err != nil {

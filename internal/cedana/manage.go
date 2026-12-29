@@ -51,7 +51,7 @@ func (s *Server) Manage(ctx context.Context, req *daemon.RunReq) (*daemon.RunRes
 		return nil, err
 	}
 
-	log.Info().Uint32("PID", resp.PID).Str("type", req.Type).Msg("manage successful")
+	log.Ctx(ctx).Info().Uint32("PID", resp.PID).Str("type", req.Type).Msg("manage successful")
 	resp.Messages = append(resp.Messages, fmt.Sprintf("Managing %s PID %d", req.Type, resp.PID))
 
 	return resp, nil
@@ -85,7 +85,7 @@ func pluginManageHandler() types.Run {
 		if req.GPUEnabled || req.GPUTracing {
 			msg := fmt.Sprintf("GPU interception/tracing for %s must be manually enabled.\n"+
 				"You may use the `--no-server` run option with `--gpu-enabled` or `--gpu-tracing` to spawn %s", t, t)
-			log.Warn().Msg(msg)
+			log.Ctx(ctx).Warn().Msg(msg)
 			resp.Messages = append(resp.Messages, msg)
 		}
 		return handler(ctx, opts, resp, req)

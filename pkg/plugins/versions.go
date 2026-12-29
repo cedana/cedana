@@ -37,7 +37,7 @@ func InstalledVersions(manager Manager) map[string]string {
 }
 
 // VersionAttributeKey returns the attribute key under which a plugin's version
-// is reported, e.g. "cedana.plugin.gpu.version" or "cedana.plugin.criu.cuda.version".
+// is reported, e.g. "cedana.plugin.runc.version" or "cedana.plugin.storage.s3.version".
 func VersionAttributeKey(name string) string {
 	return VERSION_ATTRIBUTE_PREFIX + strings.ReplaceAll(name, "/", ".") + VERSION_ATTRIBUTE_SUFFIX
 }

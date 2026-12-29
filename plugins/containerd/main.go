@@ -78,7 +78,7 @@ var (
 		runtime.DumpMiddleware, // Simply plug in the low-level runtime's dump middleware for the rest
 	}
 
-	RestoreHandler    types.Restore                   = client.Run // Can simply use Run as shim will handle restoring
+	RestoreHandler    types.Restore                   = client.Run // Run restores too: cedana-oci-runtime restores the container it creates
 	RestoreMiddleware types.Middleware[types.Restore] = types.Middleware[types.Restore]{
 		defaults.FillMissingRestoreDefaults,
 		validation.ValidateRestoreRequest,

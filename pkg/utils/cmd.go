@@ -150,9 +150,8 @@ func FullUse(cmd *cobra.Command) string {
 	}
 
 	use += cmd.Use
-	strings.TrimSpace(use)
 
-	return use
+	return strings.TrimSpace(use)
 }
 
 func Confirm(ctx context.Context, msg string) bool {

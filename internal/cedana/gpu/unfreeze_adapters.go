@@ -51,17 +51,17 @@ func Unfreeze(gpus Manager) types.Adapter[types.Freeze] {
 				return code, err
 			}
 
-			log.Debug().Str("ID", id).Uint32("PID", pid).Msg("GPU unfreeze starting")
+			log.Ctx(ctx).Debug().Str("ID", id).Uint32("PID", pid).Msg("GPU unfreeze starting")
 
 			_, end := profiling.StartTimingCategory(ctx, "gpu", gpus.Unfreeze)
 			err = gpus.Unfreeze(ctx, pid)
 			end()
 			if err != nil {
-				log.Error().Err(err).Str("ID", id).Uint32("PID", pid).Msg("failed to unfreeze GPU state")
+				log.Ctx(ctx).Error().Err(err).Str("ID", id).Uint32("PID", pid).Msg("failed to unfreeze GPU state")
 				return code, status.Errorf(codes.Internal, "failed to unfreeze GPU state: %v", err)
 			}
 
-			log.Info().Str("ID", id).Uint32("PID", pid).Msg("GPU unfreeze completed")
+			log.Ctx(ctx).Info().Str("ID", id).Uint32("PID", pid).Msg("GPU unfreeze completed")
 
 			return code, nil
 		}

@@ -13,7 +13,6 @@ import (
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/flags"
 	"github.com/cedana/cedana/pkg/keys"
-	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/style"
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/spf13/cobra"
@@ -44,9 +43,6 @@ func init() {
 		flags.OutFlag.Full,
 	) // only one of these can be set
 
-	processRunCmd.PersistentFlags().
-		BoolP(flags.AsRootFlag.Full, flags.AsRootFlag.Short, false, "run as root")
-
 	// Add aliases
 	rootCmd.AddCommand(utils.AliasOf(processRunCmd, "exec"))
 
@@ -72,10 +68,10 @@ var runCmd = &cobra.Command{
 		gpuEnabled, _ := cmd.Flags().GetBool(flags.GpuEnabledFlag.Full)
 		gpuTracing, _ := cmd.Flags().GetBool(flags.GpuTracingFlag.Full)
 		gpuID, _ := cmd.Flags().GetString(flags.GpuIdFlag.Full)
-		out, _ := cmd.Flags().GetString(flags.OutFlag.Full)
+		out := pathOf(cmd, flags.OutFlag)
 		attach, _ := cmd.Flags().GetBool(flags.AttachFlag.Full)
 		attachable, _ := cmd.Flags().GetBool(flags.AttachableFlag.Full)
-		pidFile, _ := cmd.Flags().GetString(flags.PidFileFlag.Full)
+		pidFile := pathOf(cmd, flags.PidFileFlag)
 		noServer, _ := cmd.Flags().GetBool(flags.NoServerFlag.Full)
 
 		if noServer && (out != "" || attach || attachable) {
@@ -93,7 +89,7 @@ var runCmd = &cobra.Command{
 		env := os.Environ()
 		user, err := utils.GetCredentials()
 		if err != nil {
-			return fmt.Errorf("Error getting user credentials: %v", err)
+			return fmt.Errorf("failed to get user credentials: %v", err)
 		}
 
 		// Create initial request
@@ -124,7 +120,7 @@ var runCmd = &cobra.Command{
 
 		client, err := client.New(config.Global.Address, config.Global.Protocol)
 		if err != nil {
-			return fmt.Errorf("Error creating client: %v", err)
+			return fmt.Errorf("failed to create client: %v", err)
 		}
 
 		ctx = context.WithValue(ctx, keys.CLIENT_CONTEXT_KEY, client)
@@ -152,7 +148,7 @@ var runCmd = &cobra.Command{
 		if noServer {
 			cedana, err := cedana.New(ctx, "run")
 			if err != nil {
-				return fmt.Errorf("Error: failed to create cedana root: %v", err)
+				return fmt.Errorf("failed to create cedana root: %v", err)
 			}
 
 			code, err := cedana.Run(req)
@@ -162,15 +158,7 @@ var runCmd = &cobra.Command{
 			}
 
 			data := cedana.Finalize()
-			if config.Global.Profiling.Enabled && data != nil {
-				profiling.Print(data, features.Theme())
-				if config.Global.Profiling.Path != "" {
-					if err := profiling.WriteJSON(config.Global.Profiling.Path, data); err != nil {
-						// The application's exit status stands; just say the data is lost.
-						fmt.Fprintf(os.Stderr, "cedana: writing profiling data to %s failed: %v\n", config.Global.Profiling.Path, err)
-					}
-				}
-			}
+			showProfiling(data)
 
 			os.Exit(<-code)
 		} else {
@@ -186,12 +174,7 @@ var runCmd = &cobra.Command{
 				return err
 			}
 
-			if config.Global.Profiling.Enabled && data != nil {
-				profiling.Print(data, features.Theme())
-				if config.Global.Profiling.Path != "" {
-					profiling.WriteJSON(config.Global.Profiling.Path, data)
-				}
-			}
+			showProfiling(data)
 
 			attach, _ := cmd.Flags().GetBool(flags.AttachFlag.Full)
 			if attach {
@@ -221,8 +204,6 @@ var processRunCmd = &cobra.Command{
 			return fmt.Errorf("invalid request in context")
 		}
 
-		asRoot, _ := cmd.Flags().GetBool(flags.AsRootFlag.Full)
-
 		path := args[0]
 		if fullPath, err := exec.LookPath(path); err == nil {
 			path = fullPath
@@ -233,7 +214,7 @@ var processRunCmd = &cobra.Command{
 		args = args[1:]
 		wd, err := os.Getwd()
 		if err != nil {
-			return fmt.Errorf("Error getting working directory: %v", err)
+			return fmt.Errorf("failed to get working directory: %v", err)
 		}
 
 		req.Type = "process"
@@ -243,13 +224,6 @@ var processRunCmd = &cobra.Command{
 				Args:       args,
 				WorkingDir: wd,
 			},
-		}
-
-		if asRoot {
-			user := utils.GetRootCredentials()
-			req.UID = user.Uid
-			req.GID = user.Gid
-			req.Groups = user.Groups
 		}
 
 		return nil

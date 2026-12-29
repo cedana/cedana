@@ -359,17 +359,10 @@ func TestLoadExternalNamespacesFormats(t *testing.T) {
 		expected []ExternalNamespace
 		err      bool
 	}{
-		{"PlainNames", `["pid","net"]`, []ExternalNamespace{
-			{Type: configs.NEWPID, Handling: HandlingExternal},
-			{Type: configs.NEWNET, Handling: HandlingExternal},
-		}, false},
 		{"Objects", `[{"type":"mnt","handling":"inside","holder":"pin"}]`, []ExternalNamespace{
 			{Type: configs.NEWNS, Handling: HandlingInside, Holder: HolderPin},
 		}, false},
-		{"EarlierDump", `[{"type":"mnt","handling":"enter","holder":"process"}]`, []ExternalNamespace{
-			{Type: configs.NEWNS, Handling: HandlingEnter, Holder: HolderProcess},
-		}, false},
-		{"UnknownType", `["bogus"]`, nil, true},
+		{"UnknownType", `[{"type":"bogus","handling":"external"}]`, nil, true},
 		{"UnknownHandling", `[{"type":"mnt","handling":"teleport"}]`, nil, true},
 		{"MissingHandling", `[{"type":"mnt"}]`, nil, true},
 		{"Garbage", `{`, nil, true},

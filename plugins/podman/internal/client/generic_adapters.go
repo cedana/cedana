@@ -21,7 +21,7 @@ func LoadContainer[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[R
 		}
 		container := containers[0]
 
-		log.Debug().Str("id", container.ID).Str("name", container.Name).Msg("loaded container")
+		log.Ctx(ctx).Debug().Str("id", container.ID).Str("name", container.Name).Msg("loaded container")
 
 		ctx = context.WithValue(ctx, podman_keys.CONTAINER_CONTEXT_KEY, container)
 

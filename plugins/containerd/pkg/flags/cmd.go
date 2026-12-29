@@ -9,8 +9,6 @@ var (
 	AddressFlag     = flags.Flag{Full: "address"}
 	ImageFlag       = flags.Flag{Full: "image"}
 	SnapshotterFlag = flags.Flag{Full: "snapshotter"}
-	RootfsFlag      = flags.Flag{Full: "rootfs"}
-	RootfsOnlyFlag  = flags.Flag{Full: "rootfs-only"}
 	GPUsFlag        = flags.Flag{Full: "gpus"}
 	EnvFlag         = flags.Flag{Full: "env"}
 )

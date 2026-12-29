@@ -6,7 +6,7 @@ load ../helpers/utils
 load ../helpers/daemon # required for config env vars
 load ../helpers/k8s
 load ../helpers/helm
-load ../helpers/propagator
+load ../helpers/spoke
 
 #####################################################
 # Large Cedana Samples (ML Training, Scientific HPC) #
@@ -46,6 +46,7 @@ load ../helpers/propagator
 
 # bats test_tags=dump,restore,samples,hpc,linpack
 @test "Dump/Restore: HPL Linpack Benchmark" {
+    require_amd64_nodes
     local spec
     spec=$(pod_spec "$SAMPLES_DIR/cpu/hpl-linpack.yaml" "$NAMESPACE" "linpack")
 
@@ -54,8 +55,9 @@ load ../helpers/propagator
 
 # bats test_tags=dump,restore,samples,compbio,lammps
 @test "Dump/Restore: LAMMPS Molecular Dynamics" {
+    require_amd64_nodes
     local spec
-    spec=$(pod_spec "$SAMPLES_DIR/cpu/lammps-molecular-dynamics.yaml" "$NAMESPACE" "lammps")
+    spec=$(pod_spec "$SAMPLES_DIR/cpu/lammps-lennard-jones-benchmark.yaml" "$NAMESPACE" "lammps")
 
     test_pod_spec DEPLOY_DUMP_RESTORE "$spec" 900 60 300 "$NAMESPACE"  
 }

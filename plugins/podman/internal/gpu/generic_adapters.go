@@ -3,7 +3,7 @@ package gpu
 import (
 	"context"
 
-	"github.com/cedana/cedana/pkg/keys"
+	"github.com/cedana/cedana/internal/cedana/gpu"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/plugins/podman/internal/client"
 	podman_keys "github.com/cedana/cedana/plugins/podman/pkg/keys"
@@ -19,7 +19,7 @@ func Interception[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[RE
 		if !ok {
 			return nil, status.Errorf(codes.Internal, "failed to get create options from context")
 		}
-		id, ok := ctx.Value(keys.GPU_ID_CONTEXT_KEY).(string)
+		id, ok := ctx.Value(gpu.ID_CONTEXT_KEY).(string)
 		if !ok {
 			return nil, status.Errorf(codes.Internal, "failed to get GPU ID from context")
 		}
@@ -39,7 +39,7 @@ func Tracing[REQ, RESP any](next types.Handler[REQ, RESP]) types.Handler[REQ, RE
 		if !ok {
 			return nil, status.Errorf(codes.Internal, "failed to get create options from context")
 		}
-		id, ok := ctx.Value(keys.GPU_ID_CONTEXT_KEY).(string)
+		id, ok := ctx.Value(gpu.ID_CONTEXT_KEY).(string)
 		if !ok {
 			return nil, status.Errorf(codes.Internal, "failed to get GPU ID from context")
 		}

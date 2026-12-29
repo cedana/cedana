@@ -222,8 +222,9 @@ jobs:
             wip=$(jq -r .wip <<<"$i") moving=$(jq -r .moving <<<"$i")
 
             if [ "$(jq -r .build <<<"$i")" = true ]; then
-              docker buildx imagetools create -t "$wip" \
-                $(for d in /tmp/digests/test-image-digests-"$name"-*/*; do echo "$IMAGE@sha256:$(basename "$d")"; done)
+              refs=()
+              for d in /tmp/digests/test-image-digests-"$name"-*/*; do refs+=("$IMAGE@sha256:$(basename "$d")"); done
+              docker buildx imagetools create -t "$wip" "${refs[@]}"
               echo "$wip: built" >> "$GITHUB_STEP_SUMMARY"
             fi
 

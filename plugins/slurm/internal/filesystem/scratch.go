@@ -30,10 +30,12 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	criu_client "github.com/cedana/cedana/pkg/criu"
+	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/plugins/slurm/internal/namespaces"
 	"github.com/rs/zerolog/log"
@@ -185,11 +187,14 @@ func DumpScratchDir(next types.Dump) types.Dump {
 		opts.CRIUCallback.Include(&criu_client.NotifyCallback{
 			PostDumpFunc: func(ctx context.Context, _ *criu_proto.CriuOpts) error {
 				others := 0
-				if _, err := archiveToDump(dumpFs, SCRATCH_DIR_ARCHIVE, pathInJob(pid, current), max, scratchRules(uid, engineTmp, &others)); err != nil {
+				start := time.Now()
+				written, err := archiveToDump(dumpFs, SCRATCH_DIR_ARCHIVE, pathInJob(pid, current), max, scratchRules(uid, engineTmp, &others))
+				profiling.AddStep(ctx, "scratch directory dump", start, int64(written), err)
+				if err != nil {
 					return fmt.Errorf("failed to dump scratch directory %s: %w", current, err)
 				}
 				if others > 0 {
-					log.Warn().Str("dir", current).Int("count", others).
+					log.Ctx(ctx).Warn().Str("dir", current).Int("count", others).
 						Msg("left out of the dump: entries the job's user doesn't own, which its restore couldn't put back")
 				}
 				return nil
@@ -277,7 +282,7 @@ func RestoreScratchDir(next types.Restore) types.Restore {
 			if err := os.Symlink(current, pathInJob(pid, path)); err != nil {
 				return nil, status.Errorf(codes.Internal, "failed to make %s lead to %s: %v", path, current, err)
 			}
-			log.Debug().Str("path", path).Str("dir", current).Msg("earlier path of the scratch directory")
+			log.Ctx(ctx).Debug().Str("path", path).Str("dir", current).Msg("earlier path of the scratch directory")
 		}
 
 		return next(ctx, opts, resp, req)

@@ -3,11 +3,10 @@
 # This is a helper file assumes its users are in the same directory as the Makefile
 
 export CEDANA_PROTOCOL=${CEDANA_PROTOCOL:-unix}
-export CEDANA_DB_REMOTE=${CEDANA_DB_REMOTE:-false}
 export CEDANA_LOG_LEVEL=${CEDANA_LOG_LEVEL:-debug}
 export CEDANA_LOG_LEVEL_NO_SERVER=$CEDANA_LOG_LEVEL
 export CEDANA_PROFILING_ENABLED=${CEDANA_PROFILING_ENABLED:-false}
-export CEDANA_METRICS_ENABLED=${CEDANA_METRICS_ENABLED:-false}
+export CEDANA_METRICS=${CEDANA_METRICS:-false}
 export CEDANA_CHECKPOINT_DIR=${CEDANA_CHECKPOINT_DIR:-/tmp}
 export CEDANA_CHECKPOINT_COMPRESSION=${CEDANA_CHECKPOINT_COMPRESSION:-none}
 export CEDANA_CHECKPOINT_STREAMS=${CEDANA_CHECKPOINT_STREAMS:-0}
@@ -45,7 +44,8 @@ setup_file_daemon() {
         export CEDANA_CONFIG_DIR
         export CEDANA_GPU_LOG_DIR="$CEDANA_CONFIG_DIR"
         export CEDANA_GPU_SOCK_DIR="$CEDANA_CONFIG_DIR"
-        export CEDANA_DB_PATH=/tmp/cedana-"$(basename "$SOCK")".db
+        CEDANA_DB_PATH=/tmp/cedana-"$(basename "$SOCK")".db
+        export CEDANA_DB_PATH
         export CEDANA_ADDRESS="$SOCK"
         debug start_daemon_at "$SOCK"
     fi
@@ -65,7 +65,8 @@ setup_daemon() {
         export CEDANA_CONFIG_DIR
         export CEDANA_GPU_LOG_DIR="$CEDANA_CONFIG_DIR"
         export CEDANA_GPU_SOCK_DIR="$CEDANA_CONFIG_DIR"
-        export CEDANA_DB_PATH=/tmp/cedana-"$(basename "$SOCK")".db
+        CEDANA_DB_PATH=/tmp/cedana-"$(basename "$SOCK")".db
+        export CEDANA_DB_PATH
         export CEDANA_ADDRESS="$SOCK"
         debug start_daemon_at "$SOCK"
         follow_daemon_log "$SOCK" +1 # all of it, as it's this test's daemon

@@ -69,12 +69,12 @@ func GetSlurmJobForRestore(next types.Restore) types.Restore {
 		if pid == 0 {
 			pids, err := manager.GetAllPids()
 			if err != nil {
-				log.Warn().Err(err).Uint32("job_id", jid).Msg("failed to get the processes of the job")
+				log.Ctx(ctx).Warn().Err(err).Uint32("job_id", jid).Msg("failed to get the processes of the job")
 			}
 			pid = pickJobPID(pids, self, processExists)
 		}
 		if pid != 0 {
-			log.Debug().Uint32("job_id", jid).Uint32("pid", pid).Msg("using process of the job for its namespaces and mounts")
+			log.Ctx(ctx).Debug().Uint32("job_id", jid).Uint32("pid", pid).Msg("using process of the job for its namespaces and mounts")
 			details.PID = pid
 		}
 

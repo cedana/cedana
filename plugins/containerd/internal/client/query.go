@@ -12,9 +12,7 @@ import (
 	"github.com/cedana/cedana/plugins/containerd/internal/defaults"
 	containerd_utils "github.com/cedana/cedana/plugins/containerd/pkg/utils"
 	"github.com/containerd/containerd"
-	"github.com/containerd/containerd/api/types/runc/options"
 	"github.com/containerd/containerd/namespaces"
-	"github.com/containerd/typeurl/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -71,15 +69,7 @@ func Query(ctx context.Context, req *daemon.QueryReq) (*daemon.QueryResp, error)
 		// Fetch lower-level runtime info
 
 		runtime := info.Runtime.Name
-		var binary string
-		if info.Runtime.Options != nil && info.Runtime.Options.GetValue() != nil {
-			if v, err := typeurl.UnmarshalAny(info.Runtime.Options); err == nil {
-				if o, ok := v.(*options.Options); ok {
-					binary = o.BinaryName
-				}
-			}
-		}
-		plugin := containerd_utils.PluginForRuntimeBinary(runtime, binary)
+		plugin, _ := containerd_utils.PluginForInfo(info)
 		root := containerd_utils.RootFromRuntime(runtime, query.Namespace)
 
 		err = features.QueryHandler.IfAvailable(func(_ string, query types.Query) error {

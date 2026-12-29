@@ -60,7 +60,10 @@ func Run[REQ, RESP any](ctx context.Context, opts types.Opts, resp *RESP, req *R
 		status := <-statusChan
 		err = status.Error()
 		if err != nil {
-			log.Trace().Err(err).Uint32("PID", pid).Msg("container Wait()")
+			log.Ctx(ctx).Trace().Err(err).Uint32("PID", pid).Msg("container Wait()")
+		}
+		if io := task.IO(); io != nil {
+			io.Wait() // all of its output is copied before it's reported as exited
 		}
 		exitCode <- int(status.ExitCode())
 		close(exitCode)
@@ -78,6 +81,7 @@ func Manage(ctx context.Context, opts types.Opts, resp *daemon.RunResp, req *dae
 	}
 
 	var container containerd.Container
+	var task containerd.Task
 
 	switch req.Action {
 	case daemon.RunAction_MANAGE_EXISTING:
@@ -85,7 +89,12 @@ func Manage(ctx context.Context, opts types.Opts, resp *daemon.RunResp, req *dae
 		if err != nil {
 			return nil, status.Errorf(codes.Internal, "failed to load container: %v", err)
 		}
+		task, err = container.Task(ctx, nil)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "failed to get task: %v", err)
+		}
 	case daemon.RunAction_MANAGE_UPCOMING:
+		timeout := time.After(waitForManageUpcomingTimeout)
 	loop:
 		for {
 			select {
@@ -95,19 +104,17 @@ func Manage(ctx context.Context, opts types.Opts, resp *daemon.RunResp, req *dae
 				return nil, opts.Lifetime.Err()
 			case <-time.After(500 * time.Millisecond):
 				container, err = client.LoadContainer(ctx, details.ID)
+				if err == nil { // it is there before its task, whose process it is about
+					task, err = container.Task(ctx, nil)
+				}
 				if err == nil {
 					break loop
 				}
-				log.Trace().Msg("waiting for upcoming container to start managing")
-			case <-time.After(waitForManageUpcomingTimeout):
+				log.Ctx(ctx).Trace().Msg("waiting for upcoming container to start managing")
+			case <-timeout:
 				return nil, status.Errorf(codes.DeadlineExceeded, "timed out waiting for upcoming container %s", details.ID)
 			}
 		}
-	}
-
-	task, err := container.Task(ctx, nil)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to get task: %v", err)
 	}
 
 	resp.PID = uint32(task.Pid())

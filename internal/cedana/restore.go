@@ -18,6 +18,7 @@ import (
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/io"
+	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/rs/zerolog/log"
@@ -34,6 +35,7 @@ func (s *Server) Restore(ctx context.Context, req *daemon.RestoreReq) (*daemon.R
 		validation.ValidateRestoreRequest,
 		process.WritePIDFileForRestore,
 
+		gpu.HashFiles[daemon.RestoreReq, daemon.RestoreResp],
 		pluginRestoreStorage, // detects and plugs in the storage to use
 
 		process.ReloadProcessStateForRestore,
@@ -50,7 +52,7 @@ func (s *Server) Restore(ctx context.Context, req *daemon.RestoreReq) (*daemon.R
 		criu.CheckOptsForRestore,
 	}
 
-	restore := pluginRestoreHandler().With(middleware...)
+	restore := pluginRestoreHandler().With(middleware...).With(restoreAsOwner)
 
 	// If using job restore, or restoring as attachable. If restoring as attachable, its necessary
 	// that we manage the restore job, as the IO is managed by the daemon.
@@ -70,11 +72,10 @@ func (s *Server) Restore(ctx context.Context, req *daemon.RestoreReq) (*daemon.R
 
 	_, err := restore(ctx, opts, resp, req)
 	if err != nil {
-		log.Error().Err(err).Str("type", req.Type).Msg("restore failed")
-		return nil, err
+		return nil, err // the gRPC logger logs it
 	}
 
-	log.Info().Uint32("PID", resp.PID).Str("type", req.Type).Msg("restore successful")
+	log.Ctx(ctx).Info().Uint32("PID", resp.PID).Str("type", req.Type).Msg("restore successful")
 	resp.Messages = append(resp.Messages, fmt.Sprintf("Restored successfully, PID: %d", resp.PID))
 
 	return resp, nil
@@ -90,6 +91,7 @@ func (s *Cedana) Restore(req *daemon.RestoreReq) (exitCode <-chan int, resp *dae
 		validation.ValidateRestoreRequest,
 		process.WritePIDFileForRestore,
 
+		gpu.HashFiles[daemon.RestoreReq, daemon.RestoreResp],
 		pluginRestoreStorage, // detects and plugs in the storage to use
 
 		process.ReloadProcessStateForRestore,
@@ -106,7 +108,7 @@ func (s *Cedana) Restore(req *daemon.RestoreReq) (exitCode <-chan int, resp *dae
 		criu.CheckOptsForRestore,
 	}
 
-	restore := pluginRestoreHandler().With(middleware...)
+	restore := pluginRestoreHandler().With(middleware...).With(restoreAsOwner)
 	restore = restore.With(criu.New[daemon.RestoreReq, daemon.RestoreResp](s.plugins))
 
 	opts := types.Opts{
@@ -179,27 +181,46 @@ func pluginRestoreStorage(next types.Restore) types.Restore {
 			}
 		}
 
-		opts.Storage = storage
+		measured := io.Measure(storage)
+		opts.Storage = measured
 
-		streams, err := streamer.IsStreamable(ctx, storage, dir)
+		// Nothing is touched until the manifest says this release can restore the dump.
+		m, err := manifest.Read(ctx, storage, dir)
+		if err != nil {
+			return nil, status.Errorf(codes.FailedPrecondition,
+				"no manifest for %s, so it is incomplete or was written by a release that did not write one: %v", dir, err)
+		}
+		installed, err := opts.Plugins.List(false)
+		if err != nil {
+			return nil, status.Error(codes.Internal, err.Error())
+		}
+		blocks, warnings := manifest.Check(m, manifest.Machine(installed), partRules)
+		if len(blocks) > 0 {
+			return nil, status.Errorf(codes.FailedPrecondition, "cannot restore %s: %s", dir, strings.Join(blocks, "; "))
+		}
+		for _, warning := range warnings {
+			log.Ctx(ctx).Warn().Str("path", dir).Msg(warning)
+		}
+
+		images, err := streamer.StreamedImages(ctx, storage, dir, m)
 		if err != nil {
 			return nil, status.Error(codes.Internal, fmt.Sprintf("failed to detect restore filesystem to use: %v", err))
 		}
 
-		if streams == 1 {
+		if len(images) == 1 {
 			return nil, status.Error(codes.Internal, "A minimum of 2 streams is required by streaming.")
 		}
 
 		filesystem := filesystem.RestoreFilesystem
-		if streams > 1 {
+		if len(images) > 1 {
 			// shortcut: streamed checkpoints are not signed, sign each stream when they need to be
 			switch config.Global.Checkpoint.Signing {
 			case "require":
 				return nil, status.Error(codes.PermissionDenied, "refusing to restore: a streamed checkpoint cannot be verified (checkpoint.signing is \"require\")")
 			case "warn":
-				log.Warn().Msg("streamed checkpoint cannot be verified, restoring anyway (checkpoint.signing is \"warn\")")
+				log.Ctx(ctx).Warn().Msg("streamed checkpoint cannot be verified, restoring anyway (checkpoint.signing is \"warn\")")
 			}
-			filesystem = streamer.RestoreFilesystem(streams)
+			filesystem = streamer.RestoreFilesystem(images)
 		}
 
 		return next.With(filesystem)(ctx, opts, resp, req)

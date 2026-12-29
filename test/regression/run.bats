@@ -80,7 +80,8 @@ teardown_file() {
 
     kill -TERM "$cedana_pid"
     wait_for_no_pid "$pid" 5
-    run wait $cedana_pid
+    status=0
+    wait "$cedana_pid" || status=$? # not with run: a subshell can't wait for our child, and says 255 while it exits
     assert_equal $status 42
 }
 
@@ -99,7 +100,7 @@ teardown_file() {
     jid=$(unix_nano)
     log_file="/tmp/$jid.log"
 
-    cedana run process echo hello --jid "$jid" --out "$log_file"
+    (cd /tmp && cedana run process echo hello --jid "$jid" --out "$jid.log") # from here, not the daemon's directory
 
     assert_exists "$log_file"
     assert_file_contains "$log_file" "hello"

@@ -5,7 +5,7 @@
 export CONTAINERD_CONFIG_PATH="/etc/containerd/config.toml"
 export CONTAINERD_ADDRESS="/run/containerd/containerd.sock"
 export CONTAINERD_SNAPSHOTTER="native"
-# Where the suite's own containerd logs (its shims, e.g. cedana-shim-runc-v2, log through it),
+# Where the suite's own containerd logs (its runc shims log through it),
 # kept for the CI diagnostics (see collect_diagnostics)
 export CONTAINERD_LOG="${CONTAINERD_LOG:-/tmp/containerd.log}"
 
@@ -60,7 +60,6 @@ stop_containerd() {
     fi
 
     pkill -f containerd-shim-runc-v2 || true
-    pkill -f cedana-shim-runc-v2 || true
 
     wait_for_cmd_fail 30 ctr --address $CONTAINERD_ADDRESS version
 

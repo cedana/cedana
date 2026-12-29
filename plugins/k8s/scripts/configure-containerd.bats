@@ -71,6 +71,21 @@ version = 2
 
 [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.$key]
   runtime_type = "io.containerd.runc.v2"
+  [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.$key.options]
+    BinaryName = "/usr/local/bin/cedana-oci-runtime"
+EOF
+}
+
+# A node set up when the cedana runtime was the cedana shim (cedana-containerd-runtime)
+v2_config_with_old_shim() {
+    cat >"$CONTAINERD_CONFIG_PATH" <<EOF
+version = 2
+
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc]
+  runtime_type = "io.containerd.runc.v2"
+
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes."cedana"]
+  runtime_type = "io.containerd.runc.v2"
   runtime_path = "/usr/local/bin/cedana-shim-runc-v2"
 EOF
 }
@@ -85,6 +100,19 @@ EOF
     run_script
     [ "$status" -eq 0 ]
     [ "$(cedana_blocks)" -eq 1 ]
+    grep -qx containerd "$RESTARTS"
+    assert_containerd_loads
+}
+
+@test "the old cedana shim's runtime is replaced by the OCI runtime, and containerd restarted" {
+    v2_config_with_old_shim
+    run_script
+    [ "$status" -eq 0 ]
+    [ "$(cedana_blocks)" -eq 1 ]
+    run grep -q cedana-shim-runc-v2 "$CONTAINERD_CONFIG_PATH"
+    [ "$status" -eq 1 ]
+    grep -q 'BinaryName = "/usr/local/bin/cedana-oci-runtime"' "$CONTAINERD_CONFIG_PATH"
+    grep -q 'runtimes.runc\]' "$CONTAINERD_CONFIG_PATH"
     grep -qx containerd "$RESTARTS"
     assert_containerd_loads
 }
@@ -161,8 +189,10 @@ confd_cedana_blocks() {
     cat >>"$TMP/etc/containerd/conf.d/99-nvidia.toml" <<'EOF2'
 
         [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.cedana]
-          runtime_path = "/usr/local/bin/cedana-shim-runc-v2"
           runtime_type = "io.containerd.runc.v2"
+
+          [plugins."io.containerd.grpc.v1.cri".containerd.runtimes.cedana.options]
+            BinaryName = "/usr/local/bin/cedana-oci-runtime"
 EOF2
     rm -f "$RESTARTS"
     run_script

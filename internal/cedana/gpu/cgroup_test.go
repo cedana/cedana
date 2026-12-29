@@ -90,7 +90,7 @@ func TestFreezeWithPtraceSwapsFreezer(t *testing.T) {
 			return nil
 		},
 	}
-	p.freezeWithPtrace(callback, "missing", zerolog.Nop())
+	p.freezeWithPtrace(callback, "missing", func(context.Context) zerolog.Logger { return zerolog.Nop() })
 
 	opts := &criu_proto.CriuOpts{FreezeCgroup: proto.String("/sys/fs/cgroup/pod/ctr")}
 	if err := callback.InitializeDumpFunc(context.Background(), opts); err != nil {
@@ -119,7 +119,7 @@ func TestFreezeWithPtraceHoldsRestOfCgroup(t *testing.T) {
 
 	p := &pool{}
 	callback := &criu_client.NotifyCallback{}
-	p.freezeWithPtrace(callback, "missing", zerolog.Nop())
+	p.freezeWithPtrace(callback, "missing", func(context.Context) zerolog.Logger { return zerolog.Nop() })
 
 	opts := &criu_proto.CriuOpts{FreezeCgroup: proto.String(root)}
 	if err := callback.InitializeDumpFunc(context.Background(), opts); err != nil {

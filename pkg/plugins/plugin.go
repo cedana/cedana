@@ -7,13 +7,26 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/cedana/cedana/pkg/utils"
 )
 
-var featureVersion = Feature[string]{"Version", "version"}
+var (
+	featureVersion = Feature[string]{"Version", "version"}
+)
+
+// FormatFlag asks an external plugin's first binary for its checkpoint format: it prints one
+// number, raised in that component's own repository only when it starts writing something its
+// older releases cannot read. Lines after it may name facts of this machine that a restore
+// compares, one "name=value" each (a driver's version).
+const FormatFlag = "--checkpoint-format"
+
+// CapsFlag asks a plugin's binary which capabilities its file may have, by their numbers. Whoever runs it
+// has them then, so it names them only if it is made for that: one that doesn't know the flag gets none.
+const CapsFlag = "--file-capabilities"
 
 type (
 	Type   int
@@ -37,21 +50,24 @@ const (
 
 // Represents plugin information
 type Plugin struct {
-	Name             string    `json:"name"`
-	Type             Type      `json:"type"`
-	Status           Status    `json:"status"`
-	Version          string    `json:"version"`
-	AvailableVersion string    `json:"latest_version"`
-	Libraries        []Binary  `json:"libraries"`
-	Binaries         []Binary  `json:"binaries"`
-	Size             int64     `json:"size"` // in bytes
-	PublishedAt      time.Time `json:"published_at"`
+	Name             string            `json:"name"`
+	Type             Type              `json:"type"`
+	Status           Status            `json:"status"`
+	Version          string            `json:"version"`
+	Format           uint32            `json:"checkpoint_format,omitempty"` // of an external plugin; 0 when it does not say
+	Facts            map[string]string `json:"checkpoint_facts,omitempty"`  // of this machine, by name; see FormatFlag
+	AvailableVersion string            `json:"latest_version"`
+	Libraries        []Binary          `json:"libraries"`
+	Binaries         []Binary          `json:"binaries"`
+	Size             int64             `json:"size"` // in bytes
+	PublishedAt      time.Time         `json:"published_at"`
 }
 
 type Binary struct {
 	Name       string `json:"name"`
 	Checksum   string `json:"checksum"`     // CRC32
 	InstallDir string `json:"install_path"` // Fixed path where the binary must be installed
+	Caps       bool   `json:"-"`            // It is to have capabilities (see CapsFlag)
 }
 
 /////////////////
@@ -86,13 +102,35 @@ func (s Status) String() string {
 	}
 }
 
+// BinaryVersion is the version a binary says it is of, "unknown" when it doesn't.
+func BinaryVersion(binary string) string {
+	out, err := exec.Command(binary, "--version").Output()
+	if err != nil {
+		return "unknown"
+	}
+	return tidyVersion(string(out))
+}
+
+func tidyVersion(version string) string {
+	version, _, _ = strings.Cut(strings.TrimSpace(version), "\n")
+	version = version[strings.LastIndex(version, " ")+1:]
+	if version == "" {
+		return "unknown"
+	}
+	// Add 'v' prefix if missing, and version starts with a number
+	if version[0] >= '0' && version[0] <= '9' {
+		version = "v" + version
+	}
+	return version
+}
+
 // SyncVersion fetches the version of the locally installed plugin
 func (p *Plugin) SyncVersion() {
 	version := "unknown"
 	switch p.Type {
 	case SUPPORTED: // can fetch from symbol
 		featureVersion.IfAvailable(func(name string, versionSym string) error {
-			version = strings.TrimSpace(versionSym)
+			version = tidyVersion(versionSym)
 			return nil
 		}, p.Name)
 	case EXTERNAL: // can fetch by executing first binary with flag
@@ -101,30 +139,7 @@ func (p *Plugin) SyncVersion() {
 		}
 		binary := p.Binaries[0]
 		if !strings.HasSuffix(binary.Name, ".sh") { // dont do for scripts
-			cmd := exec.Command(binary.Name, "--version")
-			cmd.Env = append(os.Environ(), "PATH="+BinDir+":"+os.Getenv("PATH"))
-			if out, err := cmd.Output(); err == nil {
-				if v := strings.TrimSpace(string(out)); v != "" {
-					version = v
-				}
-			}
-		}
-	}
-
-	if version != "unknown" {
-		// Get first line
-		if i := strings.Index(version, "\n"); i > 0 {
-			version = version[:i]
-		}
-
-		// Get last word
-		if i := strings.LastIndex(version, " "); i > 0 {
-			version = version[i+1:]
-		}
-
-		// Add 'v' prefix if missing, and version starts with a number
-		if version != "" && version[0] >= '0' && version[0] <= '9' {
-			version = "v" + version
+			version = BinaryVersion(p.BinaryPaths()[0])
 		}
 	}
 
@@ -204,6 +219,68 @@ func (p *Plugin) SyncInstalled() {
 	p.Status = INSTALLED
 	p.Size = size
 	p.SyncVersion()
+	p.SyncFormat()
+}
+
+// External is whether the plugin is released on its own, rather than with cedana.
+func (p *Plugin) External() bool { return p.Type == EXTERNAL }
+
+// IsNative is whether name is one of cedana's own plugins, which are released with it.
+func IsNative(name string) bool {
+	return slices.ContainsFunc(Registry, func(p Plugin) bool { return p.Name == name && !p.External() })
+}
+
+// SyncFormat fetches the checkpoint format of the locally installed external plugin: what its
+// first binary prints for FormatFlag, with its facts. 0 when it does not say. What cedana's own
+// plugins write is in cedana's format (manifest.Format).
+func (p *Plugin) SyncFormat() {
+	p.Format, p.Facts = 0, nil
+	if p.External() && len(p.Binaries) > 0 && !strings.HasSuffix(p.Binaries[0].Name, ".sh") {
+		p.Format, p.Facts = BinaryFormat(p.BinaryPaths()[0])
+	}
+}
+
+// binaryCaps runs binary with CapsFlag, and returns the capabilities it names.
+func binaryCaps(binary string) (capabilities []int, err error) {
+	out, err := exec.Command(binary, CapsFlag).Output()
+	if err != nil {
+		return nil, err
+	}
+	for _, field := range strings.Fields(string(out)) {
+		c, err := strconv.ParseUint(field, 10, 6)
+		if err != nil {
+			return nil, err
+		}
+		capabilities = append(capabilities, int(c))
+	}
+	return capabilities, nil
+}
+
+// BinaryFormat runs binary (a path, or a name looked up in the PATH) with FormatFlag, and returns
+// the format and facts it prints; 0 and none if it fails or its first line is not one number.
+// Lines that are not "name=value" are left out.
+func BinaryFormat(binary string) (uint32, map[string]string) {
+	out, err := exec.Command(binary, FormatFlag).Output()
+	if err != nil {
+		return 0, nil
+	}
+	first, rest, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	format, err := strconv.ParseUint(strings.TrimSpace(first), 10, 32)
+	if err != nil {
+		return 0, nil
+	}
+	var facts map[string]string
+	for line := range strings.Lines(rest) {
+		name, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok || name == "" || value == "" {
+			continue
+		}
+		if facts == nil {
+			facts = map[string]string{}
+		}
+		facts[name] = value
+	}
+	return uint32(format), facts
 }
 
 // BinaryPaths returns the full paths of the plugin binaries

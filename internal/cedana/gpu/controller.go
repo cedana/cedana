@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -21,18 +23,17 @@ import (
 	"buf.build/gen/go/cedana/cedana-gpu/protocolbuffers/go/gpu"
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
-	"github.com/cedana/cedana/pkg/caps"
 	"github.com/cedana/cedana/pkg/config"
 	criu_client "github.com/cedana/cedana/pkg/criu"
-	"github.com/cedana/cedana/pkg/keys"
 	"github.com/cedana/cedana/pkg/logging"
-	"github.com/cedana/cedana/pkg/manifest"
+	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/gofrs/flock"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	"github.com/shirou/gopsutil/v4/process"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
@@ -56,7 +57,6 @@ const (
 	CONTROLLER_HOSTREG_FILE_PATTERN        = "/dev/shm/cedana-gpu.(.*).misc/(cedana-hostreg-\\d+-\\d+-([0-9a-f]+))$"
 	CONTROLLER_BOOKING_LOCK_FILE_FORMATTER = "/dev/shm/cedana-gpu.%s.booking"
 	CONTROLLER_TERMINATE_SIGNAL            = syscall.SIGTERM
-	CONTROLLER_RESTORE_NEW_PID_SIGNAL      = syscall.SIGUSR1     // Signal to the restored process to notify it has a new PID
 	CONTROLLER_CHECK_SHM_COMMIT            = 32 * utils.MEBIBYTE // Health check backs only a little of the segment up front
 
 	LOG_DIR_FORMATTER              = "%s/cedana-gpu.%s"
@@ -210,7 +210,7 @@ func (p *pool) Sync(ctx context.Context) (err error) {
 		discovered := c == nil
 
 		if discovered {
-			fileInfo, err := os.Stat(fmt.Sprintf(CONTROLLER_SOCKET_FORMATTER, config.Global.GPU.SockDir, id))
+			fileInfo, err := os.Lstat(fmt.Sprintf(CONTROLLER_SOCKET_FORMATTER, config.Global.GPU.SockDir, id))
 			if err != nil {
 				continue
 			}
@@ -251,12 +251,10 @@ func (p *pool) Sync(ctx context.Context) (err error) {
 				c.syncFails = 0
 			} else {
 				c.syncFails++
-				log.Trace().Err(err).Str("ID", id).Msg("failed to sync with GPU controller")
+				log.Ctx(ctx).Trace().Err(err).Str("ID", id).Msg("failed to sync with GPU controller")
 			}
 			if discovered {
 				p.add(c, !p.synced.Load()) // Ones found in the first sync were likely spawned by an earlier daemon
-			} else {
-				p.Store(id, c)
 			}
 		})
 	}
@@ -283,7 +281,7 @@ func (p *pool) Book() *controller {
 func (p *pool) Spawn(ctx context.Context, binary string, env ...string) (c *controller, err error) {
 	id := uuid.NewString()
 
-	log.Debug().Str("ID", id).Msg("spawning new GPU controller")
+	log.Ctx(ctx).Debug().Str("ID", id).Msg("spawning new GPU controller")
 
 	c = &controller{
 		ID:         id,
@@ -319,15 +317,6 @@ func (p *pool) Spawn(ctx context.Context, binary string, env ...string) (c *cont
 		GidMappingsEnableSetgroups: false, // Avoid permission issues when running as non-root user
 	}
 
-	// Unprivileged, we hold CAP_SYS_PTRACE through file capabilities, which don't pass on
-	// to a child. The controller needs it to look at the process it's attached to through
-	// /proc/<pid> whatever that process's dumpable flag, which a process CRIU is restoring
-	// has off until the end. Raised as ambient, it survives the exec of a binary without
-	// capabilities of its own.
-	if os.Geteuid() != 0 && caps.HasPermitted(unix.CAP_SYS_PTRACE) {
-		cmd.SysProcAttr.AmbientCaps = []uintptr{unix.CAP_SYS_PTRACE}
-	}
-
 	if config.Global.GPU.LogDir == "" { // Means we can capture logs from stderr
 		cmd.Stderr = io.MultiWriter(newLogWriter(id), c.ErrBuf)
 	} else {
@@ -336,8 +325,6 @@ func (p *pool) Spawn(ctx context.Context, binary string, env ...string) (c *cont
 
 	cmd.Env = append(
 		os.Environ(),
-		"CEDANA_URL="+config.Global.Connection.URL,
-		"CEDANA_AUTH_TOKEN="+config.Global.Connection.AuthToken,
 		"CEDANA_GPU_SHM_SIZE="+fmt.Sprintf("%v", config.Global.GPU.ShmSize),
 		"CEDANA_GPU_SHM_COMMIT="+fmt.Sprintf("%v", config.Global.GPU.ShmCommit),
 		// Read as 0/1, not true/false
@@ -361,11 +348,9 @@ func (p *pool) Spawn(ctx context.Context, binary string, env ...string) (c *cont
 	cmd.Env = append(cmd.Env, env...)
 
 	c.Address = fmt.Sprintf(CONTROLLER_ADDRESS_FORMATTER, config.Global.GPU.SockDir, id)
-	c.Booking = flock.New(fmt.Sprintf(CONTROLLER_BOOKING_LOCK_FILE_FORMATTER, id), flock.SetFlag(os.O_CREATE|os.O_RDWR))
-	locked, _ := c.Booking.TryLock() // Locked until whoever spawned us sets us free
-	if !locked {
-		os.Remove(fmt.Sprintf(CONTROLLER_BOOKING_LOCK_FILE_FORMATTER, id))
-		return nil, fmt.Errorf("failed to lock GPU controller booking")
+	c.Booking, err = newBooking(fmt.Sprintf(CONTROLLER_BOOKING_LOCK_FILE_FORMATTER, id))
+	if err != nil {
+		return nil, fmt.Errorf("failed to lock GPU controller booking: %w", err)
 	}
 
 	if logDir != "" {
@@ -429,10 +414,29 @@ func (p *pool) TryTerminate(ctx context.Context, id string) bool {
 	return true
 }
 
+// Forget removes a controller that another process terminated from the pool. Returns false when a dump or a
+// restore holds Termination, or it is terminated here.
+func (p *pool) Forget(c *controller) bool {
+	if !c.Termination.TryLock() {
+		return false
+	}
+	defer c.Termination.Unlock()
+
+	if c.Terminating.Swap(true) {
+		return false
+	}
+	p.Delete(c.ID)
+	if c.ClientConn != nil {
+		c.ClientConn.Close()
+	}
+	close(c.Terminated)
+	return true
+}
+
 // Termination must be held
 func (p *pool) terminate(ctx context.Context, c *controller) {
 	id := c.ID
-	log := log.With().Str("ID", id).Uint32("PID", c.PID).Uint32("AttachedPID", c.AttachedPID).Logger()
+	log := log.Ctx(ctx).With().Str("ID", id).Uint32("PID", c.PID).Uint32("AttachedPID", c.AttachedPID).Logger()
 
 	if c.Terminating.Load() {
 		log.Debug().Msg("termination of GPU controller already in progress, skipping duplicate termination attempt")
@@ -445,21 +449,22 @@ func (p *pool) terminate(ctx context.Context, c *controller) {
 	defer os.Remove(fmt.Sprintf(CONTROLLER_SOCKET_FORMATTER, config.Global.GPU.SockDir, id))
 	defer os.Remove(fmt.Sprintf(CONTROLLER_SHM_FILE_FORMATTER, id))
 	defer os.RemoveAll(fmt.Sprintf(CONTROLLER_MISC_DIR_FORMATTER, id))
+	defer os.Remove(operationFile(id))
 	// The controller may have mounted a tmpfs there (and unmounts it when it exits normally)
-	defer unix.Unmount(fmt.Sprintf(CONTROLLER_MISC_DIR_FORMATTER, id), unix.MNT_DETACH)
+	defer unix.Unmount(fmt.Sprintf(CONTROLLER_MISC_DIR_FORMATTER, id), unix.MNT_DETACH|unix.UMOUNT_NOFOLLOW)
 	defer c.Booking.Close()
 	defer close(c.Terminated) // Signal that the controller has exited
 
 	defer p.Delete(id) // Remove from the pool
 
-	if c.PID == 0 {
-		return
-	}
-
 	if c.ClientConn != nil {
 		c.ClientConn.Close()
 		c.ClientConn = nil
 		c.ControllerClient = nil
+	}
+
+	if c.PID == 0 || !c.mayName(c.PID) {
+		return
 	}
 
 	runtime.LockOSThread()
@@ -524,11 +529,11 @@ func unfreeze(ctx context.Context, log zerolog.Logger, controller *controller) e
 
 	log.Info().Msg("GPU unfreeze starting")
 
+	start := time.Now()
 	_, err := controller.Unfreeze(waitCtx, &gpu.UnfreezeReq{})
+	profiling.AddStep(ctx, "gpu unfreeze", start, 0, err)
 	if err != nil {
 		log.Error().Err(err).Msg("failed to unfreeze GPU")
-	} else {
-		log.Info().Msg("GPU unfreeze completed")
 	}
 
 	return utils.GRPCError(err)
@@ -536,14 +541,16 @@ func unfreeze(ctx context.Context, log zerolog.Logger, controller *controller) e
 
 func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 	callback := &criu_client.NotifyCallback{Name: "gpu"}
-	log := log.With().Str("plugin", "gpu").Str("ID", id).Logger()
+	logger := func(ctx context.Context) zerolog.Logger {
+		return log.Ctx(ctx).With().Str("plugin", "gpu").Str("ID", id).Logger()
+	}
 
 	// Set once the freeze succeeds, so a dump that stops before the GPU dump still unfreezes
 	var frozen bool
 
 	callback.InitializeDumpFunc = func(ctx context.Context, opts *criu_proto.CriuOpts) error {
 		pid := uint32(opts.GetPid())
-		log := log.With().Uint32("PID", pid).Logger()
+		log := logger(ctx).With().Uint32("PID", pid).Logger()
 
 		frozen = false
 
@@ -575,18 +582,20 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 
 		log.Info().Msg("GPU freeze starting")
 
+		start := time.Now()
+		beginOperation(ctx, id, start)
 		_, err := controller.Freeze(waitCtx, &gpu.FreezeReq{})
+		profiling.AddStep(ctx, "gpu freeze", start, 0, err)
 		if err != nil {
 			// CRIU does not call FinalizeDump after a failed InitializeDump, so the lock must
 			// go here. Kept, it blocks the pool's sync in Terminate, and every later dump with it.
+			endOperation(id)
 			controller.Termination.Unlock()
 			log.Error().Err(err).Msg("failed to freeze GPU")
 			return fmt.Errorf("failed to freeze GPU: %v", utils.GRPCError(err))
 		}
 
 		frozen = true
-
-		log.Info().Msg("GPU freeze complete")
 
 		return nil
 	}
@@ -596,20 +605,21 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 	var dumpErr chan error
 	callback.PreDumpFunc = func(ctx context.Context, opts *criu_proto.CriuOpts) error {
 		pid := uint32(opts.GetPid())
-		log := log.With().Uint32("PID", pid).Logger()
+		log := logger(ctx).With().Uint32("PID", pid).Logger()
 
 		controller := p.Get(id)
 
 		// Begin GPU dump in parallel to CRIU dump
 
 		dumpErr = make(chan error, 1)
-		dumpChecksum, _ := ctx.Value(keys.GPU_DUMP_CHECKSUM_CONTEXT_KEY).(*DumpChecksum)
-		dumpChecksum.start()
+		hasher := hasherOf(ctx)
+		hasher.start()
 
 		go func() {
 			defer close(dumpErr)
-			checksum, parent := "", ""
-			defer func() { dumpChecksum.finish(checksum, parent) }()
+			var resp *gpu.DumpResp
+			var err error
+			defer func() { hasher.finish(resp.GetVerify().GetChecksum(), resp.GetParentDir()) }()
 
 			waitCtx, cancel := context.WithTimeout(ctx, DUMP_TIMEOUT)
 			defer cancel()
@@ -622,11 +632,28 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 
 			log.Info().Msg("GPU dump starting")
 
-			resp, err := controller.Dump(waitCtx, &gpu.DumpReq{
+			// A controller that isn't root's writes its files as its user, beside CRIU. The directory
+			// is that user's only for as long.
+			if os.Geteuid() == 0 && controller.UID != 0 && !opts.GetStream() {
+				dir := fmt.Sprintf("/proc/self/fd/%d", opts.GetImagesDirFd())
+				if err = os.Chown(dir, int(controller.UID), int(controller.GID)); err != nil {
+					dumpErr <- fmt.Errorf("failed to let the GPU controller write the checkpoint: %w", err)
+					return
+				}
+				defer func() {
+					if takeErr := takeBack(dir); err == nil && takeErr != nil {
+						dumpErr <- fmt.Errorf("failed to take the checkpoint back from the GPU controller: %w", takeErr)
+					}
+				}()
+			}
+
+			start := time.Now()
+			resp, err = controller.Dump(waitCtx, &gpu.DumpReq{
 				Dir:          opts.GetImagesDir(),
 				Stream:       opts.GetStream(),
 				LeaveRunning: opts.GetLeaveRunning(),
 			})
+			profiling.AddStep(ctx, "gpu dump", start, gpuProfileBytes(resp.GetProfile()), err)
 			if err != nil {
 				log.Error().Err(err).Msg("failed to dump GPU")
 				dumpErr <- fmt.Errorf("failed to dump GPU: %v", utils.GRPCError(err))
@@ -634,10 +661,7 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 			}
 			addGPUProfileToProfiling(ctx, resp.GetProfile())
 			log.Info().Str("checksum", resp.GetVerify().GetChecksum()).Msg("GPU state checksum")
-			checksum, parent = resp.GetVerify().GetChecksum(), resp.GetParentDir()
-			setChecksum(ctx, checksum)
-
-			log.Info().Msg("GPU dump complete")
+			setChecksum(ctx, resp.GetVerify().GetChecksum())
 		}()
 		return nil
 	}
@@ -652,10 +676,11 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 
 	callback.FinalizeDumpFunc = func(ctx context.Context, opts *criu_proto.CriuOpts, criuErr error) error {
 		pid := uint32(opts.GetPid())
-		log := log.With().Uint32("PID", pid).Logger()
+		log := logger(ctx).With().Uint32("PID", pid).Logger()
 
 		controller := p.Get(id)
 		defer controller.Termination.Unlock()
+		defer endOperation(id)
 
 		if dumpErr == nil { // Dump was never started
 			if !frozen {
@@ -700,6 +725,7 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 	var restoreErr chan error
 	var restoreProfile *gpu.GpuProfile
 	callback.PreRestoreFunc = func(ctx context.Context, opts *criu_proto.CriuOpts) error {
+		log := logger(ctx)
 		restoreErr = make(chan error, 1)
 		restoreProfile = nil
 		go func() {
@@ -716,21 +742,23 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 				cancel()
 			}()
 
-			log.Debug().Msg("GPU restore starting")
+			log.Info().Msg("GPU restore starting")
 
 			req := &gpu.RestoreReq{Dir: opts.GetImagesDir(), Stream: opts.GetStream()}
 
-			// A restore onto other GPUs than the checkpoint's (see keys.GPU_RESTORE_DEVICE_MINORS_CONTEXT_KEY):
+			// A restore onto other GPUs than the checkpoint's (see RESTORE_DEVICE_MINORS_CONTEXT_KEY):
 			// the controller's staged workers start before CRIU's post-restore hook creates the
 			// nodes for those GPUs in the restored /dev, so the controller creates them first.
-			if minors, ok := ctx.Value(keys.GPU_RESTORE_DEVICE_MINORS_CONTEXT_KEY).([]int); ok {
+			if minors, ok := ctx.Value(RESTORE_DEVICE_MINORS_CONTEXT_KEY).([]int); ok {
 				for _, minor := range minors {
 					req.DeviceMinors = append(req.DeviceMinors, uint32(minor))
 				}
 				log.Debug().Ints("minors", minors).Msg("restoring GPU onto allocated devices")
 			}
 
+			start := time.Now()
 			resp, err := controller.Restore(waitCtx, req)
+			profiling.AddStep(ctx, "gpu restore", start, gpuProfileBytes(resp.GetProfile()), err)
 			if err != nil {
 				log.Error().Err(err).Msg("failed to restore GPU")
 				restoreErr <- fmt.Errorf("failed to restore GPU: %v", utils.GRPCError(err))
@@ -811,6 +839,7 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 	callback.FinalizeRestoreFunc = func(ctx context.Context, opts *criu_proto.CriuOpts, criuErr error) (err error) {
 		controller := p.Get(id)
 		defer controller.Termination.Unlock()
+		defer endOperation(id)
 
 		if restoreErr == nil {
 			return nil
@@ -830,16 +859,41 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 		return err
 	}
 
-	p.freezeWithPtrace(callback, id, log)
+	p.freezeWithPtrace(callback, id, logger)
 
 	return callback
 }
 
+// takeBack makes root the owner of a checkpoint directory again that was a user's while their GPU controller
+// wrote in it.
+//
+// SECURITY: root goes on to write files here, and to read and give away what is here, all by name. A link that
+// the user left would lead that to any file, and a directory of theirs could get one at any time.
+func takeBack(dir string) error {
+	if err := os.Chown(dir, 0, 0); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() && info.Sys().(*syscall.Stat_t).Uid != 0 {
+			return fmt.Errorf("%s in it is not a file", entry.Name())
+		}
+	}
+	return nil
+}
+
 // setChecksum hands the GPU state checksum to the adapter that asked for it in the context
-// (see keys.GPU_CHECKSUM_CONTEXT_KEY). The adapter reads it only after the GPU dump/restore
+// (see checksumKey). The adapter reads it only after the GPU dump/restore
 // goroutine is done, once dumpErr/restoreErr is drained.
 func setChecksum(ctx context.Context, checksum string) {
-	if p, ok := ctx.Value(keys.GPU_CHECKSUM_CONTEXT_KEY).(*string); ok {
+	if p, ok := ctx.Value(checksumKey).(*string); ok {
 		*p = checksum
 	}
 }
@@ -847,7 +901,7 @@ func setChecksum(ctx context.Context, checksum string) {
 // checkChecksum compares the checksum the restore read with the one recorded at dump. Only
 // strict fails; an empty expected checksum (older or verify-off dump) is not checked.
 func checkChecksum(ctx context.Context, verify *gpu.VerifySummary) error {
-	want, _ := ctx.Value(keys.GPU_EXPECTED_CHECKSUM_CONTEXT_KEY).(string)
+	want, _ := ctx.Value(expectedChecksumKey).(string)
 	if want == "" || verify.GetChecksum() == want {
 		return nil
 	}
@@ -856,7 +910,7 @@ func checkChecksum(ctx context.Context, verify *gpu.VerifySummary) error {
 		return err
 	}
 	if verify.GetMode() != gpu.VerifyMode_VERIFY_OFF {
-		log.Warn().Err(err).Msg("continuing: verify mode is not strict")
+		log.Ctx(ctx).Warn().Err(err).Msg("continuing: verify mode is not strict")
 	}
 	return nil
 }
@@ -891,6 +945,26 @@ func (p *pool) Check(binary string) types.Check {
 	}
 }
 
+// newBooking creates the lock file at path, and returns it locked, until whoever spawned the
+// controller sets it free. Only this creates the file (and Sync, for a controller started by hand): a sync may still try to book a controller that
+// has just been terminated, and would otherwise leave a file behind that nobody removes.
+func newBooking(path string) (*flock.Flock, error) {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	file.Close()
+	booking := flock.New(path, flock.SetFlag(os.O_RDWR))
+	locked, err := booking.TryLock()
+	if err == nil && !locked {
+		err = errors.New("it is locked already")
+	}
+	if err != nil {
+		return nil, errors.Join(err, os.Remove(path))
+	}
+	return booking, nil
+}
+
 //////////////////
 /// CONTROLLER ///
 //////////////////
@@ -907,12 +981,24 @@ func (c *controller) Book() bool {
 	return true
 }
 
+// binary is what the controller runs, also once another version is installed in its place.
+func (c *controller) binary() string { return fmt.Sprintf("/proc/%d/exe", c.PID) }
+
+// replaced is whether another version of the plugin was installed since the controller started. Its workload
+// keeps it, but none gets it anew: a checkpoint may be of the version installed now.
+func (c *controller) replaced() bool {
+	exe, err := os.Readlink(c.binary())
+	return err == nil && strings.HasSuffix(exe, " (deleted)")
+}
+
 func (c *controller) Status() (status controllerStatus, reason string) {
 	if c.syncFails < MAX_SYNC_FAILURES && utils.PidRunning(c.PID) {
 		if c.AttachedPID == 0 {
 			shmSizeMatches := c.ShmSize == uint64(config.Global.GPU.ShmSize)
 			credentialsMatch := c.UID == uint32(os.Getuid()) && c.GID == uint32(os.Getgid())
-			if shmSizeMatches && credentialsMatch {
+			if c.replaced() {
+				reason = "controller of a GPU plugin that is not the installed one anymore"
+			} else if shmSizeMatches && credentialsMatch {
 				return CONTROLLER_FREE, "controller free and compatible"
 			} else if !shmSizeMatches {
 				reason = fmt.Sprintf("controller shm size mismatch (expected %d, got %d)", config.Global.GPU.ShmSize, c.ShmSize)
@@ -975,6 +1061,13 @@ func (c *controller) Sync(ctx context.Context, wait bool) (err error) {
 		return err
 	}
 
+	for _, pid := range []uint32{info.GetPID(), info.GetAttachedPID()} {
+		if utils.PidRunning(pid) && !c.mayName(pid) {
+			c.PID, c.AttachedPID = 0, 0
+			return fmt.Errorf("GPU controller of UID %d names PID %d, which is not that user's", c.UID, pid)
+		}
+	}
+
 	if info.GetAttachedPID() != 0 {
 		c.AttachedPID = info.GetAttachedPID()
 	}
@@ -984,6 +1077,22 @@ func (c *controller) Sync(ctx context.Context, wait bool) (err error) {
 	c.PID = info.GetPID()
 
 	return err
+}
+
+// mayName is whether what the controller says of the PID counts.
+//
+// SECURITY: any user may put a socket where controllers have theirs, and answer on it. We signal the PID that
+// a controller has, and dump the process it says it is attached to through it: both must be its user's own.
+func (c *controller) mayName(pid uint32) bool {
+	if c.UID == 0 {
+		return true
+	}
+	p, err := process.NewProcess(int32(pid))
+	if err != nil {
+		return false
+	}
+	uids, err := p.Uids()
+	return err == nil && !slices.ContainsFunc(uids, func(uid uint32) bool { return uid != c.UID })
 }
 
 // Forcefully attach to a PID, so that on next Info call, the controller will return this as the attached PID.
@@ -1102,72 +1211,4 @@ func ShareWithJob(id, jobType string, uid, gid uint32) error {
 		}
 	}
 	return nil
-}
-
-// DumpChecksum hands the checksum of a GPU dump, and the checkpoint it was made on top of,
-// to an adapter that needs it before the CRIU
-// dump returns (see keys.GPU_DUMP_CHECKSUM_CONTEXT_KEY). The GPU dump runs beside the CRIU
-// dump, and may still be returning when CRIU's post-dump hooks run.
-type DumpChecksum struct {
-	done     chan struct{} // nil when no GPU dump was started
-	checksum string
-	parent   string
-}
-
-func (d *DumpChecksum) start() {
-	if d != nil {
-		d.done = make(chan struct{})
-	}
-}
-
-func (d *DumpChecksum) finish(checksum, parent string) {
-	if d != nil {
-		d.checksum, d.parent = checksum, parent
-		close(d.done)
-	}
-}
-
-// Wait returns the checksum of the GPU dump once it is over, and the directory of the
-// checkpoint that the plugin made it on top of (empty for one that stands alone): both
-// empty if it failed, or if there was none. Call it only after CRIU's pre-dump hooks have run.
-func (d *DumpChecksum) Wait() (checksum, parent string) {
-	if d == nil || d.done == nil {
-		return "", ""
-	}
-	<-d.done
-	return d.checksum, d.parent
-}
-
-// fileHashes is whether the GPU plugin hashes the files it writes and checks the ones it
-// reads, so that signing and verifying a checkpoint need not read them again.
-func fileHashes() string {
-	switch {
-	case config.Global.Checkpoint.Signing == "warn":
-		return "warn" // a file that differs is logged
-	case config.Global.Checkpoint.Signing == "require", config.Global.Checkpoint.SigningKey != "":
-		return "1"
-	}
-	return "0"
-}
-
-// checkFiles fails a restore from a signed checkpoint whose GPU files the plugin did not
-// report having checked: the daemon left those to it (see manifest.Verify).
-func checkFiles(ctx context.Context, verify *gpu.VerifySummary) error {
-	want, _ := ctx.Value(keys.GPU_EXPECTED_FILES_CONTEXT_KEY).(string)
-	if want == "" || manifest.GPUFiles(verify.GetChecksum()) == want {
-		return nil
-	}
-	err := fmt.Errorf("the GPU plugin did not check the checkpoint's files against their signed hashes (is it older than the one that made the checkpoint?)")
-	if config.Global.Checkpoint.Signing == "require" {
-		return err
-	}
-	log.Warn().Err(err).Msg("continuing: checkpoint.signing is not \"require\"")
-	return nil
-}
-
-func boolEnv(b bool) string {
-	if b {
-		return "1"
-	}
-	return "0"
 }

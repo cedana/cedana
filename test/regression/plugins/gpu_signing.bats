@@ -21,10 +21,9 @@ setup_file() {
     if ! cmd_exists nvidia-smi; then
         skip "GPU not available"
     fi
-    # Before the daemon starts: it signs with, and trusts, the keys in its environment
+    # The daemon creates the key it signs with as it starts, and trusts the public key beside it
     KEYS=/tmp/cedana-keys-$(unix_nano)
     mkdir -p "$KEYS"
-    cedana checkpoint keygen "$KEYS/signing"
     export KEYS
     export CEDANA_CHECKPOINT_SIGNING_KEY="$KEYS/signing"
     export CEDANA_CHECKPOINT_TRUSTED_KEYS="$KEYS/signing.pub"
@@ -81,10 +80,7 @@ gpu_mem_file() {
     # The daemon signed the controller's hashes of the file, in place of hashing it again
     run grep -c '"hashed_by"' "/tmp/$name/cedana-manifest.json"
     assert_success
-    run grep '"gpu_files":"sha256:' "/tmp/$name/cedana-manifest.json"
-    assert_success
-
-    run cedana checkpoint verify "/tmp/$name"
+    run grep '"proof":"sha256:' "/tmp/$name/cedana-manifest.json"
     assert_success
 
     run cedana job kill "$jid"
@@ -136,7 +132,7 @@ gpu_mem_file() {
     cedana dump job "$jid" --dir /tmp --name "$name" --compression none
 
     assert [ -n "$(find "/tmp/$name" -name 'gpu-*dedup-manifest*')" ]
-    run grep '"gpu_files":"sha256:' "/tmp/$name/cedana-manifest.json"
+    run grep '"proof":"sha256:' "/tmp/$name/cedana-manifest.json"
     assert_success
 
     cedana restore job "$jid"
@@ -167,10 +163,6 @@ gpu_mem_file() {
     mem=$(gpu_mem_file "/tmp/$name")
     assert_exists "$mem"
     flip_byte "$mem" $(($(stat -c %s "$mem") / 2))
-
-    run cedana checkpoint verify "/tmp/$name"
-    assert_failure
-    assert_output --partial "was modified after it was signed"
 
     # The daemon does not read the file: the controller refuses it as it restores from it
     run cedana restore job "$jid"

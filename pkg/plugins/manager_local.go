@@ -3,6 +3,7 @@ package plugins
 // Implements a local plugin manager that searches for installable plugins from local paths.
 
 import (
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/style"
 	"github.com/cedana/cedana/pkg/utils"
+	"golang.org/x/sys/unix"
 )
 
 var searchPath = config.Global.Plugins.LocalSearchPath
@@ -145,7 +147,7 @@ func (m *LocalManager) Install(names []string) (chan int, chan string, chan erro
 
 		list, err := m.List(true, names...)
 		if err != nil {
-			errs <- fmt.Errorf("Failed to list plugins: %w", err)
+			errs <- fmt.Errorf("failed to list plugins: %w", err)
 			return
 		}
 
@@ -180,43 +182,45 @@ func (m *LocalManager) Install(names []string) (chan int, chan string, chan erro
 			// Copy the plugin files from the source directory to the installation directory
 			srcDir := m.srcDir[name]
 			var err error
-			for _, file := range plugin.Libraries {
+			install := func(file Binary, dir string) {
+				if err != nil { // none after one that failed, or the plugin would be of two versions
+					return
+				}
 				src := filepath.Join(srcDir, file.Name)
-				var dest string
+				if s, e := os.Stat(src); e != nil || s.IsDir() {
+					err = fmt.Errorf("no local plugin found")
+					return
+				}
 				if file.InstallDir != "" {
-					os.MkdirAll(file.InstallDir, os.ModePerm)
-					dest = filepath.Join(file.InstallDir, file.Name)
-				} else {
-					dest = filepath.Join(LibDir, file.Name)
+					dir = file.InstallDir
+					os.MkdirAll(dir, os.ModePerm)
 				}
-				if s, e := os.Stat(src); e != nil || os.IsNotExist(e) || s.IsDir() {
-					err = fmt.Errorf("No local plugin found")
-					break
+				// Whole, or not at all: what runs from the file that was there goes on with it
+				dest := filepath.Join(dir, file.Name)
+				e := utils.CopyFile(src, dest+".new")
+				if e == nil && file.Caps {
+					// Root does without them, and not all filesystems keep them
+					capabilities, e := binaryCaps(dest + ".new")
+					if e == nil {
+						e = setFileCaps(dest+".new", capabilities...)
+					}
+					if e != nil {
+						msgs <- fmt.Sprintf("Only root can use %s: %v", file.Name, e)
+					}
 				}
-				os.Remove(dest)
-				if e := utils.CopyFile(src, dest); e != nil {
-					err = fmt.Errorf("Failed to install %s: %w", name, e)
-					break
+				if e == nil {
+					e = os.Rename(dest+".new", dest)
+				}
+				if e != nil {
+					os.Remove(dest + ".new")
+					err = fmt.Errorf("failed to install %s: %w", name, e)
 				}
 			}
+			for _, file := range plugin.Libraries {
+				install(file, LibDir)
+			}
 			for _, file := range plugin.Binaries {
-				src := filepath.Join(srcDir, file.Name)
-				var dest string
-				if file.InstallDir != "" {
-					os.MkdirAll(file.InstallDir, os.ModePerm)
-					dest = filepath.Join(file.InstallDir, file.Name)
-				} else {
-					dest = filepath.Join(BinDir, file.Name)
-				}
-				if s, e := os.Stat(src); e != nil || os.IsNotExist(e) || s.IsDir() {
-					err = fmt.Errorf("No local plugin found")
-					break
-				}
-				os.Remove(dest)
-				if e := utils.CopyFile(src, dest); e != nil {
-					err = fmt.Errorf("Failed to install %s: %w", name, e)
-					break
-				}
+				install(file, BinDir)
 			}
 			if err != nil {
 				errs <- err
@@ -247,7 +251,7 @@ func (m *LocalManager) Remove(names []string) (chan int, chan string, chan error
 
 		list, err := m.List(false)
 		if err != nil {
-			errs <- fmt.Errorf("Failed to list plugins: %w", err)
+			errs <- fmt.Errorf("failed to list plugins: %w", err)
 			return
 		}
 
@@ -261,6 +265,7 @@ func (m *LocalManager) Remove(names []string) (chan int, chan string, chan error
 			if name == "" {
 				continue
 			}
+			var err error
 			var plugin *Plugin
 			var ok bool
 			if plugin, ok = availableSet[name]; !ok {
@@ -283,7 +288,7 @@ func (m *LocalManager) Remove(names []string) (chan int, chan string, chan error
 					dest = filepath.Join(LibDir, file.Name)
 				}
 				if e := os.Remove(dest); e != nil {
-					err = fmt.Errorf("Failed to remove %s: %w", name, e)
+					err = fmt.Errorf("failed to remove %s: %w", name, e)
 					break
 				}
 			}
@@ -295,7 +300,7 @@ func (m *LocalManager) Remove(names []string) (chan int, chan string, chan error
 					dest = filepath.Join(BinDir, file.Name)
 				}
 				if e := os.Remove(dest); e != nil {
-					err = fmt.Errorf("Failed to remove %s: %w", name, e)
+					err = fmt.Errorf("failed to remove %s: %w", name, e)
 					break
 				}
 			}
@@ -310,4 +315,19 @@ func (m *LocalManager) Remove(names []string) (chan int, chan string, chan error
 	}()
 
 	return removed, msgs, errs
+}
+
+// setFileCaps gives a file capabilities, which whoever runs it has by it (setcap's =ep).
+func setFileCaps(path string, capabilities ...int) error {
+	const revision2, effective = 0x02000000, 1 // linux/capability.h
+	var permitted [2]uint32
+	for _, c := range capabilities {
+		permitted[c/32] |= 1 << (c % 32)
+	}
+	// struct vfs_cap_data: the permitted and the inheritable ones, 32 at a time
+	data, err := binary.Append(nil, binary.LittleEndian, []uint32{revision2 | effective, permitted[0], 0, permitted[1], 0})
+	if err != nil {
+		return err
+	}
+	return unix.Setxattr(path, "security.capability", data, 0)
 }

@@ -191,6 +191,24 @@ teardown_file() {
 }
 
 # bats test_tags=dump
+@test "stream dump process (storage is full, so it fails and the process goes on)" {
+    "$WORKLOADS"/date-loop.sh &
+    pid=$!
+    full=$(mktemp -d)
+    mount -t tmpfs -o size=16k tmpfs "$full"
+
+    run timeout 30 cedana dump process $pid --dir "$full" --streams 2 --compression none
+    assert_failure 1
+    assert_output --partial "no space left on device"
+    run ls "$full"
+    assert_output ""
+    assert_equal "$(ps -o stat= -p $pid | cut -c1)" "S"
+
+    umount "$full"
+    run kill $pid
+}
+
+# bats test_tags=dump
 @test "stream dump process (no compression, leave running)" {
     "$WORKLOADS"/date-loop.sh &
     pid=$!
@@ -410,4 +428,28 @@ teardown_file() {
     cedana restore process --path "$dump_file"
 
     run kill $pid
+}
+
+# bats test_tags=restore
+@test "stream restore process (memory is of the moment of the dump)" {
+    for leave_running in "" --leave-running; do
+        log=$(mktemp)
+        "$WORKLOADS"/memory-passes.py "$log" &
+        pid=$!
+        sleep 1
+        name=$(unix_nano)
+
+        # shellcheck disable=SC2086
+        cedana dump process $pid --name "$name" --dir /tmp --streams 2 --compression lz4 $leave_running
+        kill -9 $pid || true
+        wait $pid || true
+        : >"$log"
+
+        cedana restore process --path "/tmp/$name"
+        sleep 1
+        run cat "$log"
+        kill -9 $pid || true
+        assert_output --partial "pass"
+        refute_output --partial "bad"
+    done
 }

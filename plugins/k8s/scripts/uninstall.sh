@@ -11,9 +11,23 @@ rm -rf /host/run/*cedana*
 rm -rf /host/dev/shm/*cedana*
 
 # Remove all binaries and libraries from the host's filesystem
-rm -f /host/$CEDANA_PLUGINS_LIB_DIR/*cedana*
-rm -f /host/$CEDANA_PLUGINS_BIN_DIR/*cedana*
-rm -f /host/$CEDANA_PLUGINS_BIN_DIR/criu # installed by the criu plugin
+rm -f /host/"$CEDANA_PLUGINS_LIB_DIR"/*cedana*
+rm -f /host/"$CEDANA_PLUGINS_BIN_DIR"/*cedana*
+rm -f /host/"$CEDANA_PLUGINS_BIN_DIR"/criu # installed by the criu plugin
+rm -f /host/var/lib/cedana/plugins-* # what is noted of them
+
+# A container that runs is stopped and removed with the runtime binary it was started with, and without
+# it its pod could not be deleted. runc, which the cedana runtime runs containers with, takes its place.
+if grep -qs cedana-oci-runtime /host/run/{containerd,k3s/containerd}/io.containerd.runtime.v2.task/*/*/options.json; then
+    echo "Pods of the cedana RuntimeClass still run: leaving $CEDANA_PLUGINS_BIN_DIR/cedana-oci-runtime, which only runs runc, to stop them with"
+    cat <<'END_CAT' >/host/"$CEDANA_PLUGINS_BIN_DIR"/cedana-oci-runtime
+#!/bin/sh
+# Left by Cedana's uninstall, to stop the containers that it had started
+PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+exec runc "$@"
+END_CAT
+    chmod 0755 /host/"$CEDANA_PLUGINS_BIN_DIR"/cedana-oci-runtime
+fi
 
 # Remove leftover systemd unit files (reset-service.sh already stops and
 # disables the service when systemd is available)
@@ -30,12 +44,17 @@ find /host/etc /host/var/lib/kubelet -maxdepth 5 -type f -name "99-cedana.conf" 
 
 CONFIG_CHANGED=false
 
-# Remove the cedana runtime block (3 lines) written by install-plugins.sh;
-# returns non-zero if the file had no cedana runtime block
+# Remove the cedana runtime written by configure-containerd.sh: its table and its options table,
+# up to the next other table; returns non-zero if the file had no cedana runtime
 remove_cedana_runtime() {
-    grep -qs 'runtimes."cedana"' "$1" || return 1
+    grep -Eqs "runtimes\.(cedana|\"cedana\"|'cedana')[].]" "$1" || return 1
     echo "Removing cedana runtime config from $1"
-    sed -i '/runtimes."cedana"/,+2d' "$1"
+    awk '
+        /^[[:space:]]*\[/ { cedana = /runtimes\.(cedana|"cedana"|\047cedana\047)[].]/ }
+        !cedana { print }
+    ' "$1" >"$1.cedana-new"
+    cat "$1.cedana-new" >"$1"
+    rm -f "$1.cedana-new"
     CONFIG_CHANGED=true
 }
 
@@ -48,7 +67,7 @@ if [ -f "$CONFD_FILE" ]; then
     CONFIG_CHANGED=true
 fi
 remove_cedana_runtime "$CONTAINERD_CONFIG_PATH" || true
-# NOTE: the conf.d glob that install-plugins.sh may have added to the config's
+# NOTE: the conf.d glob that configure-containerd.sh may have added to the config's
 # imports is left in place, as other conf.d files may rely on it by now.
 
 # Resolve a k3s/RKE2 data dir (host path): --data-dir flag of the running

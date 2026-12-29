@@ -35,7 +35,7 @@ func (s *Server) RestoreVM(ctx context.Context, req *daemon.RestoreVMReq) (*daem
 	}
 
 	if utils.PathExists(resp.State) {
-		log.Info().Str("vm state", resp.State).Str("type", req.Type).Msg("restore successful")
+		log.Ctx(ctx).Info().Str("vm state", resp.State).Str("type", req.Type).Msg("restore successful")
 	}
 
 	return resp, nil

@@ -134,12 +134,6 @@ _slurm_user_log_files() {
     ' 2>/dev/null || true
 }
 
-# Print the cedana-slurm logs in /var/log and the users' logs, NUL-separated.
-_slurm_cedana_log_files() {
-    printf '%s\0' /var/log/cedana-slurm.log
-    _slurm_user_log_files "$1"
-}
-
 _capture_runtime_slurm_logs() {
     local reason="${1:-unknown}"
     local job_id="${2:-unknown}"
@@ -187,7 +181,7 @@ _capture_runtime_slurm_logs() {
         docker exec "$c" sh -c 'ps auxww' >"$cdir/processes.txt" 2>&1 || true
         # The SPANK plugin and the cedana-slurm-task it runs: the shared sources, the installed
         # copies, and the copy's capabilities.
-        docker exec "$c" sh -c 'plugin_dir=$(scontrol show config 2>/dev/null | awk "/^PluginDir[[:space:]]*=/{print \$NF}"); for f in /usr/local/lib/spank_cedana.so "${plugin_dir:-/usr/lib/slurm}/spank_cedana.so" /usr/local/bin/cedana-slurm-task /usr/libexec/cedana/cedana-slurm-task; do [ -f "$f" ] || { echo "=== $f: missing ==="; continue; }; echo "=== $f ==="; ls -l "$f"; sha256sum "$f"; done; echo "=== getcap ==="; getcap /usr/libexec/cedana/cedana-slurm-task 2>&1 || true' >"$cdir/cedana-plugin.txt" 2>&1 || true
+        docker exec "$c" sh -c 'for f in /usr/local/lib/spank_cedana.so /usr/libexec/cedana/spank_cedana.so /usr/local/bin/cedana-slurm-task /usr/libexec/cedana/cedana-slurm-task; do [ -f "$f" ] || { echo "=== $f: missing ==="; continue; }; echo "=== $f ==="; ls -l "$f"; sha256sum "$f"; done; echo "=== getcap ==="; getcap /usr/libexec/cedana/cedana-slurm-task 2>&1 || true' >"$cdir/cedana-plugin.txt" 2>&1 || true
         # The per-job monitor (cedana-slurm-task monitor) logs to the node's journal; keep the lines
         # of this test's jobs (every line carries job_id=<id>).
         local job_ids_re="${relevant_job_ids_csv//,/|}"
@@ -203,8 +197,9 @@ _capture_runtime_slurm_logs() {
         docker exec "$c" sh -c 'if command -v go >/dev/null 2>&1; then for f in /usr/local/bin/cedana /usr/local/bin/cedana-slurm /usr/local/lib/libcedana-storage-cedana.so /usr/local/lib/libcedana-storage-s3.so /usr/local/lib/libcedana-runc.so /usr/local/lib/libcedana-slurm.so; do [ -f "$f" ] || continue; echo "=== $f ==="; go version -m "$f" || true; done; else echo "go command unavailable in container"; fi' >"$cdir/go-version-m.txt" 2>&1 || true
         docker exec "$c" sh -c 'echo "=== /usr/local/lib plugins ==="; ls -la /usr/local/lib/libcedana-*.so 2>/dev/null || true; echo "=== CEDANA_* env ==="; env | sort | grep "^CEDANA_" || true' >"$cdir/plugin-inventory.txt" 2>&1 || true
 
-        _persist_container_log_file "$c" /var/log/cedana.log "$cdir"
+        _persist_container_log_file "$c" /var/log/cedana-daemon.log "$cdir"
         _persist_container_log_file "$c" /var/log/cedana-slurm.log "$cdir"
+        _persist_container_log_file "$c" /var/log/cedana-spoke.log "$cdir"
         _persist_container_log_file "$c" /var/log/slurm/slurmctld.log "$cdir"
         _persist_container_log_file "$c" /var/log/slurm/slurmd.log "$cdir"
         _persist_container_log_file "$c" /var/log/slurm/slurmdbd.log "$cdir"
@@ -317,7 +312,7 @@ _dump_job_failure_info() {
     echo "=== cedana daemon log on compute nodes (last 30 lines) ==="
     for c in $(_slurm_compute_containers); do
         echo "--- $c ---"
-        docker exec "$c" tail -30 /var/log/cedana.log 2>/dev/null ||
+        docker exec "$c" tail -30 /var/log/cedana-daemon.log 2>/dev/null ||
             echo "(no log)"
     done
 
@@ -341,67 +336,13 @@ _dump_job_failure_info() {
         done < <(_slurm_user_log_files "$c")
     done
 
-    echo "=== cedana-slurm log on controller (last 50 lines) ==="
-    docker exec "$SLURM_CONTROLLER_CONTAINER" \
-        tail -50 /var/log/cedana-slurm.log 2>/dev/null || true
+    echo "=== the spoke's log (last 60 lines) ==="
+    docker exec "$(slurm_spoke_container)" tail -60 /var/log/cedana-spoke.log 2>/dev/null || echo "(no log)"
 
-    # The 50-line tail is mostly sync debug spam, so a job-sync failure minutes
-    # earlier scrolls off; that error is what explains a job never registering.
-    # Capture first: grep's "no matches" status is lost through the pipe, so
-    # `|| echo` on the pipeline would never fire and the section would be blank.
-    echo "=== job sync errors on controller ==="
-    local sync_errors
-    sync_errors="$(docker exec "$SLURM_CONTROLLER_CONTAINER" \
-        grep -aiE "Failed to get SLURM jobs|Failed to send sync request|non-OK status for job sync|Failed to marshal sync" \
-        /var/log/cedana-slurm.log 2>/dev/null | tail -20)"
-    echo "${sync_errors:-(none)}"
-}
-
-_detect_restored_job_id() {
-    local previous_job_id="$1"
-    local previous_job_name="${2:-}"
-
-    # Don't guess on bare job IDs. If we failed to capture the original name,
-    # keep polling instead of attaching to an unrelated newer job.
-    if [ -z "$previous_job_name" ]; then
-        return 0
+    if [ -n "$job_id" ]; then
+        echo "=== the spoke's operations of job $job_id ==="
+        slurm_job_operations "$job_id" 2>&1 || true
     fi
-
-    local queued_job_id=""
-    local squeue_out=""
-    if squeue_out=$(slurm_exec squeue -h -o '%i|%j' --sort=-V 2>/dev/null); then
-        queued_job_id=$(awk -F'|' -v prev="$previous_job_id" -v name="$previous_job_name" '$1 ~ /^[0-9]+$/ && ($1 + 0) > (prev + 0) && $2 == name { print $1; exit }' <<<"$squeue_out")
-    fi
-    if [ -n "$queued_job_id" ]; then
-        echo "$queued_job_id"
-        return 0
-    fi
-
-    local accounted_job_id=""
-    local sacct_out=""
-    if sacct_out=$(slurm_exec sacct --noheader -a --format=JobID,JobName -P 2>/dev/null); then
-        accounted_job_id=$(awk -F'|' -v prev="$previous_job_id" -v name="$previous_job_name" '
-            $1 ~ /^[0-9]+$/ && ($1 + 0) > (prev + 0) && $2 == name {
-                if (max == "" || $1 + 0 > max + 0) {
-                    max = $1
-                }
-            }
-            END {
-                if (max != "") {
-                    print max
-                }
-            }' <<<"$sacct_out")
-    fi
-
-    [ -n "$accounted_job_id" ] && echo "$accounted_job_id"
-    return 0
-}
-
-_get_slurm_job_name() {
-    local job_id="$1"
-
-    slurm_exec scontrol show job "$job_id" 2>/dev/null |
-        grep -oP 'JobName=\K\S+' | head -1 || true
 }
 
 _get_batch_host() {
@@ -417,9 +358,9 @@ wait_for_slurm_job_state() {
     local timeout="${3:-60}"
     local sample_dir="${4:-/data/cedana-samples}"
     local relevant_job_ids_csv="${5:-$job_id}"
-    local elapsed=0
+    local deadline=$((SECONDS + timeout))
 
-    while [ "$elapsed" -lt "$timeout" ]; do
+    while [ "$SECONDS" -lt "$deadline" ]; do
         local state
         state=$(slurm_exec scontrol show job "$job_id" 2>/dev/null |
             grep -oP 'JobState=\K\S+' || echo "UNKNOWN")
@@ -437,7 +378,6 @@ wait_for_slurm_job_state() {
         esac
 
         sleep 2
-        elapsed=$((elapsed + 2))
     done
 
     error_log "Timeout: job $job_id did not reach $target_state after ${timeout}s"
@@ -461,11 +401,11 @@ wait_for_slurm_job_progress() {
     local sample_dir="$3"
     local relevant_job_ids_csv="$4"
     local size_fn="${SLURM_JOB_OUTPUT_SIZE:-_slurm_job_output_size}"
-    local elapsed=0
+    local deadline=$((SECONDS + timeout))
     local start_size
     start_size=$("$size_fn" "$job_id")
 
-    while [ "$elapsed" -lt "$timeout" ]; do
+    while [ "$SECONDS" -lt "$deadline" ]; do
         local state
         state=$(slurm_exec scontrol show job "$job_id" 2>/dev/null |
             grep -oP 'JobState=\K\S+' || echo "UNKNOWN")
@@ -482,7 +422,6 @@ wait_for_slurm_job_progress() {
         [ "$("$size_fn" "$job_id")" -gt "$start_size" ] && return 0
 
         sleep 2
-        elapsed=$((elapsed + 2))
     done
 
     error_log "Job $job_id wrote no output in ${timeout}s"
@@ -494,26 +433,47 @@ cancel_slurm_job() {
     slurm_exec scancel "$1" 2>/dev/null || true
 }
 
-# Print the PID cedana monitors (and so checkpoints, or has restored) for a
-# job: the per-job monitor logs "workload running ... job_id=<id> ... pid=<pid>" to
-# the node's journal once it has found the workload, a few seconds after the job
-# (or its restore) starts, so wait for it. The newest line is the current attempt's.
+# Print the PID cedana monitors (and so checkpoints, or has restored) for a job: as the job's monitor
+# finds it, the batch Task's (the wrapper's) engine child in the Task's session, not criu. The
+# newest monitor is the current attempt's. Waits for it a while: the engine starts the workload,
+# or restores it, a few seconds after the job starts.
 _monitored_pid() {
     local host="$1" job_id="$2" pid="" waited=0
 
     while [ "$waited" -lt 30 ]; do
-        pid="$(docker exec "$host" journalctl -t cedana-slurm-task-monitor --no-pager -o cat 2>/dev/null |
-            awk -v job="job_id=$job_id" '
-                index(" " $0 " ", " workload running ") && index(" " $0 " ", " " job " ") {
-                    for (i = 1; i <= NF; i++) if ($i ~ /^pid=[0-9]+$/) p = substr($i, 5)
-                }
-                END { print p }')"
+        pid="$(docker exec -e JOB="$job_id" "$host" bash -c '
+            task=$(pgrep -f -- "cedana-slurm-task monitor --job=$JOB " | sort -n | tail -1 |
+                xargs -r -I{} cat /proc/{}/cmdline 2>/dev/null | tr "\0" "\n" | sed -n "s/^--task=//p")
+            [ -n "$task" ] || exit 0
+            sid=$(ps -o sid= -p "$task" | tr -d " ")
+            for engine in $(pgrep -P "$task"); do
+                [ "$(readlink -f "/proc/$engine/exe")" = "$(readlink -f /usr/local/bin/cedana)" ] || continue
+                for c in $(pgrep -P "$engine"); do
+                    [ "$(cat "/proc/$c/comm" 2>/dev/null)" = criu ] && continue
+                    [ "$(ps -o sid= -p "$c" | tr -d " ")" = "$sid" ] && echo "$c"
+                done
+            done' 2>/dev/null | head -1)"
         [ -n "$pid" ] && break
         sleep 1
         waited=$((waited + 1))
     done
 
     [ -n "$pid" ] && echo "$pid"
+}
+
+# Waits up to <timeout> seconds for the job's current attempt to have its workload running (or
+# restored) under its engine.
+_wait_workload() {
+    local job_id="$1" timeout="${2:-120}" host
+    local deadline=$((SECONDS + timeout))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        host="$(_get_batch_host "$job_id")"
+        [ -n "$host" ] && _monitored_pid "$host" "$job_id" >/dev/null && return 0
+        sleep 2
+    done
+    error_log "job $job_id: no workload under its engine after ${timeout}s"
+    _dump_job_failure_info "$job_id"
+    return 1
 }
 
 # Find the job's node and the PID cedana monitors there, then run each given
@@ -562,12 +522,11 @@ _monitor_logged() {
 
 # Waits up to <timeout> seconds for the monitor to log <message> with the given fields for the job.
 _wait_monitor_logged() {
-    local job_id="$1" timeout="$2" elapsed=0
+    local job_id="$1" timeout="$2" deadline=$((SECONDS + $2))
     shift 2
-    while [ "$elapsed" -lt "$timeout" ]; do
+    while [ "$SECONDS" -lt "$deadline" ]; do
         _monitor_logged "$job_id" "$@" && return 0
         sleep 2
-        elapsed=$((elapsed + 2))
     done
     error_log "job $job_id: no monitor line '$*' after ${timeout}s"
     _dump_job_failure_info "$job_id"
@@ -591,13 +550,17 @@ _wait_requeued_started() {
     return 1
 }
 
-# Whether the job's output has a line matching <pattern>, on whichever node has the file.
+# Whether the job's output gets a line with <text> within 10 s, on whichever node has the file: the job
+# writes there only after its monitor has logged the same.
 _job_output_has() {
     local out_file c
     out_file="$(slurm_exec scontrol show job "$1" 2>/dev/null | grep -oE 'StdOut=[^[:space:]]+' | head -1 | cut -d= -f2-)"
     [ -n "$out_file" ] || return 1
-    for c in "$SLURM_CONTROLLER_CONTAINER" $(_slurm_compute_containers); do
-        docker exec "$c" grep -qF -- "$2" "$out_file" 2>/dev/null && return 0
+    for _ in $(seq 10); do
+        for c in "$SLURM_CONTROLLER_CONTAINER" $(_slurm_compute_containers); do
+            docker exec "$c" grep -qF -- "$2" "$out_file" 2>/dev/null && return 0
+        done
+        sleep 1
     done
     return 1
 }
@@ -647,7 +610,7 @@ test_slurm_job() {
 
     info_log "Starting SLURM action sequence: $action_sequence (file=$sbatch_file, dump_wait=${dump_wait_time}s, dump_timeout=${dump_timeout}s)"
 
-    local job_id="" action_id="" submitted=false error=""
+    local job_id="" checkpoint_id="" submitted=false error=""
 
     for action in "${actions[@]}"; do
         case "$action" in
@@ -697,90 +660,43 @@ test_slurm_job() {
             fi
 
             local _host
-            local -a _cedana_logs=()
             _host="$(_get_batch_host "$job_id")"
-            if [ -n "$_host" ]; then
-                mapfile -d '' -t _cedana_logs < <(_slurm_cedana_log_files "$_host")
-                info_log "[DEBUG] SPANK monitor check on $_host for job $job_id:"
-                docker exec "$_host" bash -c "ps -eo pid,ppid,stat,cmd | grep -E '[c]edana-slurm-task monitor --job=${job_id} '" 2>/dev/null || info_log "[DEBUG] No monitor process found"
-                info_log "[DEBUG] slurmd PATH:"
-                docker exec "$_host" bash -c "cat /proc/\$(pgrep -x slurmd | head -1)/environ 2>/dev/null | tr '\0' '\n' | grep ^PATH" 2>/dev/null || info_log "[DEBUG] Could not read slurmd environ"
-                info_log "[DEBUG] SPANK log entries:"
-                # The log paths go in as arguments: users name their own logs
-                docker exec "$_host" bash -c '
-                    for f in "$@"; do
-                        [ -f "$f" ] || continue
-                        echo "--- $f ---"
-                        grep -i "spank\|monitor\|checkpoint request\|checkpoint consumer\|failed to get event stream\|failed to setup checkpoint request consumer\|failed to connect to rabbitmq\|checkpoint failed for job ID\|publishing checkpoint info" "$f" | tail -15
-                    done
-                ' _ "${_cedana_logs[@]}" 2>/dev/null || info_log "[DEBUG] No SPANK/monitor entries in logs"
-            fi
 
-            info_log "Checkpointing SLURM job $job_id via propagator..."
-            local checkpoint_output
-
-            if ! checkpoint_output=$(checkpoint_slurm_job "$job_id"); then
-                error="Checkpoint failed: $checkpoint_output"
+            info_log "Checkpointing SLURM job $job_id through the spoke..."
+            local operation_id
+            operation_id="$(checkpoint_slurm_job "$job_id")" || {
+                error="The spoke did not checkpoint job $job_id"
                 break
-            fi
+            }
+            info_log "Checkpoint operation $operation_id started"
 
-            action_id="$checkpoint_output"
-            validate_action_id "$action_id" ||
+            wait_for_slurm_operation "$operation_id" "$dump_timeout" ||
                 {
-                    error="Invalid action ID: $action_id"
+                    if [ -n "$_host" ]; then
+                        info_log "[DEBUG] per-job monitor journal for job $job_id:"
+                        docker exec "$_host" journalctl -t cedana-slurm-task-monitor --no-pager -o cat 2>/dev/null |
+                            grep -E "job_id=${job_id}( |$)" | tail -40 || true
+                        _capture_runtime_slurm_logs "checkpoint-timeout" "$job_id" "$_host" "$sample_dir" "$relevant_job_ids_csv"
+                    fi
+                    error="Checkpoint operation $operation_id of job $job_id did not succeed"
                     break
                 }
 
-            info_log "Checkpoint request returned action_id=$action_id"
-
-            if [ -n "$_host" ]; then
-                local monitor_alive=true
-                sleep 3
-                info_log "[DEBUG] Monitor status after checkpoint request:"
-                docker exec "$_host" bash -c "ps -eo pid,ppid,stat,cmd | grep -E '[c]edana-slurm-task monitor --job=${job_id} '" 2>/dev/null || {
-                    monitor_alive=false
-                    info_log "[DEBUG] Monitor DIED after checkpoint request"
-                }
-                info_log "[DEBUG] per-job monitor journal for job $job_id:"
-                docker exec "$_host" journalctl -t cedana-slurm-task-monitor --no-pager -o cat 2>/dev/null |
-                    grep -E "job(_id)?=${job_id}( |$)" | tail -40 || true
-                info_log "[DEBUG] cedana-slurm log excerpts scoped to job $job_id:"
-                # Again, as a user's log only exists once something has logged there as them
-                mapfile -d '' -t _cedana_logs < <(_slurm_cedana_log_files "$_host")
-                docker exec "$_host" bash -c '
-                    pattern="$1"
-                    shift
-                    for f in "$@"; do
-                        [ -f "$f" ] || continue
-                        echo "--- $f (job/action scoped) ---"
-                        grep -E "$pattern" "$f" | tail -120 || echo "(no scoped matches)"
-                    done
-                ' _ "jobid=${job_id}\\b|job_id=${job_id}\\b|action_id=${action_id}" "${_cedana_logs[@]}" 2>/dev/null || true
-
-                if [ "$monitor_alive" = false ]; then
-                    _capture_runtime_slurm_logs "monitor-died-after-checkpoint" "$job_id" "$_host" "$sample_dir" "$relevant_job_ids_csv"
-                fi
-            fi
-
-            poll_slurm_action_status "$action_id" "checkpoint" "$dump_timeout" ||
-                {
-                    _capture_runtime_slurm_logs "checkpoint-action-timeout" "$job_id" "$_host" "$sample_dir" "$relevant_job_ids_csv"
-                    error="Checkpoint action $action_id did not complete"
-                    break
-                }
-
-            info_log "Checkpoint complete (action_id: $action_id)"
+            checkpoint_id="$(slurm_operation "$operation_id" | jq -r '.checkpointId // empty')"
+            [ -n "$checkpoint_id" ] || {
+                error="Checkpoint operation $operation_id names no checkpoint"
+                break
+            }
+            info_log "Checkpoint $checkpoint_id of job $job_id complete"
             ;;
 
         RESTORE)
-            [ -z "$action_id" ] && {
-                error="Cannot RESTORE — no checkpoint action ID"
+            [ -z "$checkpoint_id" ] && {
+                error="Cannot RESTORE — no checkpoint"
                 break
             }
 
             local old_job_id="$job_id"
-            local old_job_name=""
-            old_job_name="$(_get_slurm_job_name "$old_job_id")"
 
             info_log "Cancelling job $job_id before restore..."
             cancel_slurm_job "$job_id"
@@ -795,65 +711,31 @@ test_slurm_job() {
                 ' 2>/dev/null || true
             done
 
-            local new_job_id=""
-            local detect_timeout=40
-            local restore_attempt=1
-            local max_restore_attempts=2
-
-            while [ "$restore_attempt" -le "$max_restore_attempts" ]; do
-                [ "$restore_attempt" -gt 1 ] &&
-                    info_log "Retrying restore for job $old_job_id (attempt $restore_attempt/$max_restore_attempts)..."
-
-                info_log "Restoring job from action $action_id..."
-                local restore_output restore_action_id
-                if ! restore_output=$(restore_slurm_job "$action_id" "$SLURM_CLUSTER_ID"); then
-                    error="Restore failed: $restore_output"
+            # SLURM_RESTORE_EXPECT=fallback: a restore that fails, which starts the job fresh
+            if [ "${SLURM_RESTORE_EXPECT:-}" = fallback ]; then
+                break_slurm_checkpoint "$checkpoint_id" || {
+                    error="Could not break checkpoint $checkpoint_id"
                     break
-                fi
-
-                restore_action_id="$restore_output"
-                validate_action_id "$restore_action_id" ||
-                    {
-                        error="Invalid restore action ID: $restore_action_id"
-                        break
-                    }
-
-                info_log "Restore request returned action_id=$restore_action_id"
-
-                info_log "Waiting for restored job to appear..."
-                local elapsed=0
-
-                while [ "$elapsed" -lt "$detect_timeout" ]; do
-                    new_job_id=$(_detect_restored_job_id "$old_job_id" "$old_job_name")
-                    if [ -n "$new_job_id" ]; then
-                        break
-                    fi
-                    sleep 2
-                    elapsed=$((elapsed + 2))
-                done
-
-                if [ -n "$new_job_id" ] && [ "$new_job_id" != "$old_job_id" ]; then
-                    break
-                fi
-
-                if [ "$restore_attempt" -lt "$max_restore_attempts" ]; then
-                    info_log "Restore request accepted but no new job ID appeared for cancelled job $old_job_id"
-                    restore_attempt=$((restore_attempt + 1))
-                    continue
-                fi
-
-                break
-            done
-
-            if [ -n "$new_job_id" ] && [ "$new_job_id" != "$old_job_id" ]; then
-                job_id="$new_job_id"
-                tracked_job_ids+=("$job_id")
-                relevant_job_ids_csv="$(_slurm_relevant_job_ids_csv "${tracked_job_ids[@]}")"
-                info_log "Restored job has new ID: $job_id"
-            else
-                [ -z "$error" ] && error="No new restored job ID detected for cancelled job $old_job_id"
-                break
+                }
             fi
+
+            # The spoke submits the job again, as its user: a new job, which restores once it runs
+            info_log "Restoring job $old_job_id from checkpoint $checkpoint_id..."
+            local restore_op restore_operation_id
+            restore_op="$(restore_slurm_checkpoint "$checkpoint_id")" || {
+                error="The spoke did not restore checkpoint $checkpoint_id"
+                break
+            }
+            restore_operation_id="$(jq -r '.id' <<<"$restore_op")"
+            job_id="$(jq -r '.workloadId // empty' <<<"$restore_op")"
+            [ -n "$job_id" ] && [ "$job_id" != "$old_job_id" ] || {
+                error="Restore operation $restore_operation_id names no new job: $restore_op"
+                job_id="$old_job_id"
+                break
+            }
+            tracked_job_ids+=("$job_id")
+            relevant_job_ids_csv="$(_slurm_relevant_job_ids_csv "${tracked_job_ids[@]}")"
+            info_log "Restore operation $restore_operation_id submitted job $job_id"
 
             wait_for_slurm_job_state "$job_id" "RUNNING" 60 "$sample_dir" "$relevant_job_ids_csv" ||
                 {
@@ -877,6 +759,21 @@ test_slurm_job() {
                     error="Restored job $job_id made no progress after starting"
                     break
                 }
+
+            # The job's wrapper reports how its restore went, through its monitor and its node's helper
+            if [ "${SLURM_RESTORE_EXPECT:-}" = fallback ]; then
+                wait_for_slurm_fallback "$restore_operation_id" 120 ||
+                    {
+                        error="Restore operation $restore_operation_id of job $job_id did not start it fresh"
+                        break
+                    }
+            else
+                wait_for_slurm_operation "$restore_operation_id" 120 ||
+                    {
+                        error="Restore operation $restore_operation_id of job $job_id did not succeed"
+                        break
+                    }
+            fi
             submitted=true
             ;;
 

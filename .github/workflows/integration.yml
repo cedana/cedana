@@ -1,5 +1,5 @@
 name: Integration
-run-name: integration ${{ inputs.id }} ${{ inputs.rev }} attempt ${{ inputs.attempt }}
+run-name: ${{ inputs.id && format('integration {0} {1} attempt {2}', inputs.id, inputs.rev, inputs.attempt) || format('{0}, by hand', inputs.members) }}
 
 # Dispatched by cedana-marshal to test components together (marshal's pkg/integrations):
 #
@@ -9,6 +9,8 @@ run-name: integration ${{ inputs.id }} ${{ inputs.rev }} attempt ${{ inputs.atte
 #     it has this file, so that branch's test workflows run, else on main.
 #   - A release (marshal's release suite): every component at the tag the release pins, the helm chart
 #     at the release PR head, cedana-slurm's alpha built at the release version. Dispatched on main.
+#
+# Run by hand, leave the id out: marshal cancels a run whose name has the id or rev of no group of its own.
 #
 # The tests run cedana-samples' lite image (its workloads) at a cedana-samples member's head commit,
 # else main's.
@@ -22,12 +24,12 @@ on:
     inputs:
       id:
         type: string
-        description: "Group id (a Linear ticket, e.g. CED-2527, or its first PR) or release id"
-        required: true
+        description: "Group id (a Linear ticket, e.g. CED-2527, or its first PR) or release id; none by hand"
+        required: false
       rev:
         type: string
-        description: "Hash of the members' heads, or the release version"
-        required: true
+        description: "Hash of the members' heads, or the release version; none by hand"
+        required: false
       attempt:
         type: string
         description: "Attempt number, for the run name"
@@ -39,7 +41,7 @@ on:
         required: true
       plan:
         type: string
-        description: "Test plan (JSON): full, kubernetes (JSON list of platforms), cloud_kubernetes, propagator, gpu, streamer, slurm, cedana_ref, slurm_ref"
+        description: "Test plan (JSON): full, kubernetes (JSON list of platforms), cloud_kubernetes, gpu, streamer, slurm, cedana_ref, slurm_ref"
         required: true
       versions:
         type: string
@@ -59,7 +61,7 @@ permissions:
 # A new push to a member is a new rev of the same group: it replaces the running one (a release
 # retries under the same id too).
 concurrency:
-  group: integration-${{ inputs.id }}
+  group: integration-${{ inputs.id || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -68,17 +70,17 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       cedana_version: ${{ steps.parse.outputs.cedana_version }}
-      controller_version: ${{ steps.parse.outputs.controller_version }}
       gpu_version: ${{ steps.parse.outputs.gpu_version }}
       criu_version: ${{ steps.parse.outputs.criu_version }}
-      containerd_runtime_version: ${{ steps.parse.outputs.containerd_runtime_version }}
       streamer_version: ${{ steps.parse.outputs.streamer_version }}
       csx_version: ${{ steps.parse.outputs.csx_version }}
       oci_runtime_version: ${{ steps.parse.outputs.oci_runtime_version }}
       propagator_version: ${{ steps.parse.outputs.propagator_version }}
+      ui_version: ${{ steps.parse.outputs.ui_version }}
       helm_chart_version: ${{ steps.parse.outputs.helm_chart_version }}
       slurm_version: ${{ steps.parse.outputs.slurm_version }}
       samples_version: ${{ steps.parse.outputs.samples_version }}
+      slurm_installer_versions: ${{ steps.parse.outputs.slurm_installer_versions }}
     steps:
       - name: Parse
         id: parse
@@ -89,11 +91,21 @@ jobs:
         run: |
           set -euo pipefail
           jq -e 'type == "object"' <<<"$PLAN" >/dev/null || { echo "::error::plan isn't a JSON object"; exit 1; }
+          # Marshal before CED-2382 passes no UI version: it is main's, but for that ticket's own runs
+          VERSIONS=$(jq '.ui_version //= (.cedana_version | if startswith("feature/ced-2382-") then . else "main" end)' <<<"$VERSIONS")
           # Every version is a branch, a tag or "none"; anything else is refused before it reaches a shell.
           jq -r 'to_entries[] | "\(.key)=\(.value)"' <<<"$VERSIONS" | while IFS= read -r kv; do
             [[ "$kv" =~ ^[a-z_]+_version=[A-Za-z0-9._/-]+$ ]] || { echo "::error::invalid version: $kv"; exit 1; }
             echo "$kv" >> "$GITHUB_OUTPUT"
           done
+          # The same versions, as cedana-slurm's install-release.sh takes them
+          {
+            printf 'slurm_installer_versions='
+            jq -r '{VERSION: .slurm_version, CEDANA_VERSION: .cedana_version, CEDANA_PLUGINS_CRIU_VERSION: .criu_version,
+              CEDANA_PLUGINS_GPU_VERSION: .gpu_version, CEDANA_PLUGINS_STREAMER_VERSION: .streamer_version,
+              CEDANA_PROPAGATOR_VERSION: .propagator_version, CEDANA_UI_VERSION: .ui_version}
+              | [to_entries[] | select(.value != null and .value != "none") | "\(.key)=\(.value)"] | join(" ")' <<<"$VERSIONS"
+          } >> "$GITHUB_OUTPUT"
           for ref in "$(jq -r .cedana_ref <<<"$PLAN")" "$(jq -r '.slurm_ref // ""' <<<"$PLAN")"; do
             [[ -z "$ref" || "$ref" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::invalid ref: $ref"; exit 1; }
           done
@@ -116,14 +128,13 @@ jobs:
     with:
       channel: alpha
       cedana_version: ${{ needs.manifest.outputs.cedana_version }}
-      controller_version: ${{ needs.manifest.outputs.controller_version }}
       gpu_version: ${{ needs.manifest.outputs.gpu_version }}
       criu_version: ${{ needs.manifest.outputs.criu_version }}
-      containerd_runtime_version: ${{ needs.manifest.outputs.containerd_runtime_version }}
       streamer_version: ${{ needs.manifest.outputs.streamer_version }}
       csx_version: ${{ needs.manifest.outputs.csx_version }}
       oci_runtime_version: ${{ needs.manifest.outputs.oci_runtime_version }}
       propagator_version: ${{ needs.manifest.outputs.propagator_version }}
+      ui_version: ${{ needs.manifest.outputs.ui_version }}
       helm_chart_version: ${{ needs.manifest.outputs.helm_chart_version }}
       slurm_version: ${{ needs.manifest.outputs.slurm_version }}
       slurm_ref: ${{ fromJSON(inputs.plan).slurm_ref }}
@@ -149,12 +160,12 @@ jobs:
       ref: ${{ fromJSON(inputs.plan).cedana_ref }}
       test_image: ${{ needs.test_image.outputs.image }}
       test_image_cuda: ${{ needs.test_image.outputs.image_cuda }}
-      propagator: ${{ fromJSON(inputs.plan).propagator }}
       kubernetes: ${{ fromJSON(inputs.plan).kubernetes != '' }}
       cloud_kubernetes: ${{ fromJSON(inputs.plan).cloud_kubernetes }}
       slurm: ${{ fromJSON(inputs.plan).slurm }}
       slurm_versions: ${{ needs.download.outputs.slurm_versions }}
       slurm_node_suffix: ${{ needs.download.outputs.slurm_node_suffix }}
+      slurm_installer_versions: ${{ needs.manifest.outputs.slurm_installer_versions }}
       post_summary_slack: ""
 
   kubernetes:
@@ -168,7 +179,6 @@ jobs:
       test_image: ${{ needs.test_image.outputs.image }}
       test_image_cuda: ${{ needs.test_image.outputs.image_cuda }}
       platforms: ${{ fromJSON(inputs.plan).kubernetes }}
-      propagator: ${{ fromJSON(inputs.plan).propagator }}
       post_summary: true # the summary (matrix image, failed tests) marshal posts on the PRs
 
   gpu:
@@ -179,7 +189,6 @@ jobs:
     secrets: inherit
     with:
       ref: ${{ fromJSON(inputs.plan).cedana_ref }}
-      test_image: ${{ needs.test_image.outputs.image }}
       test_image_cuda: ${{ needs.test_image.outputs.image_cuda }}
       post_summary: true # the summary (matrix image, failed tests) marshal posts on the PRs
 
@@ -207,4 +216,5 @@ jobs:
       test_image_cuda: ${{ needs.test_image.outputs.image_cuda }}
       slurm_versions: ${{ needs.download.outputs.slurm_versions }}
       slurm_node_suffix: ${{ needs.download.outputs.slurm_node_suffix }}
+      installer_versions: ${{ needs.manifest.outputs.slurm_installer_versions }}
       post_summary: true # the summary (matrix image, failed tests) marshal posts on the PRs

@@ -42,7 +42,7 @@ var queryCmd = &cobra.Command{
 		ctx := cmd.Context()
 		client, err := client.New(config.Global.Address, config.Global.Protocol)
 		if err != nil {
-			return fmt.Errorf("Error creating client: %v", err)
+			return fmt.Errorf("failed to create client: %v", err)
 		}
 
 		tree, _ := cmd.Flags().GetBool(flags.TreeFlag.Full)
@@ -90,7 +90,7 @@ var queryCmd = &cobra.Command{
 			if inspect {
 				bytes, err := yaml.Marshal(resp.States[0])
 				if err != nil {
-					return fmt.Errorf("Error marshalling job: %v", err)
+					return fmt.Errorf("failed to marshal job: %v", err)
 				}
 				fmt.Println()
 				fmt.Print(string(bytes))

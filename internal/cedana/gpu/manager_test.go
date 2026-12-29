@@ -4,17 +4,27 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
+	"buf.build/gen/go/cedana/cedana-gpu/grpc/go/gpu/gpugrpc"
+	"buf.build/gen/go/cedana/cedana-gpu/protocolbuffers/go/gpu"
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/plugins"
+	"github.com/cedana/cedana/pkg/utils"
 	"github.com/gofrs/flock"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	"google.golang.org/grpc"
 )
 
 type syncer interface {
@@ -195,6 +205,38 @@ func TestPoolSyncSkipsHeldController(t *testing.T) {
 	}
 }
 
+// A daemon that stops ends its jobs, and their controllers with them, when its own context is over already
+func TestDetachAfterShutdown(t *testing.T) {
+	m, _ := newTestPoolManager(t, 0)
+	c := newStaleController(t, &m.controllers)
+
+	cmd := exec.Command("sh", "-c", "trap 'sleep 0.2; touch ended; exit' TERM; echo; while :; do sleep 0.05; done")
+	cmd.Dir = t.TempDir()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+	out.Read(make([]byte, 1)) // the trap is set
+	c.PID, c.ParentPID = uint32(cmd.Process.Pid), uint32(os.Getpid())
+
+	stopped, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := m.Detach(stopped, c.AttachedPID); err != nil {
+		t.Fatal(err)
+	}
+	if m.controllers.Get(c.ID) != nil {
+		t.Fatal("the controller is still in the pool")
+	}
+	if _, err := os.Stat(cmd.Dir + "/ended"); err != nil {
+		t.Error("the controller was killed at once, without the time to end by itself")
+	}
+}
+
 func TestPoolSyncWarnsOnceForHeldController(t *testing.T) {
 	m, _ := newTestPoolManager(t, 0)
 	c := newStaleController(t, &m.controllers)
@@ -256,5 +298,112 @@ func TestPoolSyncLogsCapturedStderr(t *testing.T) {
 				t.Fatal("the stderr log does not carry the captured stderr")
 			}
 		})
+	}
+}
+
+// An installed GPU plugin whose binary is not there
+type installedGPU struct{ plugins.Manager }
+
+func (installedGPU) Get(string) *plugins.Plugin {
+	return &plugins.Plugin{Status: plugins.INSTALLED, Binaries: []plugins.Binary{{Name: "nonexistent", InstallDir: "/nonexistent"}}}
+}
+
+// A node without a GPU passes the GPU check: the helper installs the plugin on every node.
+func TestChecksWithoutGPU(t *testing.T) {
+	saved := NVIDIA_GPUS
+	t.Cleanup(func() { NVIDIA_GPUS = saved })
+	m := &ManagerSimple{plugins: installedGPU{}}
+
+	NVIDIA_GPUS = t.TempDir()
+	if c := m.Checks()[0](t.Context())[0]; len(c.Errors) > 0 || c.Data != "no NVIDIA GPU on this node" {
+		t.Errorf("no GPU: %q %v", c.Data, c.Errors)
+	}
+
+	if err := os.Mkdir(filepath.Join(NVIDIA_GPUS, "0000:00:1e.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if c := m.Checks()[0](t.Context())[0]; len(c.Errors) == 0 {
+		t.Errorf("a GPU node with no controller binary passed: %q", c.Data)
+	}
+}
+
+// saysController answers as a controller does, with what it is told to say
+type saysController struct {
+	gpugrpc.UnimplementedControllerServer
+	info *gpu.InfoResp
+}
+
+func (s saysController) Info(context.Context, *gpu.InfoReq) (*gpu.InfoResp, error) {
+	return s.info, nil
+}
+
+func listenAsController(t *testing.T, id string, uid int, info *gpu.InfoResp) {
+	t.Helper()
+	path := fmt.Sprintf(CONTROLLER_SOCKET_FORMATTER, config.Global.GPU.SockDir, id)
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(path, uid, uid); err != nil {
+		t.Fatal(err)
+	}
+	server := grpc.NewServer()
+	gpugrpc.RegisterControllerServer(server, saysController{info: info})
+	go server.Serve(listener)
+	t.Cleanup(server.Stop)
+}
+
+// Any user can answer on a socket among the controllers'. The PIDs it names must be that user's own: a stale
+// controller is killed, and the process one is attached to is dumped through it.
+func TestSyncTakesOnlyItsUsersPIDs(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	const user = 65534
+	sleep := func(uid uint32) *exec.Cmd {
+		cmd := exec.Command("sleep", "60")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Credential: &syscall.Credential{Uid: uid, Gid: uid}}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+		return cmd
+	}
+	victim, own := sleep(0), sleep(user)
+
+	m, _ := newTestPoolManager(t, 0)
+	listenAsController(t, "kills", user, &gpu.InfoResp{PID: uint32(victim.Process.Pid), AttachedPID: 1 << 30})
+	listenAsController(t, "takes", user, &gpu.InfoResp{PID: uint32(own.Process.Pid), AttachedPID: uint32(victim.Process.Pid)})
+	for range MAX_SYNC_FAILURES + 1 {
+		if err := m.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if m.IsAttached(uint32(victim.Process.Pid)) {
+			t.Error("a user's controller is taken as attached to root's process")
+		}
+	}
+	if !utils.PidRunning(uint32(victim.Process.Pid)) {
+		t.Error("root's process was killed as a user's controller")
+	}
+}
+
+// A controller that another process has terminated, as one with --no-server does its own, is not in the pool
+// for good: its PID can be another job's by then, and a daemon that stops waits for the pool to be empty.
+func TestPoolForgetsTerminatedElsewhere(t *testing.T) {
+	m, _ := newTestPoolManager(t, 0)
+	booking, err := newBooking(filepath.Join(t.TempDir(), "booking"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	booking.Unlock()
+	c := &controller{ID: "gone", Booking: booking, AttachedPID: 1 << 30, Terminated: make(chan int, 1)}
+	m.controllers.Store(c.ID, c)
+	os.Remove(booking.Path())
+
+	if err := m.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if m.IsAttached(c.AttachedPID) || m.stale != 0 {
+		t.Errorf("it is still in the pool (%d stale)", m.stale)
 	}
 }

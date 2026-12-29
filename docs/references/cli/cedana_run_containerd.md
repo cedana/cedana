@@ -36,8 +36,8 @@ cedana run containerd <image|rootfs> [command] [args...] [flags]
   -o, --out string              file to forward stdout/err
       --pid-file string         file to write PID to
       --profiling               enable profiling/show profiling data
-      --profiling-path string   path to write profiling JSON to (if enabled)
-      --protocol string         protocol to use (TCP, UNIX, VSOCK)
+      --profiling-path string   path to write profiling JSON to
+      --protocol string         protocol to use (unix, vsock)
 ```
 
 ### SEE ALSO

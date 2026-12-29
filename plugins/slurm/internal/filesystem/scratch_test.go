@@ -246,8 +246,9 @@ func TestExtractIntoPlantedSymlink(t *testing.T) {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	content := []byte("from the checkpoint")
-	tw.WriteHeader(&tar.Header{Name: ".", Typeflag: tar.TypeDir, Mode: 0o777})
-	tw.WriteHeader(&tar.Header{Name: "results.dat", Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len(content))})
+	uid, gid := os.Getuid(), os.Getgid() // owned by whoever runs the test, so it needs no root
+	tw.WriteHeader(&tar.Header{Name: ".", Typeflag: tar.TypeDir, Mode: 0o777, Uid: uid, Gid: gid})
+	tw.WriteHeader(&tar.Header{Name: "results.dat", Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len(content)), Uid: uid, Gid: gid})
 	tw.Write(content)
 	tw.Close()
 

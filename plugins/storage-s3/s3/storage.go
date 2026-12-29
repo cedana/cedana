@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path"
 	"strings"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	cedana_config "github.com/cedana/cedana/pkg/config"
 	cedana_io "github.com/cedana/cedana/pkg/io"
@@ -21,11 +23,11 @@ type Storage struct {
 
 func NewStorage(ctx context.Context) (cedana_io.Storage, error) {
 	if cedana_config.Global.AWS.Region == "" {
-		log.Warn().Str("storage", "S3").Msg("AWS Region is not set in the configuration")
+		log.Ctx(ctx).Warn().Str("storage", "S3").Msg("AWS Region is not set in the configuration")
 	}
 
 	if cedana_config.Global.AWS.Endpoint != "" {
-		log.Info().Str("storage", "S3").Msgf("Using custom S3 endpoint: %s", cedana_config.Global.AWS.Endpoint)
+		log.Ctx(ctx).Info().Str("storage", "S3").Msgf("Using custom S3 endpoint: %s", cedana_config.Global.AWS.Endpoint)
 	}
 
 	cfg, err := LoadAWSConfig(ctx, cedana_config.Global.AWS)
@@ -49,7 +51,7 @@ func NewStorage(ctx context.Context) (cedana_io.Storage, error) {
 
 func (s *Storage) Open(ctx context.Context, path string) (io.ReadCloser, error) {
 	bucket, key, err := s.sanitizePath(path)
-	log.Debug().Str("bucket", bucket).Str("key", key).Msg("using S3 storage path")
+	log.Ctx(ctx).Debug().Str("bucket", bucket).Str("key", key).Msg("using S3 storage path")
 	if err != nil {
 		return nil, err
 	}
@@ -82,17 +84,29 @@ func (s *Storage) Create(ctx context.Context, path string) (io.WriteCloser, erro
 	return NewFile(ctx, s.client, bucket, key), nil
 }
 
-func (s *Storage) Delete(_ context.Context, path string) error {
-	_, _, err := s.sanitizePath(path)
+// Delete deletes the object at path, and those under it: a streamed checkpoint is a directory.
+func (s *Storage) Delete(ctx context.Context, path string) error {
+	bucket, key, err := s.sanitizePath(path)
 	if err != nil {
 		return err
 	}
-
-	return fmt.Errorf("this operation is currently not supported for s3 storage")
+	names, err := s.ReadDir(ctx, path)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err := s.Delete(ctx, PATH_PREFIX+bucket+"/"+key+"/"+name); err != nil {
+			return err
+		}
+	}
+	if _, err := s.client.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: &bucket, Key: &key}); err != nil {
+		return fmt.Errorf("failed to delete object %s/%s: %w", bucket, key, err)
+	}
+	return nil
 }
 
 func (s *Storage) IsDir(_ context.Context, path string) (bool, error) {
-	_, _, err := s.sanitizePath(path)
+	_, _, err := s.directory(path)
 	if err != nil {
 		return false, err
 	}
@@ -100,19 +114,17 @@ func (s *Storage) IsDir(_ context.Context, path string) (bool, error) {
 	return true, nil // S3 does not support directories in the same way as local filesystems
 }
 
+// ReadDir lists the names directly under path.
 func (s *Storage) ReadDir(ctx context.Context, path string) ([]string, error) {
-	bucket, key, err := s.sanitizePath(path)
+	bucket, prefix, err := s.directory(path)
 	if err != nil {
 		return nil, err
 	}
 
-	if !strings.HasSuffix(key, "/") {
-		key += "/" // Required if bucket is an "S3 directory bucket"
-	}
-
 	query := &s3.ListObjectsV2Input{
-		Bucket: &bucket,
-		Prefix: &key,
+		Bucket:    &bucket,
+		Prefix:    &prefix,
+		Delimiter: aws.String("/"),
 	}
 
 	var list []string
@@ -124,9 +136,12 @@ func (s *Storage) ReadDir(ctx context.Context, path string) ([]string, error) {
 			return nil, fmt.Errorf("failed to list objects in bucket %s: %w", bucket, err)
 		}
 
+		for _, dir := range page.CommonPrefixes {
+			list = append(list, strings.TrimSuffix(strings.TrimPrefix(aws.ToString(dir.Prefix), prefix), "/"))
+		}
 		for _, obj := range page.Contents {
-			if obj.Key != nil {
-				list = append(list, *obj.Key)
+			if name := strings.TrimPrefix(aws.ToString(obj.Key), prefix); name != "" { // not the directory's own marker
+				list = append(list, name)
 			}
 		}
 	}
@@ -150,25 +165,27 @@ func (s *Storage) ReadPath(ctx context.Context, path string) (string, func() err
 // Helpers //
 /////////////
 
-func (s *Storage) sanitizePath(path string) (bucket string, key string, err error) {
-	if !strings.HasPrefix(path, PATH_PREFIX) {
+// directory is the bucket and the prefix of what is in a directory, which may be the whole bucket.
+func (s *Storage) directory(path string) (bucket string, prefix string, err error) {
+	if bucket, ok := strings.CutPrefix(strings.TrimRight(path, "/"), PATH_PREFIX); ok && bucket != "" && !strings.Contains(bucket, "/") {
+		return bucket, "", nil
+	}
+	bucket, key, err := s.sanitizePath(path)
+	return bucket, key + "/", err // an S3 directory bucket takes only a prefix that ends so
+}
+
+// sanitizePath is the bucket and the key of an object. Slashes that a checkpoint directory was given
+// after it, or twice, are not in the key: whoever lists the directory looks the object up without them.
+func (s *Storage) sanitizePath(p string) (bucket string, key string, err error) {
+	if !strings.HasPrefix(p, PATH_PREFIX) {
 		return "", "", fmt.Errorf("path must start with %s", PATH_PREFIX)
 	}
 
-	path = strings.TrimPrefix(path, PATH_PREFIX)
-	path = strings.TrimPrefix(path, "/")
-
-	if path == "" {
-		return "", "", fmt.Errorf("path cannot be empty")
-	}
-
-	parts := strings.SplitN(path, "/", 2)
-	if len(parts) < 2 {
+	bucket, key, _ = strings.Cut(strings.TrimPrefix(strings.TrimPrefix(p, PATH_PREFIX), "/"), "/")
+	key = strings.TrimPrefix(path.Clean("/"+key), "/")
+	if bucket == "" || key == "" {
 		return "", "", fmt.Errorf("path must be of the form %s<bucket>/<key>", PATH_PREFIX)
 	}
 
-	bucket = parts[0]
-	key = parts[1]
-
-	return bucket, key, err
+	return bucket, key, nil
 }

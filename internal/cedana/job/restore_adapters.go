@@ -2,7 +2,6 @@ package job
 
 import (
 	"context"
-	"fmt"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
@@ -30,8 +29,7 @@ func ManageRestore(jobs Manager) types.Adapter[types.Restore] {
 					jid = namegen.GetName(1)
 					req.Details.JID = proto.String(jid)
 
-					job, err = jobs.New(jid, req.Type)
-					if err != nil {
+					if _, err = jobs.New(jid, req.Type); err != nil {
 						return nil, status.Errorf(codes.Internal, "failed to create new job: %v", err)
 					}
 				} else {
@@ -45,7 +43,7 @@ func ManageRestore(jobs Manager) types.Adapter[types.Restore] {
 			}
 
 			if job.IsRunning() {
-				return nil, status.Errorf(codes.FailedPrecondition, "job %s is already running", jid)
+				return nil, status.Errorf(codes.FailedPrecondition, "job %s is already running (PID %d, status: %s)", jid, job.GetPID(), job.Status())
 			}
 
 			// Fill in restore request details based on saved job info
@@ -57,7 +55,14 @@ func ManageRestore(jobs Manager) types.Adapter[types.Restore] {
 					req.Log = job.GetLog() // Use the same log file as it was before dump
 				}
 				if req.Log == "" {
-					req.Log = fmt.Sprintf(DEFAULT_LOG_PATH_FORMATTER, job.JID)
+					uid, gid := req.UID, req.GID
+					// A process that was not started here may be a user's
+					if state := job.GetState(); req.Type == "process" && len(state.GetUIDs()) > 0 && len(state.GetGIDs()) > 0 {
+						uid, gid = state.GetUIDs()[0], state.GetGIDs()[0]
+					}
+					if req.Log, err = createLog(job.JID, uid, gid); err != nil {
+						return nil, status.Errorf(codes.Internal, "failed to create the job's log: %v", err)
+					}
 				}
 			}
 
@@ -102,6 +107,7 @@ func ManageRestore(jobs Manager) types.Adapter[types.Restore] {
 				cancel()
 				return nil, status.Errorf(codes.Internal, "failed to manage restored job: %v", err)
 			}
+			go func() { <-jobs.Done(jid); cancel() }() // once the job and its cleanup are done
 
 			return code, nil
 		}

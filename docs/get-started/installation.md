@@ -24,33 +24,45 @@ yum install -y libnet-devel protobuf-c-devel libnl3-devel libbsd-devel libcap-de
 Cedana is supported on both linux/amd64 and linux/arm64 platforms.
 {% endhint %}
 
-Using public installer:
+On Kubernetes the [Helm chart](https://github.com/cedana/cedana-helm-charts) installs the daemon on every node. For a machine of its own with the UI and an API, see [a single machine as a cluster](#a-single-machine-as-a-cluster).
+
+To use `cedana` by itself on a machine:
 
 ```sh
-curl -fsSL https://github.com/cedana/cedana/releases/latest/download/install-release.sh | sudo -E bash
+curl -fsSL https://cloud.cedana.ai/install/cedana | sudo bash
 ```
 
-Using authenticated installer (see [Authentication](authentication.md)):
+It puts `cedana` in `/usr/local/bin`. The binary is also in the [releases](https://github.com/cedana/cedana/releases). Then log the machine in, with the address of your organization's Cedana UI, and install the [plugins](plugins.md) you need:
 
 ```sh
-export CEDANA_URL=https://myorg.cedana.ai/v1
-export CEDANA_AUTH_TOKEN=your_auth_token
-
-curl -fsSL "${CEDANA_URL}/install?version=latest" -H "Authorization: Bearer ${CEDANA_AUTH_TOKEN}" | sudo -E bash
+sudo cedana login acme.cedana.ai
+sudo cedana plugin install criu runc
 ```
 
-Or, to install an alpha version:
+You log in once. See [authentication](authentication.md#cedana-by-itself), also for machines where nobody can approve a login.
+
+## A single machine as a cluster
+
+A single machine can be a Cedana cluster of one node, with the same API and UI as a Kubernetes or SLURM cluster. Get a token for it in the Cedana UI ("Add a cluster"), then:
 
 ```sh
-export CEDANA_URL=https://myorg.cedana.ai/v1
-export CEDANA_AUTH_TOKEN=your_auth_token
-
-curl -fsSL "${CEDANA_URL}/install?build=alpha&version=main" -H "Authorization: Bearer ${CEDANA_AUTH_TOKEN}" | sudo -E bash
+curl -fsSL https://cloud.cedana.ai/install/machine | sudo CEDANA_ENROLLMENT_TOKEN=<token> bash
 ```
 
-{% hint style="info" %}
-You can also find the latest binaries at [releases](https://github.com/cedana/cedana/releases). Ensure `/usr/local/bin` is in your `PATH`.
-{% endhint %}
+The installer runs the machine's spoke (`cedana-spoke --platform=machine`), which enrolls the machine with Cedana Cloud (`https://cloud.cedana.ai`, or `CEDANA_CLOUD_URL`), then installs Cedana and its plugins (`CEDANA_PLUGINS`, `criu` by default) through it, the helper (`cedana machine helper`) and the daemon, each as a systemd service. Checkpoints go to the daemon's checkpoint directory (`/tmp` unless you [configure](configuration.md) another), or to `CEDANA_CHECKPOINT_DIR`, whose plugin is installed with it. Run the command again, without the token, to upgrade: it keeps these settings and plugins. It restarts the daemon, which ends the jobs it runs, so checkpoint them first. Your organization reaches the machine through its gateway unless `CEDANA_REMOTE_CONTROL=false`.
+
+The machine's workloads are the daemon's jobs, started with `cedana run` or `cedana manage` (see [managed process/container](../guides/managed.md)); each belongs to the user its process runs as. The daemon takes commands from root only, and `sudo cedana run` runs the job as root: for a job of your own, start the program yourself and hand it over with `sudo cedana manage process <PID>`. A job writes its output to its log, which `sudo cedana ps` shows; one that was handed over does so once restored. Through the spoke you checkpoint a running job and restore a stopped one in place, and checkpoint policies act on them at an interval or in a maintenance window. A machine is never preempted, so a policy's preemption trigger does nothing on it.
+
+The UI is served on the machine's loopback. Reach it with `ssh -L 3000:localhost:3000 <machine>`, open `http://localhost:3000`, and sign in with the token `cedana machine session` prints (see [authentication](authentication.md#a-single-machine)).
+
+To uninstall, stop the services and deregister the machine. Cedana Cloud keeps its usage, and the same token enrolls it again later as long as `/var/lib/cedana-spoke` is still there: it holds the machine's cluster id, and Cedana Cloud refuses the token from another one. Pass `--cloud=$CEDANA_CLOUD_URL` if you installed with one.
+
+```sh
+sudo systemctl disable --now cedana-machine-helper cedana cedana-spoke
+sudo cedana-spoke deregister --platform=machine --enrollment-token-file=/etc/cedana/enrollment-token
+```
+
+To remove the machine's identity and history for good, also delete `/var/lib/cedana-spoke` and `/etc/cedana`. Installing it again then needs a new enrollment token.
 
 ## Build from source
 
@@ -75,7 +87,7 @@ Try `make help` to see all available targets.
 ## Install CRIU
 
 {% hint style="success" %}
-To install a plugin from the online registry, you need to be [authenticated](authentication.md). See [plugins](plugins.md) for more information.
+Log in first with `sudo cedana login` (see [above](#download-latest-release)). In a cluster there is no need: a SLURM node reaches the registry through the spoke, and on Kubernetes the chart installs plugins itself. See [plugins](plugins.md) for more information.
 {% endhint %}
 
 A modified version of CRIU is shipped as a plugin for Cedana, so you don't need to install it separately. You can simply do:
@@ -84,7 +96,7 @@ A modified version of CRIU is shipped as a plugin for Cedana, so you don't need 
 sudo cedana plugin install criu
 ```
 
-This version of CRIU is not a requirement for Cedana, but it is recommended for certain features, such as [checkpoint/restore streamer](../guides/streamer.md).
+This version of CRIU is recommended, and some features need it, such as the [checkpoint/restore streamer](../guides/streamer.md). Without it, Cedana uses the `criu` in your `PATH`, 3.0 or newer.
 
 {% hint style="info" %}
 To install CRIU independently, see the [CRIU installation guide](https://criu.org/Installation).

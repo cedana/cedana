@@ -2,10 +2,14 @@ package cmd
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,27 +19,24 @@ import (
 
 	"github.com/cedana/cedana/pkg/client"
 	"github.com/cedana/cedana/pkg/config"
+	"github.com/cedana/cedana/pkg/door"
+	"github.com/cedana/cedana/pkg/helper"
 	"github.com/cedana/cedana/pkg/metrics"
 	"github.com/cedana/cedana/pkg/script"
 	"github.com/cedana/cedana/pkg/version"
-	"github.com/cedana/cedana/plugins/k8s/internal/eventstream"
+	k8s_helper "github.com/cedana/cedana/plugins/k8s/internal/helper"
 	k8scripts "github.com/cedana/cedana/plugins/k8s/scripts"
 	"github.com/cedana/cedana/scripts"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
-
-	propagatorsdk "github.com/cedana/cedana-propagator-sdk/go"
 )
 
 const DAEMON_LOG_PATH = "/host/var/log/cedana-daemon.log"
 
 var containerdAddress = "/run/containerd/containerd.sock"
 
-var (
-	cedana     *client.Client
-	propagator *propagatorsdk.ApiClient
-)
+var cedana *client.Client
 
 func init() {
 	HelperCmd.AddCommand(setupCmd)
@@ -64,6 +65,20 @@ var setupCmd = &cobra.Command{
 			cancel()
 			wg.Wait()
 		}()
+
+		var away bool   // the spoke did not answer in time, so setup keeps the plugins that are here
+		var again error // why the helper ends for Kubernetes to start it again
+		if config.Global.K8s.Spoke != "" {
+			var server *http.Server
+			server, away, err = serveDoor(ctx)
+			if err != nil {
+				return fmt.Errorf("serve the spoke's door on the node: %w", err)
+			}
+			defer server.Close()
+			if err := k8s_helper.KeepSpokeCA(ctx, config.Global.K8s.SpokeCA); err != nil {
+				return fmt.Errorf("keep the spoke's CA certificate on the node: %w", err)
+			}
+		}
 
 		if config.Global.Metrics {
 			metrics.Init(ctx, wg, "cedana-helper", version.Version)
@@ -104,12 +119,113 @@ var setupCmd = &cobra.Command{
 		}
 		defer cedana.Close()
 
-		propagator = propagatorsdk.NewClient(config.Global.Connection.URL, config.Global.Connection.AuthToken)
+		if away {
+			go func() {
+				if awaitSpoke(ctx, 30*time.Second) {
+					again = errors.New("the spoke answers now: starting over, to install this node's plugins from it")
+					cancel()
+				}
+			}()
+		}
 
 		runHelper(ctx)
 
-		return nil
+		return again
 	},
+}
+
+// awaitSpoke returns true once the spoke lists its registry, false when ctx ends first.
+func awaitSpoke(ctx context.Context, every time.Duration) bool {
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(every):
+		}
+		if _, reason := askSpoke(ctx); reason == "" {
+			return true
+		}
+	}
+}
+
+// serveDoor serves the spoke's door on the node (see helper.Door), where what setup installs and
+// starts on the host looks for it. Returns once the spoke answers through it, as setup needs the door, or
+// has been away for SPOKE_WAIT.
+func serveDoor(ctx context.Context) (server *http.Server, away bool, err error) {
+	host, _, err := net.SplitHostPort(config.Global.K8s.Spoke)
+	if err != nil {
+		return nil, false, err
+	}
+	config.Global.Door = k8s_helper.HOST_ROOT + config.Global.Door // the host's, as this container sees it
+	listener, err := door.Listen(config.Global.Door)
+	if err != nil {
+		return nil, false, err
+	}
+	server = &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: helper.Door(net.JoinHostPort(host, config.Global.K8s.SpokeDoorPort), config.Global.K8s.SpokeCA, k8s_helper.PodToken, nil)}
+	go server.Serve(listener)
+
+	// The spoke's CA reaches a new helper's volume a minute or two after it starts
+	for {
+		if _, err := os.Stat(config.Global.K8s.SpokeCA); err == nil {
+			break
+		}
+		log.Info().Str("path", config.Global.K8s.SpokeCA).Msg("waiting for the spoke's CA certificate")
+		select {
+		case <-ctx.Done():
+			server.Close()
+			return nil, false, ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+	}
+
+	// A spoke restarting with the helper (an install or upgrade), or still enrolling its cluster,
+	// would leave setup without the registry, keeping the plugins the node has. Past SPOKE_WAIT,
+	// or once the spoke says it has no registry to offer, setup goes on with those.
+	for deadline := time.Now().Add(SPOKE_WAIT); ; {
+		wait, reason := askSpoke(ctx)
+		if !wait || time.Now().After(deadline) {
+			if reason != "" {
+				log.Warn().Str("reason", reason).Msg("no registry from the spoke: installing what this node and the spoke have")
+			}
+			away = wait
+			break
+		}
+		log.Info().Str("reason", reason).Msg("waiting for the spoke to answer")
+		select {
+		case <-ctx.Done():
+			server.Close()
+			return nil, false, ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+	}
+	return server, away, nil
+}
+
+// How long setup waits for the spoke before installing without its registry.
+const SPOKE_WAIT = 5 * time.Minute
+
+// askSpoke asks the spoke for a registry listing through the door. wait is whether asking again soon
+// may go better: the door can't reach the spoke (502), or the spoke says when to (Retry-After: its
+// cluster is being enrolled). reason is why there is no listing, empty when there is one.
+func askSpoke(ctx context.Context) (wait bool, reason string) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, door.URL+"/v1/registry/binaries", nil)
+	if err != nil {
+		return false, err.Error()
+	}
+	resp, err := (&http.Client{Transport: door.Transport, Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return true, err.Error()
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		return false, ""
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	reason = strings.TrimSpace(string(body))
+	if resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusGatewayTimeout {
+		return true, cmp.Or(reason, "the spoke is not reached")
+	}
+	return resp.Header.Get("Retry-After") != "", cmp.Or(reason, resp.Status)
 }
 
 // prepareHostPodIdentityEnvironment translates the projected token's
@@ -159,20 +275,8 @@ var destroyCmd = &cobra.Command{
 	Use:   "destroy",
 	Short: "Destroy and cleanup cedana on host",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		ctx, cancel := context.WithCancel(cmd.Context())
-		wg := &sync.WaitGroup{}
-
-		defer func() {
-			cancel()
-			wg.Wait()
-		}()
-
-		if config.Global.Metrics {
-			metrics.Init(ctx, wg, "cedana-helper", version.Version)
-		}
-
 		err := script.Run(
-			log.With().Str("operation", "destroy").Logger().Level(zerolog.DebugLevel).WithContext(ctx),
+			log.With().Str("operation", "destroy").Logger().Level(zerolog.DebugLevel).WithContext(cmd.Context()),
 			script.Chroot("/host", scripts.ResetService),
 			k8scripts.Uninstall,
 		)
@@ -185,31 +289,21 @@ var destroyCmd = &cobra.Command{
 	},
 }
 
-// Backoff bounds for reconnecting to the event stream. A connection that stayed
-// up for EVENT_STREAM_HEALTHY_AFTER is considered healthy, so the backoff resets.
-const (
-	EVENT_STREAM_MIN_BACKOFF   = 1 * time.Second
-	EVENT_STREAM_MAX_BACKOFF   = 2 * time.Minute
-	EVENT_STREAM_HEALTHY_AFTER = 5 * time.Minute
-)
-
 // runHelper blocks until ctx is done, then stops the daemon on the host.
-// Event stream and log tailing failures are retried, never fatal: the helper
+// Spoke connection and log tailing failures are retried, never fatal: the helper
 // exiting would restart the pod, which re-runs setup and stops the daemon on
-// every restart, taking down cedana on the node for something only the
-// checkpoint/restore control plane depends on.
+// every restart, taking down cedana on the node for something only requests
+// through the spoke depend on.
 func runHelper(ctx context.Context) {
-	log.Info().Str("URL", config.Global.Connection.URL).Msgf("starting helper")
+	log.Info().Str("spoke", config.Global.K8s.Spoke).Msgf("starting helper")
 
 	wg := &sync.WaitGroup{}
-	wg.Go(func() { superviseEventStream(ctx) })
+	wg.Go(func() { superviseHelper(ctx) })
 	wg.Go(func() { tailDaemonLogs(ctx) })
 
 	<-ctx.Done()
 	log.Info().Err(ctx.Err()).Msg("stopping daemon")
 
-	// Stop the daemon before waiting on the event stream, which may be stuck
-	// dialing rabbitmq (not cancellable) for up to the dial timeout.
 	err := script.Run(context.WithoutCancel(ctx), script.Chroot("/host", scripts.ResetService))
 	if err != nil {
 		log.Error().Err(err).Msg("error stopping daemon")
@@ -218,78 +312,19 @@ func runHelper(ctx context.Context) {
 	wg.Wait()
 }
 
-// superviseEventStream keeps the event stream running until ctx is done,
-// reconnecting with exponential backoff whenever it fails.
-func superviseEventStream(ctx context.Context) {
-	backoff := EVENT_STREAM_MIN_BACKOFF
-	for {
-		started := time.Now()
-		err := runEventStream(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		if time.Since(started) >= EVENT_STREAM_HEALTHY_AFTER {
-			backoff = EVENT_STREAM_MIN_BACKOFF
-		}
-		// Retries are expected while the broker blips; only a stream that has been
-		// down long enough to reach the backoff cap is worth alerting on.
-		event := log.Warn()
-		if backoff == EVENT_STREAM_MAX_BACKOFF {
-			event = log.Error()
-		}
-		event.Err(err).Dur("retry_in", backoff).Msg("event stream stopped, reconnecting")
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
-		}
-		backoff = min(backoff*2, EVENT_STREAM_MAX_BACKOFF)
+// superviseHelper keeps this node connected to its cluster's spoke until ctx is done.
+func superviseHelper(ctx context.Context) {
+	if config.Global.K8s.Spoke == "" {
+		log.Warn().Msg("no spoke configured (k8s.spoke): this node takes no checkpoint requests")
+		return
 	}
-}
-
-// runEventStream connects to the event stream and serves it until ctx is done
-// or a publisher/consumer fails.
-func runEventStream(ctx context.Context) error {
-	if config.Global.K8s.Transport == "poll" {
-		log.Debug().Msg("polling for checkpoint requests")
-		return eventstream.Poll(ctx, cedana, propagator, containerdAddress)
-	}
-	stream, err := eventstream.New(ctx, cedana, propagator, containerdAddress)
+	h, err := k8s_helper.New(cedana, containerdAddress)
 	if err != nil {
-		return err
+		log.Error().Err(err).Msg("this node's name is not known: it takes no checkpoint requests")
+		return
 	}
-	defer func() {
-		if err := stream.Close(); err != nil {
-			log.Error().Err(err).Msg("failed to close checkpoint event stream")
-		}
-	}()
-
-	log.Debug().Msg("listening on event stream for checkpoint requests")
-	err = stream.StartCheckpointsPublisher(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to setup checkpoint publisher: %w", err)
-	}
-	consumerErr := make(chan error, 2)
-	go func() {
-		consumerErr <- stream.StartCheckpointsConsumer(ctx)
-	}()
-	if config.Global.Connection.ClusterID != "" {
-		go func() {
-			consumerErr <- stream.StartFilesConsumer(ctx)
-		}()
-	} else {
-		log.Warn().Msg("cluster id not configured, checkpoint file and delete requests will not be served")
-	}
-
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case err := <-consumerErr:
-		if err == nil {
-			err = fmt.Errorf("consumer closed")
-		}
-		return fmt.Errorf("rabbitmq consumers stopped: %w", err)
-	}
+	go h.Restores(ctx)
+	h.Supervise(ctx, config.Global.K8s.Spoke, config.Global.K8s.SpokeCA)
 }
 
 // tailDaemonLogs prints the daemon's logs until ctx is done, reopening the

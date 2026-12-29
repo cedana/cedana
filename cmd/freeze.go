@@ -10,7 +10,6 @@ import (
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/keys"
-	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"google.golang.org/protobuf/proto"
@@ -63,7 +62,7 @@ var freezeCmd = &cobra.Command{
 
 		client, err := client.New(config.Global.Address, config.Global.Protocol)
 		if err != nil {
-			return fmt.Errorf("Error creating client: %v", err)
+			return fmt.Errorf("failed to create client: %v", err)
 		}
 
 		ctx = context.WithValue(ctx, keys.CLIENT_CONTEXT_KEY, client)
@@ -96,12 +95,7 @@ var freezeCmd = &cobra.Command{
 			return err
 		}
 
-		if config.Global.Profiling.Enabled && data != nil {
-			profiling.Print(data, features.Theme())
-			if config.Global.Profiling.Path != "" {
-				profiling.WriteJSON(config.Global.Profiling.Path, data)
-			}
-		}
+		showProfiling(data)
 
 		for _, message := range resp.GetMessages() {
 			fmt.Println(message)

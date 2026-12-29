@@ -8,10 +8,12 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
 	criu_client "github.com/cedana/cedana/pkg/criu"
+	"github.com/cedana/cedana/pkg/profiling"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/plugins/slurm/internal/namespaces"
 	"github.com/cedana/cedana/plugins/slurm/pkg/utils"
@@ -76,7 +78,7 @@ func DumpPrivateMounts(next types.Dump) types.Dump {
 		var total uint64
 
 		for _, m := range private {
-			log.Debug().Str("mountpoint", m.Mountpoint).Str("root", m.Root).Msg("private mount of the job")
+			log.Ctx(ctx).Debug().Str("mountpoint", m.Mountpoint).Str("root", m.Root).Msg("private mount of the job")
 
 			size, err := contentSize(pathInJob(pid, m.Mountpoint), skip)
 			if err != nil {
@@ -113,10 +115,12 @@ func DumpPrivateMounts(next types.Dump) types.Dump {
 		// Post-dump the job is still frozen, so what's archived is what the images hold.
 		// Callbacks run in reverse order of registration, so this is before any compression/upload of the dump.
 		opts.CRIUCallback.Include(&criu_client.NotifyCallback{
-			PostDumpFunc: func(ctx context.Context, _ *criu_proto.CriuOpts) error {
+			PostDumpFunc: func(ctx context.Context, _ *criu_proto.CriuOpts) (err error) {
 				left := max // the job was still running when checked above
+				start := time.Now()
+				defer func() { profiling.AddStep(ctx, "job files dump", start, int64(max-left), err) }()
 				for _, m := range mounts {
-					log.Debug().Str("mountpoint", m.Mountpoint).Str("archive", m.Archive).Msg("dumping private mount")
+					log.Ctx(ctx).Debug().Str("mountpoint", m.Mountpoint).Str("archive", m.Archive).Msg("dumping private mount")
 					written, err := archiveToDump(dumpFs, m.Archive, pathInJob(pid, m.Mountpoint), left, skip)
 					if err != nil {
 						return fmt.Errorf("failed to dump private mount %s: %w", m.Mountpoint, err)

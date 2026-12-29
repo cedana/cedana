@@ -25,17 +25,17 @@ func FillMissingRestoreDefaults(next types.Restore) types.Restore {
 		if req.GetDetails().GetPodman().GetImage() == "" {
 			file, err := opts.DumpFs.Open(podman_keys.DUMP_IMAGE_NAME_KEY)
 			if err != nil {
-				log.Warn().Err(err).Msg("could not open image name file from dump")
+				log.Ctx(ctx).Warn().Err(err).Msg("could not open image name file from dump")
 				return next(ctx, opts, resp, req)
 			}
 			defer file.Close()
 			name, err := io.ReadAll(file)
 			if err != nil {
-				log.Warn().Err(err).Msg("could not read image name from dump")
+				log.Ctx(ctx).Warn().Err(err).Msg("could not read image name from dump")
 				return next(ctx, opts, resp, req)
 			}
 			req.Details.Podman.Image = string(name)
-			log.Debug().Str("image", string(name)).Msg("using image name from dump")
+			log.Ctx(ctx).Debug().Str("image", string(name)).Msg("using image name from dump")
 		}
 
 		return next(ctx, opts, resp, req)

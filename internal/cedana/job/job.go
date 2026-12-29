@@ -180,20 +180,11 @@ func (j *Job) Status() string {
 	return j.proto.GetState().GetStatus()
 }
 
-func (j *Job) GPUEnabled() bool {
-	j.RLock()
-	defer j.RUnlock()
-	return j.proto.GetState().GetGPUEnabled()
-}
-
-func (j *Job) SetGPUEnabled(enabled bool) {
+// follow gives the job's state to the follower, and returns whether it changed it
+func (j *Job) follow(follower Follower) bool {
 	j.Lock()
 	defer j.Unlock()
-	if j.proto.State == nil {
-		j.proto.State = &daemon.ProcessState{}
-	}
-
-	j.proto.State.GPUEnabled = enabled
+	return follower.Synced(j.proto.State)
 }
 
 ///////////////

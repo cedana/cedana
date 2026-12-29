@@ -58,8 +58,10 @@ on:
         default: false
 
 env:
-  CEDANA_URL: ${{ vars.CEDANA_URL }}
-  CEDANA_AUTH_TOKEN: ${{ secrets.CEDANA_AUTH_TOKEN }}
+  CEDANA_CLOUD_URL: ${{ vars.CEDANA_CLOUD_URL }}
+  CEDANA_CLOUD_TOKEN_URL: ${{ vars.CEDANA_CLOUD_TOKEN_URL }}
+  CEDANA_CLOUD_CLIENT_ID: ${{ secrets.CEDANA_CLOUD_CLIENT_ID }}
+  CEDANA_CLOUD_CLIENT_SECRET: ${{ secrets.CEDANA_CLOUD_CLIENT_SECRET }}
   CEDANA_LOG_LEVEL: debug
   AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
   AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
@@ -147,7 +149,7 @@ jobs:
           GPU: ${{ matrix.compute == 'CUDA' && 'true' || 'false' }}
         run: |
           make install
-          sudo -E cedana plugin install runc containerd crio criu storage/cedana storage/s3 storage/gcs
+          sudo -E cedana plugin install runc containerd crio criu storage/cedana storage/s3
           sudo -E cedana plugin install streamer  # automatically installs the downloaded binary if available instead
           if [ "$GPU" = "true" ]; then
             sudo -E cedana plugin install gpu # automatically installs the downloaded binary if available instead

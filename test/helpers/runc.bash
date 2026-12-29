@@ -2,7 +2,8 @@
 
 # This is a helper file assumes its users are in the same directory as the Makefile
 
-export ROOTFS_URL="https://dl-cdn.alpinelinux.org/alpine/v3.10/releases/$(uname -m)/alpine-minirootfs-3.10.1-$(uname -m).tar.gz"
+ROOTFS_URL="https://dl-cdn.alpinelinux.org/alpine/v3.10/releases/$(uname -m)/alpine-minirootfs-3.10.1-$(uname -m).tar.gz"
+export ROOTFS_URL
 export ROOTFS_CUDA_IMAGE="cedana/cedana-test:cuda"
 
 ROOTFS="/tmp/_rootfs"
@@ -74,13 +75,15 @@ create_workload_bundle() {
     local arg="$2"
     local arg2="$3"
     local workload_path="$WORKLOADS/$workload"
-    local workload_name=$(basename "$workload_path")
+    local workload_name
+    workload_name=$(basename "$workload_path")
 
     if [ ! -f "$ROOTFS/$workload_name" ]; then
         cp "$workload_path" "$ROOTFS"
     fi
 
-    local bundle=$(mktemp -d)
+    local bundle
+    bundle=$(mktemp -d)
 
     cp "$BUNDLE"/config.json "$bundle"
 
@@ -105,46 +108,17 @@ create_workload_bundle_cuda() {
     local arg="$2"
     local arg2="$3"
     local workload_path="$WORKLOADS/$workload"
-    local workload_name=$(basename "$workload_path")
+    local workload_name
+    workload_name=$(basename "$workload_path")
 
     if [ ! -f "$ROOTFS_CUDA/$workload_name" ]; then
         cp "$workload_path" "$ROOTFS_CUDA"
     fi
 
-    local bundle=$(mktemp -d)
+    local bundle
+    bundle=$(mktemp -d)
 
     cp "$BUNDLE_CUDA"/config.json "$bundle"
-
-    local config="$bundle"/config.json
-    if [ -n "$arg" ] && [ -n "$arg2" ]; then
-        args="[\"/$workload_name\",\"$arg\",\"$arg2\"]"
-    elif [ -n "$arg" ]; then
-        args="[\"/$workload_name\",\"$arg\"]"
-    else
-        args="[\"/$workload_name\"]"
-    fi
-
-    # add args as an singleton array of strings
-    jq ".process.args = $args" "$config" > "$config".tmp
-    mv "$config".tmp "$config"
-
-    echo "$bundle"
-}
-
-create_samples_workload_bundle() {
-    local workload="$1"
-    local arg="$2"
-    local arg2="$3"
-    local workload_path="/cedana-samples/$workload"
-    local workload_name=$(basename "$workload_path")
-
-    if [ ! -f "$ROOTFS/$workload_name" ]; then
-        cp "$workload_path" "$ROOTFS"
-    fi
-
-    local bundle=$(mktemp -d)
-
-    cp "$BUNDLE"/config.json "$bundle"
 
     local config="$bundle"/config.json
     if [ -n "$arg" ] && [ -n "$arg2" ]; then
@@ -167,13 +141,15 @@ create_samples_workload_bundle_cuda() {
     local arg="$2"
     local arg2="$3"
     local workload_path="/cedana-samples/$workload"
-    local workload_name=$(basename "$workload_path")
+    local workload_name
+    workload_name=$(basename "$workload_path")
 
     if [ ! -f "$ROOTFS_CUDA/$workload_name" ]; then
         cp "$workload_path" "$ROOTFS_CUDA"
     fi
 
-    local bundle=$(mktemp -d)
+    local bundle
+    bundle=$(mktemp -d)
 
     cp "$BUNDLE_CUDA"/config.json "$bundle"
 
@@ -198,7 +174,8 @@ create_cmd_bundle() {
     local arg="$2"
     local arg2="$3"
 
-    local bundle=$(mktemp -d)
+    local bundle
+    bundle=$(mktemp -d)
 
     cp "$BUNDLE"/config.json "$bundle"
 
@@ -223,7 +200,8 @@ create_cmd_bundle_cuda() {
     local arg="$2"
     local arg2="$3"
 
-    local bundle=$(mktemp -d)
+    local bundle
+    bundle=$(mktemp -d)
 
     cp "$BUNDLE_CUDA"/config.json "$bundle"
 
@@ -282,11 +260,6 @@ add_env_var() {
 container_status() {
     local cid="$1"
     runc list | awk -v id="$cid" 'NR>1 && $1==id {print $3}'
-}
-
-container_pid() {
-    local cid="$1"
-    runc list | awk -v id="$cid" 'NR>1 && $1==id {print $2}'
 }
 
 wait_for_container_status() {

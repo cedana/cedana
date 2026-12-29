@@ -2,15 +2,20 @@ package io
 
 import (
 	"bytes"
+	"crypto/rand"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 )
 
 func TestListTarAndOpenTarEntry(t *testing.T) {
-	for _, compression := range []string{"tar", "gzip", "lz4", "zlib"} {
+	for _, compression := range []string{"tar", "gzip", "lz4", "zlib", "tar fuse", "gzip fuse", "lz4 fuse", "zlib fuse"} {
 		t.Run(compression, func(t *testing.T) {
+			compression, _, isFuse := strings.Cut(compression, " ")
 			src := t.TempDir()
 			small := []byte("hello")
 			large := bytes.Repeat([]byte("x"), 4096)
@@ -22,7 +27,7 @@ func TestListTarAndOpenTarEntry(t *testing.T) {
 			}
 
 			var tarball bytes.Buffer
-			if err := Tar(src, &tarball, compression, false); err != nil {
+			if err := Tar(src, &tarball, compression, isFuse); err != nil {
 				t.Fatal(err)
 			}
 
@@ -56,6 +61,40 @@ func TestListTarAndOpenTarEntry(t *testing.T) {
 				t.Fatal("expected error for missing entry")
 			}
 		})
+	}
+}
+
+// full is a disk with room for n more bytes
+type full struct{ n int }
+
+func (f *full) Write(p []byte) (int, error) {
+	if f.n -= len(p); f.n < 0 {
+		return 0, syscall.ENOSPC
+	}
+	return len(p), nil
+}
+
+// A tarball that does not fit is a failed one, also when only its last bytes, written as it is
+// closed, do not
+func TestTarReportsFailedWrite(t *testing.T) {
+	src := t.TempDir()
+	random := make([]byte, 4<<20) // more than is buffered
+	rand.Read(random)
+	if err := os.WriteFile(filepath.Join(src, "a.img"), random, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, compression := range []string{"tar", "gzip", "lz4", "zlib"} {
+		var tarball bytes.Buffer
+		if err := Tar(src, &tarball, compression, false); err != nil {
+			t.Fatal(err)
+		}
+		for _, room := range []int{0, tarball.Len() - 1} {
+			for _, isFuse := range []bool{false, true} {
+				if err := Tar(src, &full{room}, compression, isFuse); !errors.Is(err, syscall.ENOSPC) {
+					t.Errorf("%s (fuse %v), room for %d: %v, want ENOSPC", compression, isFuse, room, err)
+				}
+			}
+		}
 	}
 }
 

@@ -8,16 +8,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	criu_proto "buf.build/gen/go/cedana/criu/protocolbuffers/go/criu"
-	"github.com/cedana/cedana/internal/cedana/gpu"
 	"github.com/cedana/cedana/pkg/config"
 	criu_client "github.com/cedana/cedana/pkg/criu"
 	"github.com/cedana/cedana/pkg/io"
-	"github.com/cedana/cedana/pkg/keys"
-	"github.com/cedana/cedana/pkg/manifest"
 	"github.com/cedana/cedana/pkg/profiling"
+	"github.com/cedana/cedana/pkg/signing"
 	"github.com/cedana/cedana/pkg/types"
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/rs/zerolog/log"
@@ -28,7 +28,12 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const DUMP_DIR_PERMS = 0o755
+// A checkpoint holds the memory of its processes: only its owner may read it, who is root while it is
+// written and then the user of the processes, or root if it is signed.
+const (
+	DUMP_DIR_PERMS  = 0o700
+	DUMP_FILE_PERMS = 0o600
+)
 
 // This adapter uses the provided storage to setup the dump.
 // Compresses the dump directory post-dump, based on a compression format:
@@ -39,7 +44,6 @@ const DUMP_DIR_PERMS = 0o755
 func DumpFilesystem(next types.Dump) types.Dump {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (code func() <-chan int, err error) {
 		storage := opts.Storage
-		dir := req.Dir
 		compression := req.Compression
 
 		if compression == "" {
@@ -56,8 +60,7 @@ func DumpFilesystem(next types.Dump) types.Dump {
 		var imagesDirectory string
 
 		if (compression != "" && compression != "none") || storage.IsRemote() {
-			dir = os.TempDir()
-			imagesDirectory = filepath.Join(dir, req.Name)
+			imagesDirectory = filepath.Join(os.TempDir(), req.Name)
 		} else {
 			imagesDirectory, cleanup, err = storage.CreatePath(ctx, req.Dir, req.Name)
 			if err != nil {
@@ -77,25 +80,16 @@ func DumpFilesystem(next types.Dump) types.Dump {
 		async := (req.Async || config.Global.Checkpoint.Async) && storage.IsRemote()
 
 		// Create the directory
-		if err := os.Mkdir(imagesDirectory, DUMP_DIR_PERMS); err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to create dump dir: %v", err)
+		f, err := MakeDumpDir(imagesDirectory)
+		if err != nil {
+			return nil, err
 		}
+		defer f.Close()
 		defer func() {
 			if err != nil || (storage.IsRemote() && !async) {
 				os.RemoveAll(imagesDirectory)
 			}
 		}()
-		err = os.Chmod(imagesDirectory, DUMP_DIR_PERMS) // XXX: Because for some reason mkdir is not applying perms
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to chmod dump dir: %v", err)
-		}
-
-		f, err := os.Open(imagesDirectory)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "failed to open dump dir: %v", err)
-		}
-		defer f.Close()
-
 		if req.GetCriu() == nil {
 			req.Criu = &criu_proto.CriuOpts{}
 		}
@@ -105,18 +99,13 @@ func DumpFilesystem(next types.Dump) types.Dump {
 
 		// Setup dump fs that can be used by future adapters to directly read write/extra files
 		// to the dump directory
-		opts.DumpFs = afero.NewBasePathFs(afero.NewOsFs(), imagesDirectory)
-
-		// The GPU dump's checksum says which files the plugin hashed itself, and the plugin
-		// says which checkpoint it made this one on top of
-		gpuDump := &gpu.DumpChecksum{}
-		ctx = context.WithValue(ctx, keys.GPU_DUMP_CHECKSUM_CONTEXT_KEY, gpuDump)
+		opts.DumpFs = afero.NewBasePathFs(afero.NewOsFs(), PathOf(f, imagesDirectory))
 
 		// Loaded before anything is dumped: a key that is missing or unusable fails here,
 		// with the process untouched
-		var key *manifest.SigningKey
+		var key *signing.SigningKey
 		if path := config.Global.Checkpoint.SigningKey; path != "" {
-			if key, err = manifest.LoadSigningKey(path); err != nil {
+			if key, err = signing.LoadSigningKey(path); err != nil {
 				return nil, status.Errorf(codes.FailedPrecondition, "%v", err)
 			}
 		}
@@ -126,13 +115,13 @@ func DumpFilesystem(next types.Dump) types.Dump {
 			if key == nil {
 				return nil
 			}
-			// The job's user owns what its GPU controller wrote. A restore verifies only a
-			// checkpoint that nobody but root can change after its signature is checked.
+			// What ran as the job's user while it was dumped wrote files as that user. A restore
+			// verifies only a checkpoint that nobody but root can change after its signature is
+			// checked.
 			if err := makeRootOnly(imagesDirectory); err != nil {
 				return fmt.Errorf("failed to give checkpoint to root: %w", err)
 			}
-			checksum, parent := gpuDump.Wait()
-			if err := key.Sign(imagesDirectory, req.Name, checksum, parent); err != nil {
+			if err := key.Sign(imagesDirectory, req.Name, opts.Hasher); err != nil {
 				return fmt.Errorf("failed to sign checkpoint: %w", err)
 			}
 			return nil
@@ -142,53 +131,59 @@ func DumpFilesystem(next types.Dump) types.Dump {
 		// so that if we fail compression/upload, CRIU can still resume the process (only if leave-running is not set)
 
 		if storage.IsRemote() || (compression != "" && compression != "none") {
-			ext, err := io.ExtForCompression(compression)
-			if err != nil {
+			var ext string // not with :=, or what is deferred below would set another err than the one returned
+			if ext, err = io.ExtForCompression(compression); err != nil {
 				return nil, err
 			}
 			path := req.Dir + "/" + req.Name + ".tar" + ext // do not use filepath.Join as it removes a slash (for remote)
 
 			compress := func(ctx context.Context) (err error) {
+				start := time.Now()
+				defer func() { profiling.AddStep(ctx, "storage write", start, io.Moved(storage), err) }()
+
 				// detect FuseFs if dir is not remote and not provided by a plugin
 				isFuse, err := isFuseFS(req.Dir, !storage.IsRemote() && !strings.Contains(req.Dir, "://"))
 				if err != nil {
 					return fmt.Errorf("failed to determine filesystem type: %w", err)
 				}
 
-				if err := sign(); err != nil {
-					// An async dump has returned by now, and its process may be gone: the
-					// images are all that is left of it
-					if async {
-						return fmt.Errorf("%w (the unsigned images are kept in %s)", err, imagesDirectory)
+				// An async dump has returned by now: if its process is gone, the images are all that is left of it
+				kept := async && !req.GetCriu().GetLeaveRunning()
+				defer func() {
+					if err != nil && kept {
+						err = fmt.Errorf("%w (the images are kept in %s)", err, imagesDirectory)
+						return
 					}
 					os.RemoveAll(imagesDirectory)
+				}()
+
+				if err := sign(); err != nil {
 					return err
 				}
 
-				log.Debug().Str("path", path).Str("compression", compression).Bool("is_fuse", isFuse).Msg("starting compression of dump")
+				log.Ctx(ctx).Debug().Str("path", path).Str("compression", compression).Bool("is_fuse", isFuse).Msg("starting compression of dump")
+
+				opts.Stored.Size = utils.SizeFromPath(imagesDirectory)
 
 				tarball, err := storage.Create(ctx, path)
 				if err != nil {
 					return fmt.Errorf("failed to create tarball in storage: %w", err)
 				}
-				defer func() {
-					err = errors.Join(err, tarball.Close())
-				}()
 
-				log.Debug().Str("path", path).Str("compression", compression).Msg("creating tarball")
+				log.Ctx(ctx).Debug().Str("path", path).Str("compression", compression).Msg("creating tarball")
 
 				tarball = profiling.IOCategory(ctx, tarball, "storage", io.Tar, compression)
 
-				err = io.Tar(imagesDirectory, tarball, compression, isFuse)
+				// Remote storage finishes the upload on Close, so what is there of a tarball that failed is deleted after
+				err = errors.Join(io.Tar(imagesDirectory, tarball, compression, isFuse), tarball.Close())
 				if err != nil {
-					storage.Delete(ctx, path)
-					os.RemoveAll(imagesDirectory)
+					io.DeleteFailed(ctx, storage, path)
 					return fmt.Errorf("failed to create tarball: %w", err)
 				}
+				GiveToUser(ctx, path, nil, opts.Stored, resp)
 
-				log.Debug().Str("path", path).Str("compression", compression).Msg("created tarball")
+				log.Ctx(ctx).Debug().Str("path", path).Str("compression", compression).Msg("created tarball")
 
-				os.RemoveAll(imagesDirectory)
 				return nil
 			}
 
@@ -200,6 +195,7 @@ func DumpFilesystem(next types.Dump) types.Dump {
 			// can be resumed on failure.
 
 			if async {
+				opts.Stored.Done = make(chan error, 1)
 				defer func() {
 					if err != nil {
 						return
@@ -215,18 +211,22 @@ func DumpFilesystem(next types.Dump) types.Dump {
 					compressCtx := context.WithoutCancel(ctx)
 
 					opts.WG.Go(func() {
-						log.Info().Msg("async dump compress/upload started")
-						if compressErr := compress(compressCtx); compressErr != nil {
-							log.Error().Err(compressErr).Msg("async compress/upload failed")
+						log.Ctx(ctx).Info().Msg("async dump compress/upload started")
+						compressErr := compress(compressCtx)
+						if compressErr != nil {
+							log.Ctx(ctx).Error().Err(compressErr).Msg("async compress/upload failed")
 						} else {
-							log.Info().Msg("async dump compress/upload completed")
+							log.Ctx(ctx).Info().Msg("async dump compress/upload completed")
 						}
+						opts.Stored.Done <- compressErr
 					})
 				}()
 			} else {
 				if req.GetCriu().GetLeaveRunning() {
 					defer func() {
-						err = errors.Join(err, compress(ctx))
+						if err == nil { // a failed dump is not stored
+							err = compress(ctx)
+						}
 					}()
 				} else {
 					callback := &criu_client.NotifyCallback{
@@ -243,6 +243,10 @@ func DumpFilesystem(next types.Dump) types.Dump {
 			defer func() {
 				size := utils.SizeFromPath(imagesDirectory)
 				profiling.AddIO(ctx, size)
+				opts.Stored.Size = size
+				if err == nil {
+					GiveToUser(ctx, imagesDirectory, f, opts.Stored, resp)
+				}
 			}()
 
 			// As with compression above: in the post-dump hook, so that a failure to sign still
@@ -270,6 +274,35 @@ func DumpFilesystem(next types.Dump) types.Dump {
 
 		return next(ctx, opts, resp, req)
 	}
+}
+
+// MakeDumpDir makes the directory that a dump is written in, and opens it.
+//
+// SECURITY: the directory it is in may be a user's, of whose process root takes the dump. They can put
+// another in its place at any time, so root writes in it by what is open here (PathOf, CRIU's images_dir_fd).
+func MakeDumpDir(path string) (*os.File, error) {
+	if err := os.Mkdir(path, DUMP_DIR_PERMS); err != nil {
+		return nil, status.Errorf(codes.Internal, "failed to create dump dir: %v", err)
+	}
+	dir, err := os.OpenFile(path, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		os.Remove(path)
+		return nil, status.Errorf(codes.Internal, "failed to open dump dir: %v", err)
+	}
+	info, err := dir.Stat()
+	// Storage that machines share may have what root makes be another user's (root_squash)
+	if err == nil && info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) && Tier(PathOf(dir, path)) != io.TierNFS {
+		err = errors.New("another user put theirs in its place")
+	}
+	if err == nil {
+		err = dir.Chmod(DUMP_DIR_PERMS) // whatever the umask
+	}
+	if err != nil {
+		dir.Close()
+		os.Remove(path)
+		return nil, status.Errorf(codes.Internal, "failed to set up dump dir: %v", err)
+	}
+	return dir, nil
 }
 
 func isFuseFS(path string, stat bool) (bool, error) {

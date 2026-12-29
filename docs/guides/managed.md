@@ -6,14 +6,16 @@ Managed processes/containers are those that are spawned using `cedana run` ([CLI
 
 <figure><img src="../.gitbook/assets/image.png" alt=""><figcaption></figcaption></figure>
 
-By default, jobs are stored in a local DB (in `/tmp`). You may set the `db.path` in [configuration](../get-started/configuration.md) to change the path to persist it across restarts. If you're authenticated, you may set the `db.remote` to `true` in [configuration](../get-started/configuration.md) to use a remote DB at your specified Cedana endpoint instead.
+By default, jobs are stored in a local DB (`/tmp/cedana.db`), which many systems empty when they reboot. Set `db.path` in [configuration](../get-started/configuration.md) to keep it elsewhere.
+
+The daemon is for root only, so all of these commands need `sudo`. For a process of your own without it, see [without daemon](basics.md#without-daemon).
 
 ## Create a new job
 
 To run a new managed job:
 
 ```sh
-cedana run <type> ...
+sudo cedana run <type> ...
 ```
 
 Where `<type>` can be `process`, `containerd`, `podman`, `runc`, `crun`, etc. See [features](../get-started/features.md) for all plugins that support running managed jobs.
@@ -21,7 +23,7 @@ Where `<type>` can be `process`, `containerd`, `podman`, `runc`, `crun`, etc. Se
 For example, to run a new managed process:
 
 ```sh
-cedana run process --jid <job_id> -- echo "Hello, world!"
+sudo cedana run process --jid <job_id> -- echo "Hello, world!"
 ```
 
 The `--jid` flag is optional, and if not provided, a random job ID will be generated.
@@ -31,7 +33,7 @@ The `--jid` flag is optional, and if not provided, a random job ID will be gener
 It's also possible to start managing an existing process/container:
 
 ```sh
-cedana manage <type> ...
+sudo cedana manage <type> ...
 ```
 
 Where `<type>` can be `process`, `containerd`, `podman`, `runc`, `crun`, etc. See [features](../get-started/features.md) for all plugins that support managing existing jobs.
@@ -39,7 +41,7 @@ Where `<type>` can be `process`, `containerd`, `podman`, `runc`, `crun`, etc. Se
 For example, to manage an existing process:
 
 ```sh
-cedana manage process <PID> [args...]
+sudo cedana manage process <PID> [args...]
 ```
 
 ## Manage an upcoming job
@@ -47,23 +49,23 @@ cedana manage process <PID> [args...]
 It's also possible to start managing an upcoming process/container:
 
 ```sh
-cedana manage --upcoming <type> ...
+sudo cedana manage --upcoming <type> ...
 ```
 
 Where `<type>` can be `process`, `containerd`, `podman`, `runc`, `crun`, etc. See [features](../get-started/features.md) for all plugins that support managing upcoming jobs. The manage command will block and wait for the process/container to become available.
 
-For example, to manage an existing runc container:
+For example, to manage an upcoming runc container:
 
 ```sh
-cedana manage --upcoming runc <container-id> [args...]
+sudo cedana manage --upcoming runc <container-id> [args...]
 ```
 
 ## List managed jobs
 
-The subcommand `cedana job` has many subcommands such as `list`, `kill`,m `delete`, etc. Check the [CLI reference](../references/cli/cedana_job.md) for all available subcommands.
+The subcommand `cedana job` has many subcommands such as `list`, `kill`, `delete`, etc. Check the [CLI reference](../references/cli/cedana_job.md) for all available subcommands.
 
 ```sh
-cedana job list
+sudo cedana job list
 ```
 
 ```
@@ -80,7 +82,7 @@ easy_tu9        process  3892  halted  yes
 To attach to the I/O of a job, use the `--attach` flag:
 
 ```sh
-cedana run <type> --attach ...
+sudo cedana run <type> --attach ...
 ```
 
 This will attach the standard input, output, and error streams to the terminal, including the job's exit status. Press `Ctrl+C` to detach, and the job will continue running in the background.
@@ -95,19 +97,19 @@ clean_davinci7  runc     3680  halted  no                     [Attachable]
 To attach to the job again, use the `cedana job attach` subcommand:
 
 ```sh
-cedana job attach <job_id>
+sudo cedana job attach <job_id>
 ```
 
 Or the generic `cedana attach` if you want to attach using the job's PID:
 
 ```sh
-cedana attach <PID>
+sudo cedana attach <PID>
 ```
 
 If you want to make a job attachable, but not attach to it immediately, you can use the `--attachable` flag:
 
 ```sh
-cedana run <type> --attachable ...
+sudo cedana run <type> --attachable ...
 ```
 
 ## View job logs

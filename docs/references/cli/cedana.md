@@ -14,23 +14,22 @@ Root command for Cedana
     \|_______|\|_______|\|_______|\|__|\|__|\|__| \|__|\|__|\|__|
 
     
-Instance Brokerage, Orchestration and Migration System.
+Checkpoint, migrate and restore processes, containers and GPUs.
 Property of Cedana, Corp.
 
-v0.9.309-26-g7a1ea5c8
 
 ### Options
 
 ```
-      --address string          address to use (host:port for TCP, path for UNIX, cid:port for VSOCK)
+      --address string          address to use (a path for unix, cid:port for vsock)
       --config string           one-time config JSON string (merge with existing config)
       --config-dir string       custom config directory
   -h, --help                    help for cedana
       --init-config             initialize config file with defaults and env var overrides
       --merge-config            same as --init-config but does not overwrite existing config file, only merges new values into it
       --profiling               enable profiling/show profiling data
-      --profiling-path string   path to write profiling JSON to (if enabled)
-      --protocol string         protocol to use (TCP, UNIX, VSOCK)
+      --profiling-path string   path to write profiling JSON to
+      --protocol string         protocol to use (unix, vsock)
 ```
 
 ### SEE ALSO
@@ -51,6 +50,9 @@ v0.9.309-26-g7a1ea5c8
 * [cedana jobs](cedana_jobs.md)	 - List all managed processes/containers (jobs) (alias of `job list`)
 * [cedana k8s](cedana_k8s.md)	 - Helper for setting up and running in Kubernetes
 * [cedana kill](cedana_kill.md)	 - Kill a managed process/container (job) (alias of `job kill <JID>...`)
+* [cedana login](cedana_login.md)	 - Log this machine in to Cedana, to install plugins and use Cedana Storage
+* [cedana logout](cedana_logout.md)	 - Log this machine out of Cedana, and remove its access key
+* [cedana machine](cedana_machine.md)	 - Use this machine as a cluster of one node, with its own spoke
 * [cedana manage](cedana_manage.md)	 - Manage an existing/upcoming process/container (create a job)
 * [cedana plugin](cedana_plugin.md)	 - Manage plugins
 * [cedana plugins](cedana_plugins.md)	 - List plugins (specify plugin <name>@<version> to filter) (alias of `plugin list [plugin]...`)

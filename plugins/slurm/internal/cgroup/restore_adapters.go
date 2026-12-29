@@ -41,7 +41,7 @@ func ApplyCgroupsOnRestore(next types.Restore) types.Restore {
 			InitializeFunc: func(ctx context.Context, criuPid int32) (err error) {
 				for c, p := range manager.GetPaths() {
 					p = strings.TrimPrefix(p, CGROUPS_BASE_PATH)
-					log.Debug().Str("controller", c).Str("path", p).Msg("setting cgroup root for CRIU")
+					log.Ctx(ctx).Debug().Str("controller", c).Str("path", p).Msg("setting cgroup root for CRIU")
 					cgroupRoot := &criu_proto.CgroupRoot{
 						Ctrl: proto.String(c),
 						Path: proto.String(p),

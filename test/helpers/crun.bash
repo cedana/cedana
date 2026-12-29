@@ -12,8 +12,3 @@ container_status() {
     local cid="$1"
     crun list | awk -v id="$cid" 'NR>1 && $1==id {print $3}'
 }
-
-container_pid() {
-    local cid="$1"
-    crun list | awk -v id="$cid" 'NR>1 && $1==id {print $2}'
-}

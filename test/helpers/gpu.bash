@@ -7,8 +7,10 @@ INFERENCE_MODELS=(
 )
 
 if cmd_exists nvidia-smi; then
-    export GPU_MODEL=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)
-    export GPU_API=$(nvidia-smi | grep -Po '(?<=CUDA Version: )[\d.]+')
+    GPU_MODEL=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)
+    export GPU_MODEL
+    GPU_API=$(nvidia-smi | grep -Po '(?<=CUDA Version: )[\d.]+')
+    export GPU_API
     export GPU_INFO="$GPU_MODEL, CUDA $GPU_API"
 else
     export GPU_MODEL="No GPU"

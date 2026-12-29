@@ -5,7 +5,17 @@
 load ../helpers/utils
 load ../helpers/daemon
 load ../helpers/slurm
-load ../helpers/slurm_propagator
+
+# SLURM doesn't say how much memory a GPU has, and it is what the cluster is billed by: the node says it
+# bats test_tags=dump,samples
+@test "Nodes: the spoke knows the memory of every GPU" {
+    local nodes
+    nodes="$(slurm_spoke_api GET /nodes)"
+    jq -e '[.nodes[]?.gpus[]?] | length > 0 and all((.memoryBytes // "0" | tonumber) > 0)' <<<"$nodes" || {
+        error_log "$nodes"
+        return 1
+    }
+}
 
 ##################
 # Cedana Samples #

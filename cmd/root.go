@@ -3,11 +3,14 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 
 	"github.com/cedana/cedana/pkg/config"
 	"github.com/cedana/cedana/pkg/features"
 	"github.com/cedana/cedana/pkg/flags"
 	"github.com/cedana/cedana/pkg/logging"
+	"github.com/jedib0t/go-pretty/v6/text"
+	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 )
@@ -51,13 +54,13 @@ func init() {
 		Bool(flags.MergeConfig.Full, false, "same as --init-config but does not overwrite existing config file, only merges new values into it")
 	rootCmd.MarkFlagsMutuallyExclusive(flags.ConfigFlag.Full, flags.ConfigDirFlag.Full)
 	rootCmd.PersistentFlags().
-		StringP(flags.ProtocolFlag.Full, flags.ProtocolFlag.Short, "", "protocol to use (TCP, UNIX, VSOCK)")
+		StringP(flags.ProtocolFlag.Full, flags.ProtocolFlag.Short, "", "protocol to use (unix, vsock)")
 	rootCmd.PersistentFlags().
-		StringP(flags.AddressFlag.Full, flags.AddressFlag.Short, "", "address to use (host:port for TCP, path for UNIX, cid:port for VSOCK)")
+		StringP(flags.AddressFlag.Full, flags.AddressFlag.Short, "", "address to use (a path for unix, cid:port for vsock)")
 	rootCmd.PersistentFlags().
 		BoolP(flags.ProfilingFlag.Full, flags.ProfilingFlag.Short, false, "enable profiling/show profiling data")
 	rootCmd.PersistentFlags().
-		StringP(flags.ProfilingPathFlag.Full, flags.ProfilingPathFlag.Short, "", "path to write profiling JSON to (if enabled)")
+		StringP(flags.ProfilingPathFlag.Full, flags.ProfilingPathFlag.Short, "", "path to write profiling JSON to")
 
 	// Bind to config
 	viper.BindPFlag("protocol", rootCmd.PersistentFlags().Lookup(flags.ProtocolFlag.Full))
@@ -80,7 +83,7 @@ var rootCmd = &cobra.Command{
     \|_______|\|_______|\|_______|\|__|\|__|\|__| \|__|\|__|\|__|
 
     ` +
-		"\nInstance Brokerage, Orchestration and Migration System." +
+		"\nCheckpoint, migrate and restore processes, containers and GPUs." +
 		"\nProperty of Cedana, Corp.\n",
 
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
@@ -90,6 +93,11 @@ var rootCmd = &cobra.Command{
 			return fmt.Errorf("failed to apply flags to config: %w", err)
 		}
 		logging.Init(logging.ConsoleWriter)
+		// Errors go to stderr: no color codes where that's a file or pipe, such as a restored
+		// container's log when the cedana runtime falls back to a cold start
+		if !isatty.IsTerminal(os.Stderr.Fd()) {
+			text.DisableColors()
+		}
 		return nil
 	},
 }

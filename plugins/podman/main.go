@@ -3,8 +3,8 @@ package main
 // The podman plugin. Dumps are delegated to the plugin of the container's
 // low-level runtime (crun or runc). Runs and restores go through podman, with
 // cedana-oci-runtime (the `oci-runtime` plugin) as the container's OCI runtime,
-// which routes the container creation to `cedana run/restore <runtime>`. This
-// is analogous to how the containerd plugin uses the cedana containerd shim.
+// which routes the container creation to `cedana run/restore <runtime>`, as the
+// containerd plugin does under containerd's runc shim.
 
 import (
 	"syscall"

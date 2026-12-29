@@ -87,7 +87,7 @@ func SaveProcessStateForDump(next types.Dump) types.Dump {
 
 		// Save the state to a file in the dump
 		if err := utils.SaveJSONToFile(state, STATE_FILE, opts.DumpFs); err != nil {
-			log.Warn().Err(err).Str("file", STATE_FILE).Msg("failed to save process state")
+			log.Ctx(ctx).Warn().Err(err).Str("file", STATE_FILE).Msg("failed to save process state")
 		}
 
 		return next(ctx, opts, resp, req)
@@ -103,7 +103,7 @@ func DetectShellJobForDump(next types.Dump) types.Dump {
 				isShellJob = true
 			}
 		} else {
-			log.Warn().Msg("No process info found. it should have been filled by an adapter")
+			log.Ctx(ctx).Warn().Msg("No process info found. it should have been filled by an adapter")
 		}
 
 		if req.GetCriu() == nil {
@@ -123,7 +123,7 @@ func DetectIOUringForDump(next types.Dump) types.Dump {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (code func() <-chan int, err error) {
 		state := resp.GetState()
 		if state == nil {
-			log.Warn().Msg("no process info found. it should have been filled by an adapter")
+			log.Ctx(ctx).Warn().Msg("no process info found. it should have been filled by an adapter")
 			return next(ctx, opts, resp, req)
 		}
 
@@ -153,7 +153,7 @@ func AddExternalFilesForDump(next types.Dump) types.Dump {
 	return func(ctx context.Context, opts types.Opts, resp *daemon.DumpResp, req *daemon.DumpReq) (code func() <-chan int, err error) {
 		state := resp.GetState()
 		if state == nil {
-			log.Warn().Msg("no process info found. it should have been filled by an adapter")
+			log.Ctx(ctx).Warn().Msg("no process info found. it should have been filled by an adapter")
 			return next(ctx, opts, resp, req)
 		}
 

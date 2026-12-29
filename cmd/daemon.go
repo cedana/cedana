@@ -3,6 +3,8 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
+	"strconv"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/internal/cedana"
@@ -12,6 +14,7 @@ import (
 	"github.com/cedana/cedana/pkg/utils"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 )
 
 func init() {
@@ -19,8 +22,6 @@ func init() {
 	daemonCmd.AddCommand(checkDaemonCmd)
 
 	// Add flags
-	startDaemonCmd.PersistentFlags().
-		StringP(flags.DBFlag.Full, flags.DBFlag.Short, "", "path to local database")
 	checkDaemonCmd.PersistentFlags().
 		BoolP(flags.FullFlag.Full, flags.FullFlag.Short, false, "perform a full check (including plugins)")
 	checkDaemonCmd.PersistentFlags().
@@ -37,8 +38,19 @@ var startDaemonCmd = &cobra.Command{
 	Use:   "start",
 	Short: "Start the daemon",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if utils.IsRootUser() == false {
+		if !utils.IsRootUser() {
 			return fmt.Errorf("daemon must be run as root")
+		}
+
+		// What the daemon was started with open is not for the processes it starts
+		files, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			return fmt.Errorf("failed to keep open files from jobs: %w", err)
+		}
+		for _, file := range files {
+			if fd, err := strconv.Atoi(file.Name()); err == nil && fd > 2 {
+				unix.CloseOnExec(fd)
+			}
 		}
 
 		ctx, cancel := context.WithCancel(cmd.Context())
@@ -74,7 +86,7 @@ var checkDaemonCmd = &cobra.Command{
 
 		client, err := client.New(config.Global.Address, config.Global.Protocol)
 		if err != nil {
-			return fmt.Errorf("Error creating client: %v", err)
+			return fmt.Errorf("failed to create client: %v", err)
 		}
 
 		full, _ := cmd.Flags().GetBool(flags.FullFlag.Full)
@@ -82,12 +94,12 @@ var checkDaemonCmd = &cobra.Command{
 
 		serving, err := client.HealthCheckConnection(ctx)
 		if err != nil {
-			return fmt.Errorf("Error connecting to daemon: %v", err)
+			return fmt.Errorf("failed to connect to daemon: %v", err)
 		}
 
 		if ping {
 			if !serving {
-				return fmt.Errorf("Daemon is not serving")
+				return fmt.Errorf("daemon is not serving")
 			}
 			return nil
 		}

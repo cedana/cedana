@@ -6,20 +6,18 @@
 
 Welcome to Cedana! This repository is the home of the Cedana daemon and the low-level orchestration of our save/migrate/resume (SMR) functionality, and is the entry-point into the larger cedana ecosystem.
 
-We build on top of and leverage [CRIU](https://github.com/checkpoint-restore/criu) to provide userspace checkpoint/restore of processes and the many different abstraction levels that lie above. We also provide the ability to checkpoint/restore rootfs in both containerd and CRIO interfaces for full container checkpoint/restores.
+We build on top of and leverage [CRIU](https://github.com/checkpoint-restore/criu) to provide userspace checkpoint/restore of processes and the many different abstraction levels that lie above. Container checkpoints also include the container's read/write layer (on overlayfs, the default of containerd and podman), so a restored container keeps the changes made to its filesystem.
 
 For a list of supported container runtimes, see [features](https://docs.cedana.ai/daemon/get-started/features).
 
-We can monitor, migrate and automate checkpoints across a real-time network and compute configuration enabling ephemeral and hardware agnostic compute. See [our website](https://cedana.ai) for more information about our managed product.
+This repository runs on one machine. Cedana for a Kubernetes or SLURM cluster, with an API, a UI and policies, builds on it: see the [Cedana docs](https://docs.cedana.ai).
 
 Some problems Cedana can help solve include:
 
 - Cold-starts for containers & processes
 - Keeping a process or container running independent of hardware/network failure
-- Managing multiprocess/multinode systems (independent of Kubernetes/SLURM or any orchestration)
 - Kubernetes checkpoint/restore
 - GPU checkpoint/restore
-- And more!
 
 ## Documentation
 

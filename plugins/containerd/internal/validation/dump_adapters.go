@@ -25,9 +25,6 @@ func ValidateDumpRequest(next types.Dump) types.Dump {
 		if details.ID == "" {
 			return nil, status.Errorf(codes.InvalidArgument, "missing containerd id")
 		}
-		if details.RootfsOnly && details.Rootfs && details.GetImage().GetName() == "" {
-			return nil, status.Errorf(codes.InvalidArgument, "missing image ref for rootfs dump")
-		}
 
 		return next(ctx, opts, resp, req)
 	}

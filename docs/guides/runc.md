@@ -6,11 +6,10 @@ Containers checkpointed or restored with Cedana remain fully manageable with the
 
 ## Prerequisites
 
-1. Create an account with Cedana, to get access to the GPU plugin. See [authentication](../get-started/authentication.md).
-2. Set the Cedana URL & authentication token in the [configuration](../get-started/configuration.md).
-3. Install the **runc** plugin with `sudo cedana plugin install runc`.
-4. Ensure the daemon is running, see [installation](../get-started/installation.md).
-5. Do a health check to ensure the plugin is ready, see [health checks](../get-started/health.md).
+1. A machine that can install plugins: a node of a cluster, or one that is logged in (see [authentication](../get-started/authentication.md)).
+2. Install the **runc** plugin with `sudo cedana plugin install runc`.
+3. Ensure the daemon is running, see [installation](../get-started/installation.md).
+4. Do a health check to ensure the plugin is ready, see [health checks](../get-started/health.md).
 
 ## Basic
 
@@ -23,13 +22,13 @@ sudo runc run --detach <container_id> --bundle ./my-bundle
 2. Checkpoint:
 
 ```sh
-cedana dump runc <container_id> --dir <dump-dir>
+sudo cedana dump runc <container_id> --dir <dump-dir>
 ```
 
 3. Restore:
 
 ```sh
-cedana restore runc --bundle ./my-bundle --path <path-to-dump>
+sudo cedana restore runc --bundle ./my-bundle --path <path-to-dump>
 ```
 
 ## Managed
@@ -37,19 +36,19 @@ cedana restore runc --bundle ./my-bundle --path <path-to-dump>
 1. Run a new managed runc container:
 
 ```sh
-cedana run runc --attach --jid <job_id> --bundle ./my-bundle
+sudo cedana run runc --attach --jid <job_id> --bundle ./my-bundle
 ```
 
 2. Checkpoint:
 
 ```sh
-cedana dump job <job_id>
+sudo cedana dump job <job_id>
 ```
 
 3. Restore:
 
 ```sh
-cedana restore job --attach <job_id>
+sudo cedana restore job --attach <job_id>
 ```
 
 ## GPU support
@@ -59,19 +58,19 @@ Just like for processes, as explained in [checkpoint/restore with GPUs](gpu.md),
 1. Run a new managed runc container with GPU support:
 
 ```sh
-cedana run runc --attach --gpu-enabled --jid <job_id> --bundle ./my-bundle
+sudo cedana run runc --attach --gpu-enabled --jid <job_id> --bundle ./my-bundle
 ```
 
 2. Checkpoint:
 
 ```sh
-cedana dump job <job_id>
+sudo cedana dump job <job_id>
 ```
 
 3. Restore:
 
 ```sh
-cedana restore job --attach <job_id>
+sudo cedana restore job --attach <job_id>
 ```
 
 {% hint style="info" %}

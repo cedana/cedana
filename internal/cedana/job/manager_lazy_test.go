@@ -9,17 +9,21 @@ import (
 	"testing"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
-	"github.com/cedana/cedana/internal/cedana/gpu"
 )
+
+type unfollowed struct{}
+
+func (unfollowed) Synced(*daemon.ProcessState) bool { return false }
+func (unfollowed) Exited(context.Context, uint32)   {}
 
 // newTestManager returns a manager without a DB. Each returned code channel lets the test end the
 // corresponding Manage routine; all are closed and waited on at cleanup.
 func newTestManager(t *testing.T) (*ManagerLazy, func() chan int) {
 	t.Helper()
 	m := &ManagerLazy{
-		pending: make(chan action, 64),
-		wg:      &sync.WaitGroup{},
-		gpus:    gpu.ManagerMissing{},
+		pending:  make(chan action, 64),
+		wg:       &sync.WaitGroup{},
+		follower: unfollowed{},
 	}
 	var codes []chan int
 	t.Cleanup(func() {

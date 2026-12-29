@@ -37,6 +37,7 @@ teardown_file() {
     teardown_file_daemon
 }
 
+# shellcheck disable=SC2154 # bats' run sets status and output
 cuda_sample_intercepted() {
     local sample="$1" bin="$CUDA_SAMPLES_DIR/bin/$1"
 

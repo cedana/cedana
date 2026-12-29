@@ -7,11 +7,13 @@ import (
 	"io"
 	"os"
 	"sync"
+	"syscall"
 
 	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
 	"github.com/cedana/cedana/pkg/criu"
 	cedana_io "github.com/cedana/cedana/pkg/io"
 	"github.com/cedana/cedana/pkg/plugins"
+	"github.com/cedana/cedana/pkg/signing"
 	"github.com/spf13/afero"
 )
 
@@ -26,6 +28,8 @@ type (
 		Lifetime     context.Context
 		Storage      cedana_io.Storage // Direct R/W access to underlying storage of the dump (use DumpFs instead)
 		DumpFs       afero.Fs          // Full filesystem to use for any dump/restore operations
+		Stored       *Stored           // What the dump stored, for the manifest
+		Hasher       signing.Hasher    // Hashes the files of a signed checkpoint that a plugin writes; nil if none does
 		FdStore      *sync.Map
 		Serverless   bool // Whether the operation is being performed in serverless mode
 
@@ -36,6 +40,18 @@ type (
 		}
 		ExtraFiles   []*os.File
 		InheritFdMap map[string]int32
+	}
+
+	// Stored is filled in by the adapters that write the dump.
+	Stored struct {
+		Size int64 // bytes, before compression; 0 when not known
+		// The parts of the dump that plugins released on their own wrote, by plugin, each with
+		// what the plugin says of it (see manifest.New)
+		Parts map[string]*daemon.Part
+		// The user to give it to once it is complete, nil if it stays root's (see filesystem.DumpForUser)
+		Owner *syscall.Credential
+		// Set before the dump when storing outlives the request. Receives the result once.
+		Done chan error
 	}
 
 	Dump      = Handler[daemon.DumpReq, daemon.DumpResp]
@@ -115,28 +131,6 @@ func Log[REQ any](req *REQ) string {
 		return r.Log
 	default:
 		panic("unsupported type for Log extraction")
-	}
-}
-
-func UID[REQ any](req *REQ) uint32 {
-	switch r := any(req).(type) {
-	case *daemon.RunReq:
-		return r.UID
-	case *daemon.RestoreReq:
-		return r.UID
-	default:
-		panic("unsupported type for UID extraction")
-	}
-}
-
-func GID[REQ any](req *REQ) uint32 {
-	switch r := any(req).(type) {
-	case *daemon.RunReq:
-		return r.GID
-	case *daemon.RestoreReq:
-		return r.GID
-	default:
-		panic("unsupported type for GID extraction")
 	}
 }
 

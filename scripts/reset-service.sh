@@ -28,6 +28,7 @@ if [ -f "$SERVICE_FILE" ]; then
 
     echo "Reloading systemd..."
     systemctl daemon-reload
+    systemctl reset-failed "$APP_NAME".service &>/dev/null || true
 else
     pkill -f "$APP_PATH daemon start" || true
     echo "No systemd service found, but killed any running processes just in case."

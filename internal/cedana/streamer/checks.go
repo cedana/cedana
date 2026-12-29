@@ -23,14 +23,11 @@ const (
 	OPTIMAL_MAX_SIZE   = 4 * utils.MEBIBYTE
 )
 
-func Checks(m plugins.Manager) types.Checks {
-	return types.Checks{
-		Name: "streamer",
-		List: []types.Check{
-			CheckVersion(m),
-			CheckCriu(m),
-			CheckKernelSettings(),
-		},
+func Checks(m plugins.Manager) []types.Check {
+	return []types.Check{
+		CheckVersion(m),
+		CheckCriu(m),
+		CheckKernelSettings(),
 	}
 }
 
