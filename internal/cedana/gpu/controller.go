@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,6 +33,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	"github.com/shirou/gopsutil/v4/process"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
@@ -208,7 +210,7 @@ func (p *pool) Sync(ctx context.Context) (err error) {
 		discovered := c == nil
 
 		if discovered {
-			fileInfo, err := os.Stat(fmt.Sprintf(CONTROLLER_SOCKET_FORMATTER, config.Global.GPU.SockDir, id))
+			fileInfo, err := os.Lstat(fmt.Sprintf(CONTROLLER_SOCKET_FORMATTER, config.Global.GPU.SockDir, id))
 			if err != nil {
 				continue
 			}
@@ -253,8 +255,6 @@ func (p *pool) Sync(ctx context.Context) (err error) {
 			}
 			if discovered {
 				p.add(c, !p.synced.Load()) // Ones found in the first sync were likely spawned by an earlier daemon
-			} else {
-				p.Store(id, c)
 			}
 		})
 	}
@@ -414,6 +414,25 @@ func (p *pool) TryTerminate(ctx context.Context, id string) bool {
 	return true
 }
 
+// Forget removes a controller that another process terminated from the pool. Returns false when a dump or a
+// restore holds Termination, or it is terminated here.
+func (p *pool) Forget(c *controller) bool {
+	if !c.Termination.TryLock() {
+		return false
+	}
+	defer c.Termination.Unlock()
+
+	if c.Terminating.Swap(true) {
+		return false
+	}
+	p.Delete(c.ID)
+	if c.ClientConn != nil {
+		c.ClientConn.Close()
+	}
+	close(c.Terminated)
+	return true
+}
+
 // Termination must be held
 func (p *pool) terminate(ctx context.Context, c *controller) {
 	id := c.ID
@@ -432,20 +451,20 @@ func (p *pool) terminate(ctx context.Context, c *controller) {
 	defer os.RemoveAll(fmt.Sprintf(CONTROLLER_MISC_DIR_FORMATTER, id))
 	defer os.Remove(operationFile(id))
 	// The controller may have mounted a tmpfs there (and unmounts it when it exits normally)
-	defer unix.Unmount(fmt.Sprintf(CONTROLLER_MISC_DIR_FORMATTER, id), unix.MNT_DETACH)
+	defer unix.Unmount(fmt.Sprintf(CONTROLLER_MISC_DIR_FORMATTER, id), unix.MNT_DETACH|unix.UMOUNT_NOFOLLOW)
 	defer c.Booking.Close()
 	defer close(c.Terminated) // Signal that the controller has exited
 
 	defer p.Delete(id) // Remove from the pool
 
-	if c.PID == 0 {
-		return
-	}
-
 	if c.ClientConn != nil {
 		c.ClientConn.Close()
 		c.ClientConn = nil
 		c.ControllerClient = nil
+	}
+
+	if c.PID == 0 || !c.mayName(c.PID) {
+		return
 	}
 
 	runtime.LockOSThread()
@@ -620,7 +639,11 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 					dumpErr <- fmt.Errorf("failed to let the GPU controller write the checkpoint: %w", err)
 					return
 				}
-				defer os.Chown(dir, 0, 0)
+				defer func() {
+					if takeErr := takeBack(dir); err == nil && takeErr != nil {
+						dumpErr <- fmt.Errorf("failed to take the checkpoint back from the GPU controller: %w", takeErr)
+					}
+				}()
 			}
 
 			start := time.Now()
@@ -840,6 +863,31 @@ func (p *pool) CRIUCallback(id string) *criu_client.NotifyCallback {
 	return callback
 }
 
+// takeBack makes root the owner of a checkpoint directory again that was a user's while their GPU controller
+// wrote in it.
+//
+// SECURITY: root goes on to write files here, and to read and give away what is here, all by name. A link that
+// the user left would lead that to any file, and a directory of theirs could get one at any time.
+func takeBack(dir string) error {
+	if err := os.Chown(dir, 0, 0); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() && info.Sys().(*syscall.Stat_t).Uid != 0 {
+			return fmt.Errorf("%s in it is not a file", entry.Name())
+		}
+	}
+	return nil
+}
+
 // setChecksum hands the GPU state checksum to the adapter that asked for it in the context
 // (see checksumKey). The adapter reads it only after the GPU dump/restore
 // goroutine is done, once dumpErr/restoreErr is drained.
@@ -1012,6 +1060,13 @@ func (c *controller) Sync(ctx context.Context, wait bool) (err error) {
 		return err
 	}
 
+	for _, pid := range []uint32{info.GetPID(), info.GetAttachedPID()} {
+		if utils.PidRunning(pid) && !c.mayName(pid) {
+			c.PID, c.AttachedPID = 0, 0
+			return fmt.Errorf("GPU controller of UID %d names PID %d, which is not that user's", c.UID, pid)
+		}
+	}
+
 	if info.GetAttachedPID() != 0 {
 		c.AttachedPID = info.GetAttachedPID()
 	}
@@ -1021,6 +1076,22 @@ func (c *controller) Sync(ctx context.Context, wait bool) (err error) {
 	c.PID = info.GetPID()
 
 	return err
+}
+
+// mayName is whether what the controller says of the PID counts.
+//
+// SECURITY: any user may put a socket where controllers have theirs, and answer on it. We signal the PID that
+// a controller has, and dump the process it says it is attached to through it: both must be its user's own.
+func (c *controller) mayName(pid uint32) bool {
+	if c.UID == 0 {
+		return true
+	}
+	p, err := process.NewProcess(int32(pid))
+	if err != nil {
+		return false
+	}
+	uids, err := p.Uids()
+	return err == nil && !slices.ContainsFunc(uids, func(uid uint32) bool { return uid != c.UID })
 }
 
 // Forcefully attach to a PID, so that on next Info call, the controller will return this as the attached PID.

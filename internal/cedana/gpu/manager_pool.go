@@ -2,7 +2,9 @@ package gpu
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"sync"
 	"time"
 
@@ -125,6 +127,12 @@ func (m *ManagerPool) Sync(ctx context.Context) error {
 
 	for i, controller := range remaining {
 		acquired, err := controller.Booking.TryLock()
+		if errors.Is(err, fs.ErrNotExist) { // Another process terminated it, as one with --no-server does its own
+			if m.controllers.Forget(controller) {
+				m.stale--
+			}
+			continue
+		}
 		if err != nil {
 			log.Ctx(ctx).Debug().Err(err).Str("ID", controller.ID).Str("reason", remainingReason[i]).Msg("failed to lock stale GPU controller for clearing")
 		}

@@ -370,3 +370,60 @@ func TestTryTerminateTerminatesFreeController(t *testing.T) {
 		t.Fatal("TryTerminate of a controller no longer in the pool returned false")
 	}
 }
+
+// A dump that takes back what the user of a GPU controller could put in the checkpoint's directory
+type plantingControllerClient struct {
+	fakeControllerClient
+	plant func(dir string) error
+}
+
+func (p *plantingControllerClient) Dump(_ context.Context, in *gpu.DumpReq, _ ...grpc.CallOption) (*gpu.DumpResp, error) {
+	return &gpu.DumpResp{}, p.plant(in.GetDir())
+}
+
+func TestDumpRefusesLinksOfTheControllersUser(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root")
+	}
+	const user = 65534
+	as := func(do func(dir string) error) func(dir string) error {
+		return func(dir string) error {
+			return errors.Join(do(dir), os.Lchown(dir+"/planted", user, user))
+		}
+	}
+	for name, tc := range map[string]struct {
+		plant  func(dir string) error
+		refuse bool
+	}{
+		"a file":      {as(func(dir string) error { return os.WriteFile(dir+"/planted", nil, 0o600) }), false},
+		"a link":      {as(func(dir string) error { return os.Symlink("/etc/shadow", dir+"/planted") }), true},
+		"a directory": {as(func(dir string) error { return os.Mkdir(dir+"/planted", 0o700) }), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &pool{}
+			c := newStaleController(t, p)
+			c.UID, c.GID = user, user
+			c.ControllerClient = &plantingControllerClient{plant: tc.plant}
+			dir := t.TempDir()
+			callback := p.CRIUCallback(c.ID)
+			opts := &criu_proto.CriuOpts{ImagesDir: &dir}
+			if err := errors.Join(callback.InitializeDumpFunc(t.Context(), opts), callback.PreDumpFunc(t.Context(), opts)); err != nil {
+				t.Fatal(err)
+			}
+			err := callback.PostDumpFunc(t.Context(), opts)
+			if (err != nil) != tc.refuse {
+				t.Errorf("the dump's result is %v, want an error: %v", err, tc.refuse)
+			}
+			info, statErr := os.Stat(dir)
+			if statErr != nil {
+				t.Fatal(statErr)
+			}
+			if info.Sys().(*syscall.Stat_t).Uid != 0 {
+				t.Error("the directory is still the user's")
+			}
+			if err := callback.FinalizeDumpFunc(t.Context(), opts, nil); err != nil {
+				t.Log(err)
+			}
+		})
+	}
+}
