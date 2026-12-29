@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -33,7 +34,8 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 		path := req.GetPath()
 
 		var isDir bool
-		var extracted bool // from an archive, to a temporary directory
+		var opened *os.File // what is at the path
+		var extracted bool  // from an archive, to a temporary directory
 		var imagesDirectory string
 
 		path, cleanup, err := storage.ReadPath(ctx, path)
@@ -48,11 +50,11 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 		}
 
 		if !storage.IsRemote() {
-			stat, err := os.Stat(path)
+			opened, isDir, err = OpenForRestore(path, req)
 			if err != nil {
-				return nil, status.Errorf(codes.NotFound, "path error: %s", path)
+				return nil, err
 			}
-			isDir = stat.IsDir()
+			defer opened.Close()
 		}
 
 		// If not remote storage, and path is directory, we can directly use it for CRIU
@@ -86,7 +88,11 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 					return err
 				}
 
-				tarball, err := storage.Open(ctx, path)
+				from := path
+				if opened != nil {
+					from = PathOf(opened, path)
+				}
+				tarball, err := storage.Open(ctx, from)
 				if err != nil {
 					return fmt.Errorf("failed to open dump file: %v", err)
 				}
@@ -145,12 +151,14 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 			return nil, status.Errorf(codes.InvalidArgument, "invalid checkpoint.signing %q (off, warn, require)", mode)
 		}
 
-		dir, err := os.Open(imagesDirectory)
-		if err != nil {
-			os.RemoveAll(imagesDirectory)
-			return nil, status.Errorf(codes.Internal, "failed to open dump dir: %v", err)
+		dir := opened
+		if extracted {
+			dir, err = os.Open(imagesDirectory)
+			if err != nil {
+				return nil, status.Errorf(codes.Internal, "failed to open dump dir: %v", err)
+			}
+			defer dir.Close()
 		}
-		defer dir.Close()
 
 		if req.GetCriu() == nil {
 			req.Criu = &criu_proto.CriuOpts{}
@@ -165,6 +173,38 @@ func RestoreFilesystem(next types.Restore) types.Restore {
 
 		return next(ctx, opts, resp, req)
 	}
+}
+
+// OpenForRestore opens the checkpoint at a local path.
+//
+// SECURITY: a user's process is not restored as root (restoreAsOwner). In a directory of theirs, a checkpoint of
+// that user can have taken the place of the one of root's that was at the path when that was decided, and can
+// still do so. So it is refused here, and read from here on by PathOf what was opened.
+func OpenForRestore(path string, req *daemon.RestoreReq) (checkpoint *os.File, isDir bool, err error) {
+	checkpoint, err = OpenOwned(path, 0)
+	if err != nil {
+		return nil, false, status.Errorf(codes.NotFound, "path error: %v", err)
+	}
+	info, err := checkpoint.Stat()
+	if err != nil {
+		checkpoint.Close()
+		return nil, false, status.Error(codes.Internal, err.Error())
+	}
+	uid := info.Sys().(*syscall.Stat_t).Uid
+	if uid != 0 && utils.IsRootUser() && req.Type == "process" && !strings.Contains(req.Path, "://") {
+		checkpoint.Close()
+		return nil, false, status.Errorf(codes.PermissionDenied, "refusing to restore %s as root: it became UID %d's", path, uid)
+	}
+	return checkpoint, info.IsDir(), nil
+}
+
+// PathOf is a path of an open checkpoint that leads to it whatever is put at its own. A storage plugin's keeps
+// its own, which only the plugin knows.
+func PathOf(checkpoint *os.File, path string) string {
+	if strings.Contains(path, "://") {
+		return path
+	}
+	return fmt.Sprintf("/proc/self/fd/%d", checkpoint.Fd())
 }
 
 // rootOnly reports whether only root can change the checkpoint in dir: the directory (see

@@ -1,10 +1,15 @@
 package filesystem
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
+
+	"buf.build/gen/go/cedana/cedana/protocolbuffers/go/daemon"
+	"github.com/cedana/cedana/pkg/types"
 )
 
 func TestRootOnly(t *testing.T) {
@@ -74,5 +79,34 @@ func TestMakeRootOnly(t *testing.T) {
 	info, _ := os.Stat(backing)
 	if info.Sys().(*syscall.Stat_t).Uid != 1000 || info.Mode().Perm() != 0o666 {
 		t.Error("the target of a link was changed")
+	}
+}
+
+// Whoever has the directory that a checkpoint of root's is in can put theirs in its place after it was seen
+// to be root's. It is not restored as root then, and one that is restored is the one that was looked at.
+func TestRestoreTakesOnlyRootsAsRoot(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("needs root")
+	}
+	path := t.TempDir() + "/checkpoint"
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	restore := func() (restored string, err error) {
+		handler := RestoreFilesystem(func(_ context.Context, _ types.Opts, _ *daemon.RestoreResp, req *daemon.RestoreReq) (func() <-chan int, error) {
+			restored, err = os.Readlink(fmt.Sprintf("/proc/self/fd/%d", req.GetCriu().GetImagesDirFd()))
+			return nil, err
+		})
+		_, err = handler(t.Context(), types.Opts{Storage: &Storage{}}, &daemon.RestoreResp{}, &daemon.RestoreReq{Type: "process", Path: path})
+		return restored, err
+	}
+	if restored, err := restore(); err != nil || restored != path {
+		t.Fatalf("restored %q: %v", restored, err)
+	}
+	if err := os.Chown(path, 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restore(); err == nil {
+		t.Error("a user's checkpoint was restored as root")
 	}
 }
