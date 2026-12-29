@@ -7,7 +7,7 @@ The Cedana daemon is designed to checkpoint/restore processes as well as contain
 To checkpoint:
 
 ```sh
-cedana dump <type> ...
+sudo cedana dump <type> ...
 ```
 
 Where `<type>` can be `process`, `containerd`, `podman`, `runc`, `crun`, `job`, etc. See [features](../get-started/features.md) for all plugins that support checkpointing.
@@ -15,7 +15,7 @@ Where `<type>` can be `process`, `containerd`, `podman`, `runc`, `crun`, `job`, 
 For example, to checkpoint a process:
 
 ```sh
-cedana dump process <PID> --dir /tmp
+sudo cedana dump process <PID> --dir /tmp
 ```
 
 A `--dir` flag can be used to specify the _parent_ directory where the checkpoint will be stored. If not provided, the checkpoint will be stored in the default checkpoint directory as specified in the [configuration](../get-started/configuration.md), or in `/tmp` if not set. You may also specify a `--name` flag to give a custom name to the checkpoint file.
@@ -27,7 +27,7 @@ See [CLI reference](../references/cli/cedana_dump_process.md) for all available 
 ## Restore
 
 ```sh
-cedana restore <type> ...
+sudo cedana restore <type> ...
 ```
 
 Where `<type>` can be `process`, `containerd`, `podman`, `runc`, `crun`, `job`, etc. See [features](../get-started/features.md) for all plugins that support restoring.
@@ -35,7 +35,7 @@ Where `<type>` can be `process`, `containerd`, `podman`, `runc`, `crun`, `job`, 
 For example, to restore a process:
 
 ```sh
-cedana restore process --path <path-to-dump>
+sudo cedana restore process --path <path-to-dump>
 ```
 
 Notice that for restore the flag is called `--path` instead of `--dir` (as in dump), this is because it can be a path to a compressed file, or to a directory if not compressed.
@@ -86,7 +86,7 @@ ID                                    TIME                 SIZE     PATH
 The `cedana dump` subcommand supports a `--compression` flag to specify the compression algorithm to use. For example:
 
 ```sh
-cedana dump process <PID> --dir /tmp --name xyz --compression gzip
+sudo cedana dump process <PID> --dir /tmp --name xyz --compression gzip
 ```
 
 This will create a compressed checkpoint file with the path `/tmp/xyz.tar.gz`. The `--name` flag is optional, and if not provided, the daemon will choose a unique name based on some metadata.
@@ -94,7 +94,7 @@ This will create a compressed checkpoint file with the path `/tmp/xyz.tar.gz`. T
 When restoring, the daemon will automatically detect the compression algorithm used and decompress the file. Simply provide the path to the compressed file. Beside each checkpoint is its manifest, `<checkpoint>.manifest.json`, which a restore needs: move or copy the two together. It names what the checkpoint is made of, by component (`cedana`, `criu`, and `gpu` or `streamer` when they were used), each with its release and format, and which of Cedana's plugins a restore needs.
 
 ```sh
-cedana restore process --path /tmp/xyz.tar.gz
+sudo cedana restore process --path /tmp/xyz.tar.gz
 ```
 
 Supported values for `--compression` are `none`, `tar`, `gzip`, `lz4`, `zlib`.

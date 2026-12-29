@@ -21,14 +21,14 @@ sudo ctr run docker.io/library/nginx:latest <container_id>
 2. Checkpoint:
 
 ```sh
-cedana dump containerd <container_id> --dir <dump-dir>
+sudo cedana dump containerd <container_id> --dir <dump-dir>
 ```
 
 3. Restore, as a new container (use `--id` to name it):
 
 ```sh
 sudo ctr container delete <container_id>
-cedana restore containerd --path <dump-dir>/<dump> --id <container_id>
+sudo cedana restore containerd --path <dump-dir>/<dump> --id <container_id>
 ```
 
 ## Managed
@@ -36,19 +36,19 @@ cedana restore containerd --path <dump-dir>/<dump> --id <container_id>
 1. Run a new managed containerd container:
 
 ```sh
-cedana run containerd --attach --jid <job_id> docker.io/library/nginx:latest
+sudo cedana run containerd --attach --jid <job_id> docker.io/library/nginx:latest
 ```
 
 2. Checkpoint:
 
 ```sh
-cedana dump job <job_id>
+sudo cedana dump job <job_id>
 ```
 
 3. Restore:
 
 ```sh
-cedana restore job --attach <job_id>
+sudo cedana restore job --attach <job_id>
 ```
 
 ## GPU support
@@ -58,19 +58,19 @@ Just like for processes, as explained in [checkpoint/restore with GPUs](gpu.md),
 1. Run a new managed containerd container with GPU support:
 
 ```sh
-cedana run containerd --attach --gpu-enabled --jid <job_id> docker.io/library/nginx:latest
+sudo cedana run containerd --attach --gpu-enabled --jid <job_id> docker.io/library/nginx:latest
 ```
 
 2. Checkpoint:
 
 ```sh
-cedana dump job <job_id>
+sudo cedana dump job <job_id>
 ```
 
 3. Restore:
 
 ```sh
-cedana restore job --attach <job_id>
+sudo cedana restore job --attach <job_id>
 ```
 
 ## Supported runtimes

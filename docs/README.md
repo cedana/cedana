@@ -31,13 +31,13 @@ First, ensure that you have Cedana installed on your machine, and the daemon is 
 #### Run a new job
 
 ```sh
-cedana run process --attach test/workloads/date-loop.sh
+sudo cedana run process --attach test/workloads/date-loop.sh
 ```
 
 Any process/container you spawn using `cedana run` creates a managed job. To view all managed jobs:
 
 ```sh
-cedana ps
+sudo cedana ps
 ```
 
 ```
@@ -48,7 +48,7 @@ personal_hopper9  process  32646  sleep   no                     [Attachable]
 #### Checkpoint the job
 
 ```sh
-cedana dump job personal_hopper9
+sudo cedana dump job personal_hopper9
 ```
 
 If you view the jobs again, you will see that it was checkpointed:
@@ -61,7 +61,7 @@ personal_hopper9  process  32646  halted  no   2 seconds ago  644 KiB
 #### Restore the job
 
 ```sh
-cedana restore job --attach personal_hopper9
+sudo cedana restore job --attach personal_hopper9
 ```
 
 For specific usage, check out the [guides](guides/basics.md). For information on architecture or to get started with contributing, check out the [developer guides](./#developer-guides).

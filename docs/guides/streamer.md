@@ -18,7 +18,7 @@ Real benefits of streaming are realized only when checkpointing and restoring to
 The `cedana dump` subcommand supports a `--streams <n>` flag, where `n` is the number of parallel streams to use (minimum of 2). For example:
 
 ```sh
-cedana dump process <pid> --streams 4
+sudo cedana dump process <pid> --streams 4
 ```
 
 This will directly stream the checkpoint to a directory, using 4 parallel streams. You will notice that the checkpoint directory contains 4 separate image files:
@@ -35,7 +35,7 @@ This will directly stream the checkpoint to a directory, using 4 parallel stream
 The `cedana restore` will automatically detect if the checkpoint was taken with streaming, and will use the same number of streams to restore. For example:
 
 ```sh
-cedana restore process --path <path-to-dump>
+sudo cedana restore process --path <path-to-dump>
 ```
 
 ## Compression

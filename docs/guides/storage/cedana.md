@@ -19,13 +19,13 @@ If you're using Cedana on an Amazon EKS cluster, you'll likely get higher perfor
 To checkpoint to Cedana Storage, simply set the `--dir` to a path that starts with `cedana://<path>`, for example:
 
 ```sh
-cedana dump ... --dir cedana://path/to/dir
+sudo cedana dump ... --dir cedana://path/to/dir
 ```
 
 For example, as explained in [managed checkpoint/restore](../basics.md#managed-checkpoint-restore), to checkpoint a job to Cedana Storage:
 
 ```sh
-cedana dump job my-job-1 --dir cedana://my-checkpoints
+sudo cedana dump job my-job-1 --dir cedana://my-checkpoints
 ```
 
 If you do `cedana job checkpoints my-job-1`, you will see the latest checkpoint:
@@ -40,13 +40,13 @@ my-job-1      2025-02-19 12:30:36  -        cedana://my-checkpoints/dump-job.tar
 Similarly, to restore from Cedana Storage, simply set the `--path` to your checkpoint path in Cedana Storage, for example:
 
 ```sh
-cedana restore ... --path cedana://path/to/dump.tar
+sudo cedana restore ... --path cedana://path/to/dump.tar
 ```
 
 For example, as explained in [managed checkpoint/restore](../basics.md#managed-checkpoint-restore), to restore a job from Cedana Storage:
 
 ```sh
-cedana restore job --attach my-job-1
+sudo cedana restore job --attach my-job-1
 ```
 
 This will automatically restore from the latest checkpoint for `my-job-1`, which is stored in Cedana Storage.

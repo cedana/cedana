@@ -49,19 +49,19 @@ Cedana GPU checkpoint/restore is only possible for processes/containers started 
 2. Run a process with GPU support:
 
 ```sh
-cedana run process --attach --gpu-enabled --jid <job_id> -- cedana-samples/gpu_smr/vector_add
+sudo cedana run process --attach --gpu-enabled --jid <job_id> -- cedana-samples/gpu_smr/vector_add
 ```
 
 3. Checkpoint:
 
 ```sh
-cedana dump job <job_id>
+sudo cedana dump job <job_id>
 ```
 
 4. Restore:
 
 ```sh
-cedana restore job --attach <job_id>
+sudo cedana restore job --attach <job_id>
 ```
 
 ### Multi-process/GPU

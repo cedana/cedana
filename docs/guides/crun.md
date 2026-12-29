@@ -22,13 +22,13 @@ sudo crun run --detach --bundle ./my-bundle <container_id>
 2. Checkpoint:
 
 ```sh
-cedana dump crun <container_id> --dir <dump-dir>
+sudo cedana dump crun <container_id> --dir <dump-dir>
 ```
 
 3. Restore:
 
 ```sh
-cedana restore crun --bundle ./my-bundle --path <path-to-dump>
+sudo cedana restore crun --bundle ./my-bundle --path <path-to-dump>
 ```
 
 ## Managed
@@ -36,19 +36,19 @@ cedana restore crun --bundle ./my-bundle --path <path-to-dump>
 1. Run a new managed crun container:
 
 ```sh
-cedana run crun --attach --jid <job_id> --bundle ./my-bundle
+sudo cedana run crun --attach --jid <job_id> --bundle ./my-bundle
 ```
 
 2. Checkpoint:
 
 ```sh
-cedana dump job <job_id>
+sudo cedana dump job <job_id>
 ```
 
 3. Restore:
 
 ```sh
-cedana restore job --attach <job_id>
+sudo cedana restore job --attach <job_id>
 ```
 
 ## GPU support
@@ -58,19 +58,19 @@ Just like for processes, as explained in [checkpoint/restore with GPUs](gpu.md),
 1. Run a new managed crun container with GPU support:
 
 ```sh
-cedana run crun --attach --gpu-enabled --jid <job_id> --bundle ./my-bundle
+sudo cedana run crun --attach --gpu-enabled --jid <job_id> --bundle ./my-bundle
 ```
 
 2. Checkpoint:
 
 ```sh
-cedana dump job <job_id>
+sudo cedana dump job <job_id>
 ```
 
 3. Restore:
 
 ```sh
-cedana restore job --attach <job_id>
+sudo cedana restore job --attach <job_id>
 ```
 
 ## Under containerd

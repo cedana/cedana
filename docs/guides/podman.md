@@ -24,14 +24,14 @@ sudo podman run -d --name <container> docker.io/library/nginx:latest
 2. Checkpoint:
 
 ```sh
-cedana dump podman <container> --dir <dump-dir>
+sudo cedana dump podman <container> --dir <dump-dir>
 ```
 
 3. Restore, as a new container (use `--id` to name it):
 
 ```sh
 sudo podman rm <container>
-cedana restore podman --path <dump-dir>/<dump> --id <container>
+sudo cedana restore podman --path <dump-dir>/<dump> --id <container>
 ```
 
 The restored container is a regular podman container, so `podman ps/logs/exec/stop` etc. work on it as usual.
@@ -41,19 +41,19 @@ The restored container is a regular podman container, so `podman ps/logs/exec/st
 1. Run a new managed podman container:
 
 ```sh
-cedana run podman --attach --jid <job_id> docker.io/library/nginx:latest
+sudo cedana run podman --attach --jid <job_id> docker.io/library/nginx:latest
 ```
 
 2. Checkpoint:
 
 ```sh
-cedana dump job <job_id>
+sudo cedana dump job <job_id>
 ```
 
 3. Restore:
 
 ```sh
-cedana restore job --attach <job_id>
+sudo cedana restore job --attach <job_id>
 ```
 
 Existing (or upcoming) podman containers can also be managed with `cedana manage podman <container>`, see [managed process/container](managed.md).
@@ -65,7 +65,7 @@ Just like for processes, as explained in [checkpoint/restore with GPUs](gpu.md),
 1. Run a new managed podman container with GPU support:
 
 ```sh
-cedana run podman --attach --gpu-enabled --gpus <gpus> --jid <job_id> <image> [command] [args...]
+sudo cedana run podman --attach --gpu-enabled --gpus <gpus> --jid <job_id> <image> [command] [args...]
 ```
 
 `--gpus` adds the given GPUs to the container (e.g. `--gpus 0,1`), like podman's `--gpus`.
@@ -73,13 +73,13 @@ cedana run podman --attach --gpu-enabled --gpus <gpus> --jid <job_id> <image> [c
 2. Checkpoint:
 
 ```sh
-cedana dump job <job_id>
+sudo cedana dump job <job_id>
 ```
 
 3. Restore:
 
 ```sh
-cedana restore job --attach <job_id>
+sudo cedana restore job --attach <job_id>
 ```
 
 The restored container gets the same GPUs as the job was run with.
@@ -116,7 +116,7 @@ The container runs on the real runtime (`crun`, or `runc` if `crun` is not insta
 ### Checkpoint
 
 ```sh
-cedana dump podman <container> --dir <dump-dir>
+sudo cedana dump podman <container> --dir <dump-dir>
 ```
 
 The container exits after the checkpoint, unless `--leave-running` is passed.
@@ -145,7 +145,7 @@ sudo podman run -d --runtime cedana --gpus <gpus> --name <container> <cuda-image
 2. Checkpoint:
 
 ```sh
-cedana dump podman <container> --dir <dump-dir>
+sudo cedana dump podman <container> --dir <dump-dir>
 ```
 
 3. Restore:

@@ -26,19 +26,19 @@ Complete documentation for the CSX daemon is work in progress.
 To checkpoint to CSX, set `--dir` to `csx://`:
 
 ```sh
-cedana dump ... --dir csx://
+sudo cedana dump ... --dir csx://
 ```
 
 For example, from a Cedana source checkout, start the included test workload as a managed job:
 
 ```sh
-cedana exec ./test/workloads/date-loop.sh -j test -a
+sudo cedana exec ./test/workloads/date-loop.sh -j test -a
 ```
 
 Then checkpoint the job from another terminal:
 
 ```sh
-cedana dump job test --dir csx://
+sudo cedana dump job test --dir csx://
 ```
 
 Cedana records the generated checkpoint path in the job metadata with the `csx://` prefix. This prefix ensures that subsequent operations automatically use the **storage/csx** plugin.
@@ -48,7 +48,7 @@ Cedana records the generated checkpoint path in the job metadata with the `csx:/
 As explained in [managed checkpoint/restore](../basics.md#managed-checkpoint-restore), a managed job can be restored without specifying its checkpoint path:
 
 ```sh
-cedana restore job test
+sudo cedana restore job test
 ```
 
 Cedana reads the latest checkpoint path from the job metadata and automatically restores it through CSX.
@@ -56,7 +56,7 @@ Cedana reads the latest checkpoint path from the job metadata and automatically 
 To restore an unmanaged checkpoint, pass its recorded CSX path explicitly:
 
 ```sh
-cedana restore ... --path csx://<dump-path>
+sudo cedana restore ... --path csx://<dump-path>
 ```
 
 ## Compression
